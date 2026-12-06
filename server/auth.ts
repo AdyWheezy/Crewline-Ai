@@ -44,10 +44,21 @@ export async function userForToken(db: Db, token: string | undefined): Promise<U
   const rows = await db.query<User>(
     `select u.id, u.email, u.name, u.role, u.color
        from sessions s join users u on u.id = s.user_id
-      where s.token_hash = $1 and s.expires_at > now()`,
+      where s.token_hash = $1 and s.expires_at > now() and u.role = 'owner'`,
     [hashToken(token)],
   );
   return rows[0] ?? null;
+}
+
+/** Of these session hashes, the ones still signed in: not signed out, reset or expired. */
+export async function liveSessions(db: Db, hashes: string[]): Promise<Set<string>> {
+  if (!hashes.length) return new Set();
+  const rows = await db.query<{ token_hash: string }>(
+    `select s.token_hash from sessions s join users u on u.id = s.user_id
+      where s.token_hash = any($1) and s.expires_at > now() and u.role = 'owner'`,
+    [hashes],
+  );
+  return new Set(rows.map((r) => r.token_hash));
 }
 
 /**

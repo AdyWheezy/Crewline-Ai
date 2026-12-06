@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import type { Config } from './config.ts';
 import type { ToolDef } from './agentTools.ts';
@@ -372,10 +373,8 @@ export class SimulatedRunner implements AgentRunner {
       }
       if (input.cardId && (input.kind === 'work' || input.kind === 'changes')) {
         if (input.canWrite && existsSync(path.join(input.cwd, '.git'))) {
-          await mkdir(path.join(input.cwd, 'crewline-notes'), { recursive: true });
-          await writeFile(path.join(input.cwd, 'crewline-notes', `${input.cardId}.md`), `# ${input.cardId}\n\n${text}\n\nWorked on by ${input.agent.name} (simulated) at ${new Date().toISOString()}.\n`);
-          await git(input.cwd, ['add', '-A']);
-          await git(input.cwd, ['commit', '--quiet', '-m', `${input.cardId}: ${titleFrom(text)}`]);
+          const note = `# ${input.cardId}\n\n${text}\n\nWorked on by ${input.agent.name} (simulated) at ${new Date().toISOString()}.\n`;
+          await simulatedCommit(input.cwd, input.identity, `${input.cardId}.md`, note, `${input.cardId}: ${titleFrom(text)}`);
         }
         await wait(800);
         await input.call('post_message', { card_id: input.cardId, text: 'First pass is done. Checking it over before I submit.' });
@@ -419,9 +418,46 @@ function titleFrom(raw: string): string {
   return t.length > 70 ? t.slice(0, 67).trimEnd() + '…' : t;
 }
 
-function git(cwd: string, args: string[]): Promise<void> {
-  return new Promise((resolve, reject) => {
-    execFile('git', ['-c', 'safe.directory=*', ...args], { cwd, env: { ...process.env, GIT_AUTHOR_NAME: 'Crewline Agent', GIT_AUTHOR_EMAIL: 'agent@crewline.local', GIT_COMMITTER_NAME: 'Crewline Agent', GIT_COMMITTER_EMAIL: 'agent@crewline.local' } }, (err, _o, stderr) =>
-      err ? reject(new Error(stderr || err.message)) : resolve());
+/**
+ * A simulated agent's edit and commit, made the way a real agent's would be: in Docker, as the agent's own user, so
+ * links in the folder only lead where that user could write anyway. The folder and the repository are not the
+ * server's to trust, so git gets a bare environment (no server secrets), no hooks and no fsmonitor, and outside
+ * Docker the note is never written through a link.
+ */
+async function simulatedCommit(cwd: string, identity: Identity | null, file: string, note: string, message: string): Promise<void> {
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    HOME: identity ? identity.home : os.homedir(),
+    LANG: 'C.UTF-8',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_AUTHOR_NAME: 'Crewline Agent', GIT_AUTHOR_EMAIL: 'agent@crewline.local',
+    GIT_COMMITTER_NAME: 'Crewline Agent', GIT_COMMITTER_EMAIL: 'agent@crewline.local',
+    GIT_CONFIG_COUNT: '3',
+    GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '*',
+    // A hooks folder that can never exist.
+    GIT_CONFIG_KEY_1: 'core.hooksPath', GIT_CONFIG_VALUE_1: '/dev/null/no-hooks',
+    GIT_CONFIG_KEY_2: 'core.fsmonitor', GIT_CONFIG_VALUE_2: 'false',
+  };
+  const as = identity ? ['setpriv', `--reuid=${identity.uid}`, `--regid=${identity.uid}`, '--clear-groups', '--'] : [];
+  const exec = (args: string[], stdin?: string) => new Promise<void>((resolve, reject) => {
+    const [cmd, ...rest] = [...as, ...args];
+    const child = execFile(cmd, rest, { cwd, env }, (err, _o, stderr) => (err ? reject(new Error(stderr || err.message)) : resolve()));
+    if (stdin !== undefined) child.stdin?.end(stdin);
   });
+  if (identity) {
+    await exec(['sh', '-c', 'mkdir -p crewline-notes && cat > "crewline-notes/$1"', 'sh', file], note);
+  } else {
+    const dir = path.join(cwd, 'crewline-notes');
+    await mkdir(dir, { recursive: true });
+    if ((await lstat(dir)).isSymbolicLink()) throw new Error('crewline-notes is a link, so the simulated agent left it alone.');
+    const handle = await open(path.join(dir, file), constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0));
+    try {
+      await handle.writeFile(note);
+    } finally {
+      await handle.close();
+    }
+  }
+  await exec(['git', 'add', '-A']);
+  await exec(['git', 'commit', '--quiet', '-m', message]);
 }

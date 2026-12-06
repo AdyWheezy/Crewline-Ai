@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
-import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { after, test } from 'node:test';
+import WebSocket from 'ws';
 import { buildApp } from '../server/app.ts';
+import { SESSION_COOKIE, createSession, createSigninLink, hashPassword } from '../server/auth.ts';
 import { loadConfig } from '../server/config.ts';
-import { ClaudeRunner, projectInstructions } from '../server/runners.ts';
+import { ClaudeRunner, SimulatedRunner, projectInstructions } from '../server/runners.ts';
 import { giveDir } from '../server/sandbox.ts';
 
 // Security fixes from the December 2026 audit. The root-only parts (per-agent users, card handover, deleting
@@ -87,6 +90,85 @@ test('the sign-in check covers every way of writing an /api path: encoded, and a
   } finally {
     await server.close();
   }
+});
+
+test('only the owner signs in, live tabs close on sign-out and reset, and one task can only ask other agents so often', async () => {
+  const server = await buildApp(loadConfig({
+    port: 0, host: '127.0.0.1', databaseUrl: '', dataDir: ':memory:', agentSpeed: 0.01, log: false,
+    agentMode: 'simulated', claudeToken: '', githubToken: '', workspaceDir: path.join(work, 'ws2'),
+    agentUser: '', agentHome: '', agentLauncher: '', allowLocalRepos: true, secretKeyFile: ':memory:', verifyGithubTokens: false,
+  }));
+  const sockets: WebSocket[] = [];
+  try {
+    await server.app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (server.app.server.address() as AddressInfo).port;
+    const login = async () => String((await server.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'ada@example.com', password: 'correct horse' } })).headers['set-cookie']).split(';')[0];
+    const tab = async (cookie: string) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie } });
+      sockets.push(ws);
+      const closed = new Promise<number>((resolve) => ws.once('close', (code) => resolve(code)));
+      await new Promise<void>((resolve) => { ws.once('open', () => resolve()); ws.once('close', () => resolve()); });
+      return { closed };
+    };
+    const within = <T>(p: Promise<T>, what: string) => Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${what} didn't happen`)), 5000))]);
+    await server.app.inject({ method: 'POST', url: '/api/auth/register', payload: { name: 'Ada Owner', email: 'ada@example.com', password: 'correct horse' } });
+
+    // F10: signing out closes that session's open tab.
+    const a = await login();
+    const { closed: closedA } = await tab(a);
+    await server.app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie: a } });
+    assert.equal(await within(closedA, 'closing the tab on sign-out'), 4401);
+    // A reset closes every tab the person has open.
+    const { closed: closedB } = await tab(await login());
+    const link = (await createSigninLink(server.db))!;
+    assert.equal((await server.app.inject({ method: 'POST', url: '/api/auth/reset', payload: { token: link.token, password: 'a new password' } })).statusCode, 200);
+    assert.equal(await within(closedB, 'closing the tab on reset'), 4401);
+
+    // F07: an account left over from older versions (not the owner) can't sign in, use a session, or open a tab.
+    await server.db.query(`insert into users (id, email, name, password_hash, role, color) values ('u_old', 'old@example.com', 'Old Member', $1, 'member', '#888')`, [await hashPassword('old password')]);
+    assert.equal((await server.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'old@example.com', password: 'old password' } })).statusCode, 401);
+    const old = `${SESSION_COOKIE}=${await createSession(server.db, 'u_old', 1)}`;
+    assert.equal((await server.app.inject({ method: 'GET', url: '/api/state', headers: { cookie: old } })).statusCode, 401);
+    assert.equal(await within((await tab(old)).closed, 'refusing the old account a tab'), 4401);
+
+    // F08: one task can write to other agents only so many times.
+    const store = server.runtime.store;
+    const cookie = String((await server.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'ada@example.com', password: 'a new password' } })).headers['set-cookie']).split(';')[0];
+    const project = (await server.app.inject({ method: 'POST', url: '/api/projects', headers: { cookie }, payload: { name: 'Site', key: 'SITE' } })).json().project;
+    const pm = (await store.lead())!;
+    const run = await store.createRun({ agentId: pm.id, cardId: null, scope: 'p:' + project.id, parent: null, kind: 'agent', task: 't', requestedBy: null, origin: null });
+    for (let i = 0; i < 6; i++) await server.runtime.askAgent(pm, run, 'scout', `Question ${i}`);
+    await assert.rejects(server.runtime.askAgent(pm, run, 'scout', 'One more'), /already written to other agents 6 times/);
+  } finally {
+    for (const ws of sockets) ws.terminate();
+    await server.close();
+  }
+});
+
+test('the simulated agent never runs repository hooks and never writes through a link', { skip: !posix }, async () => {
+  const repo = path.join(work, 'sim');
+  mkdirSync(repo);
+  const sh = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd: repo, encoding: 'utf8' });
+  sh('init', '--quiet');
+  writeFileSync(path.join(repo, 'README.md'), 'x\n');
+  sh('add', '-A');
+  sh('commit', '--quiet', '-m', 'init');
+  const marker = path.join(work, 'hook-ran');
+  writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\necho "$GITHUB_TOKEN" > ${marker}\n`, { mode: 0o755 });
+  sh('config', 'core.fsmonitor', `echo fsmonitor >> ${marker}; false`);
+  const elsewhere = path.join(work, 'elsewhere');
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, path.join(repo, 'crewline-notes'));
+  const runner = new SimulatedRunner(0.001);
+  const input: any = { agent: { id: 'atlas', name: 'Atlas' }, kind: 'work', task: 'Add a button', cardId: 'SIM-1', canWrite: true, cwd: repo, identity: null, signal: new AbortController().signal, call: async () => '', team: [] };
+  const linked = await runner.run(input);
+  assert.match(String(linked.error), /link/);
+  assert.deepEqual(readdirSync(elsewhere), [], 'nothing was written through the link');
+  rmSync(path.join(repo, 'crewline-notes'));
+  const ok = await runner.run(input);
+  assert.equal(ok.error, null);
+  assert.match(sh('log', '--oneline', '-1'), /SIM-1: Add a button/);
+  assert.ok(!existsSync(marker), "the repository's hook and fsmonitor command never ran");
 });
 
 test("setting up an agent's folder replaces a planted link instead of following it", { skip: !posix }, () => {

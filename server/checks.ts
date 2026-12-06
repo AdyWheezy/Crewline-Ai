@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
 import { HttpError } from './store.ts';
 import type { Runtime } from './runtime.ts';
 import type { Agent, Check, Project, Run } from './store.ts';
@@ -82,10 +84,18 @@ export class Checks {
 
   private async execute(agent: Agent, run: Run, project: Project, check: Check, ref: string | undefined): Promise<CheckResult> {
     const git = this.runtime.git;
-    const { dir, branch } = await git.disposableCheckout(await this.runtime.repo(project), ref || project.defaultBranch, agent, `check-${run.id}-${Date.now()}`);
-    const started = Date.now();
+    // The branch's code may come from a remote agent or anyone who can push, so it never runs as the calling agent:
+    // it gets a user of its own, which owns nothing else.
+    const home = git.sandbox.enabled ? await mkdtemp(path.join(os.tmpdir(), 'crewline-check-')) : '';
+    let lease: ReturnType<typeof git.sandbox.checkUser> = null;
+    let dir = '';
     try {
-      const identity = git.sandbox.identityFor(agent);
+      lease = home ? git.sandbox.checkUser(home) : null;
+      const identity = lease?.identity ?? null;
+      const checkout = await git.disposableCheckout(await this.runtime.repo(project), ref || project.defaultBranch, agent, `check-${run.id}-${Date.now()}`, identity);
+      dir = checkout.dir;
+      const branch = checkout.branch;
+      const started = Date.now();
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH,
         HOME: identity ? identity.home : os.homedir(),
@@ -102,7 +112,10 @@ export class Checks {
       const out = await runCommand(cmd, args, { cwd: dir, env, shell, timeoutMs: check.timeoutMinutes * 60_000, signal: this.runtime.signalFor(run.id) });
       return { name: check.name, branch, exitCode: out.exitCode, timedOut: out.timedOut, seconds: Math.round((Date.now() - started) / 1000), output: out.output };
     } finally {
-      await git.removeCheckout(dir).catch(() => {});
+      // Stop anything the check left running before deleting what it could change.
+      lease?.release();
+      if (dir) await git.removeCheckout(dir).catch(() => {});
+      if (home) await rm(home, { recursive: true, force: true }).catch(() => {});
     }
   }
 

@@ -421,6 +421,31 @@ test('approved cards are rebased onto the latest main, merged, and verified by D
   await call(owner, 'PUT', '/api/projects/app/verify', { verify: false });
 });
 
+test('only the commit that was submitted and reviewed can merge: a branch moved after review is refused', async () => {
+  const origin = path.join(work, 'origin.git');
+  const other = path.join(work, 'moved');
+  await call(owner, 'PATCH', '/api/settings', { requireHumanForAll: true });
+  await call(owner, 'POST', '/api/messages', { scope: 'p:app', text: 'Add a backend about endpoint' });
+  const card = await waitFor('the card to wait for the owner', async () => (await state()).cards.find((c: any) => /about endpoint/i.test(c.title) && c.needsHuman));
+  const branch = `crewline/${card.id}`;
+  const reviewed = git(work, '--git-dir', origin, 'rev-parse', branch);
+  // Someone else who can push to GitHub (a remote agent, say) moves the branch after the review.
+  git(work, 'clone', '--quiet', '--branch', branch, origin, other);
+  writeFileSync(path.join(other, 'unreviewed.txt'), 'never reviewed\n');
+  git(other, 'add', '-A');
+  git(other, 'commit', '--quiet', '-m', 'Unreviewed change');
+  git(other, 'push', '--quiet', 'origin', `HEAD:${branch}`);
+  const mainBefore = git(work, '--git-dir', origin, 'rev-parse', 'main');
+  const res = await call(owner, 'POST', `/api/cards/${card.id}/approve`);
+  assert.equal(res.status, 412);
+  assert.match(res.data.error, new RegExp(`changed after it was submitted \\(it was ${reviewed.slice(0, 7)}`));
+  assert.equal(git(work, '--git-dir', origin, 'rev-parse', 'main'), mainBefore, 'nothing was merged');
+  const after = (await state()).cards.find((c: any) => c.id === card.id);
+  assert.notEqual(after.col, 'done');
+  assert.ok((await state()).messages.some((m: any) => m.scope === 'card:' + card.id && /^Not merged: .*changed after it was submitted/.test(m.text)));
+  await call(owner, 'PATCH', '/api/settings', { requireHumanForAll: false });
+});
+
 test('GitHub tokens are saved encrypted, by the owner only, and never sent back', async () => {
   const token = 'github_pat_' + 'Ab1'.repeat(14);
   assert.equal((await call(stranger, 'PUT', '/api/settings/github-token', { token })).status, 401);

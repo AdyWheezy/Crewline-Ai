@@ -12,7 +12,7 @@ import { CHECKIN_EVERY, migrate, openDb, seed } from './db.ts';
 import type { Db } from './db.ts';
 import {
   RateLimiter, SESSION_COOKIE, createSession, deleteSession, hashPassword, hashToken, newId, newToken,
-  pruneSessions, userForToken, verifyPassword,
+  liveSessions, pruneSessions, userForToken, verifyPassword,
 } from './auth.ts';
 import type { User } from './auth.ts';
 import { Git } from './git.ts';
@@ -61,6 +61,9 @@ export async function buildApp(cfg: Config): Promise<App> {
   await pruneSessions(db);
 
   const hub = new Hub();
+  // Open tabs stop getting updates within a minute of their session expiring or being removed.
+  const recheckTabs = setInterval(() => hub.recheck((hashes) => liveSessions(db, hashes)).catch(() => {}), 60_000);
+  recheckTabs.unref();
   const store = new Store(db, hub);
   const git = new Git(cfg, new Sandbox(cfg));
   const runner = cfg.agentMode === 'claude' ? new ClaudeRunner(cfg) : new SimulatedRunner(cfg.agentSpeed);
@@ -192,7 +195,8 @@ export async function buildApp(cfg: Config): Promise<App> {
     const row = rows[0];
     if (!accountLimiter.allow('login:' + email)) throw new HttpError(429, 'Too many sign-in attempts for this account. Wait a few minutes and try again.');
     const matches = await verifyPassword(password, row ? row.password_hash : dummyHash);
-    if (!row || !matches) throw new HttpError(401, "That email and password don't match.");
+    // Crewline has one account, the owner's. Any other left over from older versions can't sign in.
+    if (!row || !matches || row.role !== 'owner') throw new HttpError(401, "That email and password don't match.");
     await setSession(reply, req, row.id);
     return { user: publicUser(row) };
   });
@@ -205,7 +209,7 @@ export async function buildApp(cfg: Config): Promise<App> {
     if (password.length < 8 || password.length > 200) throw new HttpError(400, 'Use a password of at least 8 characters.');
     const rows = await db.query<{ user_id: string }>(
       `select r.user_id from password_resets r join users u on u.id = r.user_id
-        where r.token_hash = $1 and r.used_at is null and r.expires_at > now()`,
+        where r.token_hash = $1 and r.used_at is null and r.expires_at > now() and u.role = 'owner'`,
       [hashToken(token)],
     );
     if (!rows[0]) throw new HttpError(403, 'This sign-in link is invalid, already used or expired. Make a new one on the server with node server/signin-link.ts.');
@@ -213,6 +217,7 @@ export async function buildApp(cfg: Config): Promise<App> {
     await db.query('update password_resets set used_at = now() where token_hash = $1', [hashToken(token)]);
     await db.query('update users set password_hash = $2 where id = $1', [userId, await hashPassword(password)]);
     await db.query('delete from sessions where user_id = $1', [userId]);
+    hub.closeUser(userId);
     await store.audit(userId, 'password.reset', userId, 'used a sign-in link');
     await setSession(reply, req, userId);
     const user = (await db.query<User>('select id, email, name, role, color from users where id = $1', [userId]))[0];
@@ -221,6 +226,7 @@ export async function buildApp(cfg: Config): Promise<App> {
 
   app.post('/api/auth/logout', async (req, reply) => {
     await deleteSession(db, req.cookies[SESSION_COOKIE]);
+    if (req.cookies[SESSION_COOKIE]) hub.closeSession(hashToken(req.cookies[SESSION_COOKIE]));
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
     return { ok: true };
   });
@@ -614,7 +620,7 @@ export async function buildApp(cfg: Config): Promise<App> {
     await need(req, 'agents.manage', 'revoke remote agents');
     const agent = await store.getAgent(req.params.id);
     if (!agent || !agent.isRemote) throw new HttpError(404, "That remote agent doesn't exist.");
-    await runtime.stopAllFor(agent.id, `${agent.name}'s access was revoked.`);
+    await runtime.stopAllFor(agent.id, `${agent.name}'s access was revoked.`, true);
     await store.audit(req.user!.id, 'remote-agent.revoked', agent.id);
     return { agent: await store.updateAgent(agent.id, { tokenHash: null, status: 'idle', task: null }) };
   });
@@ -642,7 +648,7 @@ export async function buildApp(cfg: Config): Promise<App> {
       socket.close(4401, 'sign in first');
       return;
     }
-    hub.add(socket, user.id);
+    hub.add(socket, user.id, hashToken(req.cookies[SESSION_COOKIE]!));
     socket.on('close', () => hub.remove(socket));
   });
 
@@ -655,6 +661,7 @@ export async function buildApp(cfg: Config): Promise<App> {
     ops,
     close: async () => {
       runtime.shutdown();
+      clearInterval(recheckTabs);
       hub.close();
       await app.close();
       await db.close();

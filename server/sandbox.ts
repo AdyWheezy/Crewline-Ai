@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, closeSync, constants, fchmodSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import type { Config } from './config.ts';
@@ -16,11 +17,14 @@ export type Identity = { uid: number; home: string; tmp?: string };
 const FIRST_UID = 20000;
 /** The throwaway user for setting up fetched code (see throwaway). Below every agent's uid. */
 const PREP_UID = 19999;
+/** Users for check runs (see checkUser): 19000 up to the prep user, one per check running at that moment. */
+const FIRST_CHECK_UID = 19000;
 
 export class Sandbox {
   readonly enabled: boolean;
   private cfg: Config;
   private known = new Set<number>();
+  private checksRunning = new Set<number>();
 
   constructor(cfg: Config) {
     this.cfg = cfg;
@@ -58,6 +62,35 @@ export class Sandbox {
     ensureUser('crewprep', PREP_UID, work);
     giveDir(work, PREP_UID);
     return { uid: PREP_UID, home: work, tmp: work };
+  }
+
+  /**
+   * A system user of its own for one check run, which runs a branch's code that may come from a remote agent or
+   * anyone who can push. It is never an agent's user, so that code can't reach any agent's folders, home or
+   * processes, and no two checks running at once share one. Its home is a fresh folder under root's temp folder.
+   * release() stops everything it left running; the caller deletes the checkout. Null when not sandboxing.
+   */
+  checkUser(home: string): { identity: Identity; release: () => void } | null {
+    if (!this.enabled) return null;
+    let uid = FIRST_CHECK_UID;
+    while (this.checksRunning.has(uid)) {
+      uid++;
+      if (uid >= PREP_UID) throw new Error('Too many checks are running at once. Try again when some have finished.');
+    }
+    this.checksRunning.add(uid);
+    ensureUser(`crewcheck${uid - FIRST_CHECK_UID}`, uid, home);
+    giveDir(home, uid);
+    return {
+      identity: { uid, home, tmp: home },
+      release: () => {
+        try {
+          execFileSync('pkill', ['-KILL', '-u', String(uid)], { stdio: 'ignore', timeout: 20_000 });
+        } catch {
+          // pkill exits 1 when nothing was running.
+        }
+        this.checksRunning.delete(uid);
+      },
+    };
   }
 
   /** Prefix that runs a command as the agent's user, with no extra groups. */

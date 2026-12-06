@@ -435,6 +435,12 @@ const MIGRATIONS: string[] = [
   alter table users alter column role set default 'owner';
   delete from settings where key = 'teammatesCanUseAgents';
   `,
+  // 25: the accounts 24 left behind. Anyone who isn't an owner goes, with their sessions and sign-in links.
+  // submitted_sha: the commit a card's branch was at when it was submitted. Only that commit can be merged.
+  `
+  delete from users where role <> 'owner';
+  alter table cards add column if not exists submitted_sha text;
+  `,
 ];
 
 export async function migrate(db: Db): Promise<void> {

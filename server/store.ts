@@ -8,6 +8,8 @@ export type Card = {
   id: string; p: string; title: string; desc: string; col: string; who: string | null;
   tags: string[]; approvedBy: string | null; created: number;
   branch: string | null; needsHuman: boolean; reviewNote: string; flagReason: string;
+  /** The commit its branch was at when it was submitted: the one reviewed, and the only one that can merge. */
+  submittedSha: string | null;
   /** When the card was moved to the archive, or null while it's on the board. */
   archived: number | null;
   /** While a merged card is in Verify, the agent or person who built it (the card is with Dev-Ops then). */
@@ -91,7 +93,7 @@ const toCard = (r: Row): Card => ({
   id: r.id, p: r.project_id, title: r.title, desc: r.description, col: r.col, who: r.who ?? null,
   tags: r.tags ?? [], approvedBy: r.approved_by ?? null, created: ms(r.created_at),
   branch: r.branch ?? null, needsHuman: !!r.needs_human, reviewNote: r.review_note ?? '', flagReason: r.flag_reason ?? '',
-  archived: msOrNull(r.archived_at), builtBy: r.built_by ?? null,
+  submittedSha: r.submitted_sha ?? null, archived: msOrNull(r.archived_at), builtBy: r.built_by ?? null,
 });
 const toAgent = (r: Row): Agent => ({
   id: r.id, name: r.name, ini: r.initials, role: r.role, model: r.model, status: r.status, task: r.task ?? null,
@@ -549,11 +551,12 @@ export class Store {
 
   async updateCard(
     id: string,
-    patch: Partial<{ col: string; who: string | null; title: string; desc: string; approvedBy: string | null; branch: string | null; needsHuman: boolean; reviewNote: string; flagReason: string; builtBy: string | null }>,
+    patch: Partial<{ col: string; who: string | null; title: string; desc: string; approvedBy: string | null; branch: string | null; needsHuman: boolean; reviewNote: string; flagReason: string; builtBy: string | null; submittedSha: string | null }>,
   ): Promise<Card | null> {
     const { sql, values } = setClause({
       col: patch.col, who: patch.who, title: patch.title, description: patch.desc, approved_by: patch.approvedBy,
       branch: patch.branch, needs_human: patch.needsHuman, review_note: patch.reviewNote, flag_reason: patch.flagReason, built_by: patch.builtBy,
+      submitted_sha: patch.submittedSha,
     });
     if (!sql) return this.getCard(id);
     let rows = await this.db.query(`update cards set ${sql}, updated_at = now() where id = $1 returning *`, [id, ...values]);

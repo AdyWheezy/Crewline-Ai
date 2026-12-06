@@ -15,6 +15,10 @@ import type { Permission } from './rbac.ts';
 
 /** How many agent-to-agent messages may chain before agents must report back to people. */
 const MAX_HOPS = 4;
+/** How many times one run may write to other agents with ask_agent. Each ask can start a run on the owner's Claude plan. */
+const MAX_ASKS_PER_RUN = 6;
+/** The longest task a queued run can grow to as requests are added to it (the same cap a new run has). */
+const MAX_TASK = 8000;
 
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{1,79}$/;
 /** A ceiling on the team size, so a lead can't keep adding agents. */
@@ -69,6 +73,8 @@ export class Runtime {
   verifyTimeBoxMinutes = 20;
   private cfg: Config;
   private active = new Map<number, Active>();
+  /** ask_agent calls per run (see MAX_ASKS_PER_RUN). */
+  private asks = new Map<number, number>();
   private pumping = false;
   private pumpAgain = false;
   private stopped = false;
@@ -166,7 +172,13 @@ export class Runtime {
     const queued = (await this.store.queuedRuns()).find((r) =>
       r.agentId === input.agentId && r.origin === input.origin && (input.cardId ? r.cardId === input.cardId : !r.cardId && r.scope === input.target.scope && r.parent === input.target.parent));
     if (queued) {
-      const run = (await this.store.updateRun(queued.id, { task: `${queued.task}\n\nThen:\n${input.task}` }))!;
+      const task = `${queued.task}\n\nThen:\n${input.task}`;
+      if (task.length > MAX_TASK) {
+        await this.store.postMessage(input.target.scope, input.target.parent, 'system',
+          `${agent?.name ?? 'That agent'} already has a lot waiting from this conversation, so this wasn't added. Try again once it has caught up.`);
+        return null;
+      }
+      const run = (await this.store.updateRun(queued.id, { task }))!;
       this.pump();
       return run;
     }
@@ -205,9 +217,10 @@ export class Runtime {
     await this.git.cleanupCard(card.p, card.id).catch(() => {});
   }
 
-  async stopAllFor(agentId: string, reason: string): Promise<void> {
+  /** Stops an agent's runs. `andRequested`: also the runs it asked other agents for that haven't started yet. */
+  async stopAllFor(agentId: string, reason: string, andRequested = false): Promise<void> {
     for (const run of await this.store.queuedRuns()) {
-      if (run.agentId === agentId) await this.store.updateRun(run.id, { status: 'stopped', error: reason, ended: true });
+      if (run.agentId === agentId || (andRequested && run.requestedBy === agentId)) await this.store.updateRun(run.id, { status: 'stopped', error: reason, ended: true });
     }
     const remote = await this.store.runningRunFor(agentId);
     if (remote && (await this.store.getAgent(agentId))?.isRemote) await this.store.updateRun(remote.id, { status: 'stopped', error: reason, ended: true });
@@ -280,6 +293,7 @@ export class Runtime {
       .finally(async () => {
         clearTimeout(active.timer);
         this.active.delete(run.id);
+        this.asks.delete(run.id);
         if (![...this.active.values()].some((a) => a.agentId === agent.id)) {
           await this.store.updateAgent(agent.id, { status: 'idle', task: null }).catch(() => {});
         }
@@ -369,7 +383,7 @@ export class Runtime {
     if (project?.repoUrl && run.cardId && run.kind !== 'verify' && run.kind !== 'timeout') {
       // A reviewer sees the submitted work itself, so it can open and test it (a mockup in the browser, say).
       const card = await this.store.getCard(run.cardId);
-      const review = card && card.col !== 'done' && card.col !== 'verify' ? await this.git.reviewCheckout(await this.repo(project), run.cardId) : null;
+      const review = card && card.col !== 'done' && card.col !== 'verify' ? await this.git.reviewCheckout(await this.repo(project), run.cardId, card.submittedSha) : null;
       if (review) return { cwd: review.dir, canWrite: false, note: `Your working directory is a read-only checkout of the card's branch \`${review.branch}\` (the submitted work) from ${project.repoUrl}. You can read and open its files but not change them. \`git diff ${project.defaultBranch}...HEAD\` shows the change.` };
     }
     if (project?.repoUrl) {
@@ -520,7 +534,7 @@ export class Runtime {
   async cardDiff(card: Card): Promise<string> {
     const project = await this.store.getProject(card.p);
     if (!project?.repoUrl) return `This project has no repository, so there is no code diff. Submission summary:\n${card.reviewNote || '(none)'}`;
-    return this.git.diff(project, card.id);
+    return this.git.diff(project, card.id, undefined, card.submittedSha);
   }
 
   async system(cardId: string, text: string): Promise<void> {
@@ -572,7 +586,7 @@ export class Runtime {
     const agent = await this.store.getAgent(agentId);
     if (!agent || agent.archived) throw new HttpError(404, "That agent doesn't exist.");
     if (agent.isLead) throw new HttpError(400, "The Project Manager leads the team and can't be removed.");
-    await this.stopAllFor(agentId, `${agent.name} was removed.`);
+    await this.stopAllFor(agentId, `${agent.name} was removed.`, true);
     await this.store.updateAgent(agentId, { archived: true, paused: true, status: 'idle', task: null });
     const rows = await this.store.db.query<{ id: string; col: string }>(`select id, col from cards where who = $1 and col <> 'done'`, [agentId]);
     for (const r of rows) {
@@ -630,11 +644,13 @@ export class Runtime {
     const project = await this.store.getProject(card.p);
     let changes = '';
     let branch = card.branch;
+    let submittedSha: string | null = null;
     if (project?.repoUrl && agent.isRemote) {
       // Remote agents push crewline/<card> to GitHub themselves; Crewline just checks it's there.
       const res = await this.git.checkPushedCard(await this.repo(project), card.id);
       if (res) {
         branch = res.branch;
+        submittedSha = res.sha;
         const last = res.stat.split('\n').pop() ?? '';
         changes = `${res.commits} commit${res.commits === 1 ? '' : 's'} on \`${res.branch}\`. ${last.trim()}`;
       } else {
@@ -645,6 +661,7 @@ export class Runtime {
       const res = await this.git.submitCard(await this.repo(project), card.id, agent);
       if (res.commits) {
         branch = res.branch;
+        submittedSha = res.sha;
         const last = res.stat.split('\n').pop() ?? '';
         changes = `${res.commits} commit${res.commits === 1 ? '' : 's'} on \`${res.branch}\`. ${last.trim()}`;
       } else {
@@ -652,7 +669,7 @@ export class Runtime {
         changes = 'No code changes: the result is in this thread.';
       }
     }
-    await this.store.updateCard(card.id, { col: 'review', reviewNote: summary, needsHuman: false, flagReason: '', branch });
+    await this.store.updateCard(card.id, { col: 'review', reviewNote: summary, needsHuman: false, flagReason: '', branch, submittedSha });
     await this.system(card.id, `${agent.name} submitted this for review.${changes ? ` ${changes}` : ''}\n\n${summary}`);
     const settings = await this.store.settings();
     const lead = await this.store.lead();
@@ -725,6 +742,11 @@ export class Runtime {
     if (target.id === asker.id) throw new Error("That's you. Pick another agent.");
     if (target.isOps && !asker.isLead) throw new Error(`${target.name} only takes requests from the owner and the Project Manager. Ask one of them in the thread instead.`);
     if (run.hops >= MAX_HOPS) throw new Error('This exchange between agents has gone back and forth enough. Post a summary of where things stand for the people in the thread instead.');
+    const asked = this.asks.get(run.id) ?? 0;
+    if (asked >= MAX_ASKS_PER_RUN) throw new Error(`You have already written to other agents ${MAX_ASKS_PER_RUN} times in this task. Post what you need in the thread instead, and a person will pick it up.`);
+    this.asks.set(run.id, asked + 1);
+    // Remote agents' runs never end through execute(), so forget old counts rather than keep them forever.
+    if (this.asks.size > 1000) this.asks.delete(this.asks.keys().next().value!);
 
     let scope: string;
     if (channelName) {
@@ -1115,13 +1137,23 @@ export class Runtime {
     }
     if (project?.repoUrl && card.branch) {
       try {
-        const res = await this.git.mergeCard(await this.repo(project), card.id, `Merge ${card.id}: ${card.title}`);
+        const res = await this.git.mergeCard(await this.repo(project), card.id, `Merge ${card.id}: ${card.title}`, card.submittedSha);
         sha = res.sha;
         merged = ` and merged \`${card.branch}\` into \`${project.defaultBranch}\` (${res.sha}${res.rebased ? `, after rebasing it onto the latest ${project.defaultBranch}` : ''})`;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         const worker = card.who ? await this.store.getAgent(card.who) : null;
-        if (err instanceof HttpError && err.status === 409 && worker && !worker.isLead) {
+        if (err instanceof HttpError && err.status === 412) {
+          // The branch moved after review. Nothing merged; it goes back to whoever submitted it, and a person hears about it.
+          await this.store.updateCard(card.id, { col: worker && !worker.isLead ? 'doing' : 'review', needsHuman: true, flagReason: message, submittedSha: null });
+          await this.system(card.id, `Not merged: ${message}`);
+          if (worker && !worker.isLead) {
+            await this.enqueue({
+              agentId: worker.id, cardId: card.id, target: cardTarget(card.id), kind: 'changes', requestedBy: approverId, origin: approverAgent ? null : approverId,
+              task: `${card.branch} changed after you submitted it, so it wasn't merged. Check with git log that the branch holds only your work, then submit for review again.`,
+            });
+          }
+        } else if (err instanceof HttpError && err.status === 409 && worker && !worker.isLead) {
           await this.store.updateCard(card.id, { col: 'doing', needsHuman: false });
           await this.system(card.id, `Merging failed: ${message} Sent back to ${worker.name} to rebase.`);
           await this.enqueue({

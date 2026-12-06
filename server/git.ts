@@ -25,7 +25,8 @@ type AgentRef = { id: string; num: number };
  */
 
 export type RepoProject = { id: string; repoUrl: string; defaultBranch: string; token?: string };
-export type SubmitResult = { branch: string; commits: number; stat: string };
+/** sha: the commit the branch is at, which is what gets reviewed and merged. Empty when there are no commits. */
+export type SubmitResult = { branch: string; commits: number; stat: string; sha: string };
 
 const BRANCH_PREFIX = 'crewline/';
 const SAFE_BRANCH = /^[A-Za-z0-9._/-]{1,100}$/;
@@ -106,15 +107,16 @@ export class Git {
 
   /**
    * A read-only checkout of a card's submitted branch (crewline/<card>), for agents who review it but don't
-   * work on it. Null when nothing has been submitted on that branch.
+   * work on it. Null when nothing has been submitted on that branch. With `sha`, it is that submitted commit, even if
+   * the branch has moved on since.
    */
-  async reviewCheckout(project: RepoProject, cardId: string): Promise<{ dir: string; branch: string } | null> {
+  async reviewCheckout(project: RepoProject, cardId: string, sha?: string | null): Promise<{ dir: string; branch: string } | null> {
     const p = this.paths(project.id);
     const branch = BRANCH_PREFIX + cardId;
     await this.sync(project);
     if (!(await this.server(['-C', p.bare, 'branch', '--list', branch])).trim()) return null;
     const dir = this.reviewDir(project.id, cardId);
-    const ref = `refs/heads/${branch}`;
+    const ref = sha && (await this.hasCommit(p.bare, sha)) ? sha : `refs/heads/${branch}`;
     if (!existsSync(dir)) {
       await mkdir(path.dirname(dir), { recursive: true });
       await this.server(['-C', p.bare, 'worktree', 'prune']);
@@ -124,6 +126,12 @@ export class Git {
       await this.server(['-C', dir, 'clean', '-fdq']);
     }
     return { dir, branch };
+  }
+
+  /** True when the server's copy has this commit (a full sha). */
+  private async hasCommit(bare: string, sha: string): Promise<boolean> {
+    if (!/^[0-9a-f]{40,64}$/.test(sha)) return false;
+    return this.server(['-C', bare, 'cat-file', '-e', `${sha}^{commit}`]).then(() => true, () => false);
   }
 
   reviewDir(projectId: string, cardId: string): string {
@@ -170,10 +178,11 @@ export class Git {
       await this.server(['-C', p.bare, 'fetch', '--quiet', bundle, `+HEAD:refs/heads/${branch}`]);
       const commits = Number((await this.server(['-C', p.bare, 'rev-list', '--count', `${project.defaultBranch}..${branch}`])).trim());
       // No commits and nothing uncommitted: the card's result is in its thread (a review, an investigation, a report).
-      if (!commits) return { branch, commits: 0, stat: '' };
-      const stat = (await this.server(['-C', p.bare, 'diff', '--stat', `${project.defaultBranch}...${branch}`])).trim();
-      await this.server(['-C', p.bare, 'push', '--quiet', '--force', 'origin', `refs/heads/${branch}:refs/heads/${branch}`], { token: project.token });
-      return { branch, commits, stat };
+      if (!commits) return { branch, commits: 0, stat: '', sha: '' };
+      const sha = (await this.server(['-C', p.bare, 'rev-parse', `refs/heads/${branch}`])).trim();
+      const stat = (await this.server(['-C', p.bare, 'diff', '--stat', `${project.defaultBranch}...${sha}`])).trim();
+      await this.server(['-C', p.bare, 'push', '--quiet', '--force', 'origin', `${sha}:refs/heads/${branch}`], { token: project.token });
+      return { branch, commits, stat, sha };
     } finally {
       await rm(bundle, { force: true });
     }
@@ -190,15 +199,17 @@ export class Git {
     if (!(await this.server(['-C', p.bare, 'branch', '--list', branch])).trim()) return null;
     const commits = Number((await this.server(['-C', p.bare, 'rev-list', '--count', `${project.defaultBranch}..${branch}`])).trim());
     if (!commits) throw new HttpError(400, `${branch} has no commits beyond ${project.defaultBranch}. Commit and push your work, then submit again.`);
-    const stat = (await this.server(['-C', p.bare, 'diff', '--stat', `${project.defaultBranch}...${branch}`])).trim();
-    return { branch, commits, stat };
+    const sha = (await this.server(['-C', p.bare, 'rev-parse', `refs/heads/${branch}`])).trim();
+    const stat = (await this.server(['-C', p.bare, 'diff', '--stat', `${project.defaultBranch}...${sha}`])).trim();
+    return { branch, commits, stat, sha };
   }
 
   /**
    * A throwaway clone of one branch, owned by the agent: for running checks or trying things out. It is never
    * submitted (submit_for_review only takes the card's own folder), and the caller deletes it when done.
    */
-  async disposableCheckout(project: RepoProject, ref: string, agent: AgentRef, label: string): Promise<{ dir: string; branch: string }> {
+  /** `as` clones it as another user than the agent's own (a check's user); left out, it is the agent's. */
+  async disposableCheckout(project: RepoProject, ref: string, agent: AgentRef, label: string, as?: Identity | null): Promise<{ dir: string; branch: string }> {
     const p = this.paths(project.id);
     const branch = (ref || project.defaultBranch).trim();
     if (!this.validBranch(branch)) throw new HttpError(400, `"${branch}" isn't a valid branch name.`);
@@ -209,7 +220,7 @@ export class Git {
     const dir = path.join(p.base, 'scratch', `${agent.id}-${label}`.replace(/[^A-Za-z0-9._-]/g, '-'));
     await this.removeCheckout(dir);
     await mkdir(dir, { recursive: true });
-    const who = this.sandbox.identityFor(agent);
+    const who = as !== undefined ? as : this.sandbox.identityFor(agent);
     await this.giveTo(dir, who);
     await this.agent(['clone', '--quiet', '--no-hardlinks', '--branch', branch, p.bare, dir], who);
     return { dir, branch };
@@ -260,15 +271,16 @@ export class Git {
     return !!(await this.server(['-C', this.paths(project.id).bare, 'branch', '--list', BRANCH_PREFIX + cardId])).trim();
   }
 
-  /** The submitted change, as the server's copy of the branch has it. */
-  async diff(project: RepoProject, cardId: string, maxChars = 30000): Promise<string> {
+  /** The submitted change: the submitted commit (`sha`) when known, otherwise the server's copy of the branch. */
+  async diff(project: RepoProject, cardId: string, maxChars = 30000, sha?: string | null): Promise<string> {
     const p = this.paths(project.id);
     const branch = BRANCH_PREFIX + cardId;
     if (!existsSync(p.bare)) return 'No repository has been set up for this project yet.';
     const exists = (await this.server(['-C', p.bare, 'branch', '--list', branch])).trim();
     if (!exists) return `No work has been submitted on ${branch} yet.`;
-    const stat = await this.server(['-C', p.bare, 'diff', '--stat', `${project.defaultBranch}...${branch}`]);
-    let diff = await this.server(['-C', p.bare, 'diff', `${project.defaultBranch}...${branch}`]);
+    const target = sha && (await this.hasCommit(p.bare, sha)) ? sha : branch;
+    const stat = await this.server(['-C', p.bare, 'diff', '--stat', `${project.defaultBranch}...${target}`]);
+    let diff = await this.server(['-C', p.bare, 'diff', `${project.defaultBranch}...${target}`]);
     if (diff.length > maxChars) diff = diff.slice(0, maxChars) + `\n… diff truncated at ${maxChars} characters.`;
     return `${stat.trim()}\n\n${diff}`;
   }
@@ -277,20 +289,29 @@ export class Git {
    * Merges crewline/<card> into the default branch and pushes it. A branch that has fallen behind is
    * first rebased onto the latest default branch, so what merges is the change on top of current code;
    * if the rebase conflicts, a plain merge is tried instead. Throws a 409 when that conflicts too.
+   *
+   * Only the commit that was submitted and reviewed (`submitted`) is merged. Anyone who can push to GitHub could move
+   * the branch after review, so if it no longer points there this throws a 412 and merges nothing.
    */
-  async mergeCard(project: RepoProject, cardId: string, message: string): Promise<{ sha: string; rebased: boolean }> {
+  async mergeCard(project: RepoProject, cardId: string, message: string, submitted: string | null): Promise<{ sha: string; rebased: boolean }> {
     const p = this.paths(project.id);
     const branch = BRANCH_PREFIX + cardId;
     await this.sync(project);
     if (!(await this.server(['-C', p.bare, 'branch', '--list', branch])).trim()) {
       throw new HttpError(409, `Nothing to merge: ${branch} doesn't exist. The agent needs to submit its work first.`);
     }
-    const rebased = await this.rebaseCard(project, branch, cardId);
+    const now = (await this.server(['-C', p.bare, 'rev-parse', `refs/heads/${branch}`])).trim();
+    if (!submitted) throw new HttpError(412, `${branch} was submitted before Crewline recorded which commit was reviewed, so it needs to be submitted again.`);
+    if (now !== submitted) {
+      throw new HttpError(412, `${branch} changed after it was submitted (it was ${submitted.slice(0, 7)}, now ${now.slice(0, 7)}), so nothing was merged. It needs to be submitted and reviewed again.`);
+    }
+    const { rebased, head } = await this.rebaseCard(project, branch, cardId, submitted);
     const tmp = path.join(p.base, `merge-${cardId}-${Date.now()}`);
     await this.server(['-C', p.bare, 'worktree', 'add', '--quiet', '--detach', tmp, `refs/heads/${project.defaultBranch}`]);
     try {
       try {
-        await this.server(['-C', tmp, 'merge', '--no-ff', '--quiet', '-m', message, `refs/heads/${branch}`]);
+        // The commit itself, not the branch name: a fetch for another card could move the branch meanwhile.
+        await this.server(['-C', tmp, 'merge', '--no-ff', '--quiet', '-m', message, head]);
       } catch {
         await this.server(['-C', tmp, 'merge', '--abort']).catch(() => {});
         throw new HttpError(409, `${branch} conflicts with ${project.defaultBranch}. It needs rebasing before it can merge.`);
@@ -309,24 +330,25 @@ export class Git {
    * Returns true if it rebased, false if the branch was already up to date or the rebase conflicted
    * (then the branch is left exactly as it was).
    */
-  private async rebaseCard(project: RepoProject, branch: string, cardId: string): Promise<boolean> {
+  /** Rebases the submitted commit onto the latest default branch. Returns the commit to merge. */
+  private async rebaseCard(project: RepoProject, branch: string, cardId: string, start: string): Promise<{ rebased: boolean; head: string }> {
     const p = this.paths(project.id);
     const main = `refs/heads/${project.defaultBranch}`;
-    const behind = Number((await this.server(['-C', p.bare, 'rev-list', '--count', `refs/heads/${branch}..${main}`])).trim());
-    if (!behind) return false;
+    const behind = Number((await this.server(['-C', p.bare, 'rev-list', '--count', `${start}..${main}`])).trim());
+    if (!behind) return { rebased: false, head: start };
     const tmp = path.join(p.base, `rebase-${cardId}-${Date.now()}`);
-    await this.server(['-C', p.bare, 'worktree', 'add', '--quiet', '--detach', tmp, `refs/heads/${branch}`]);
+    await this.server(['-C', p.bare, 'worktree', 'add', '--quiet', '--detach', tmp, start]);
     try {
       try {
         await this.server(['-C', tmp, 'rebase', '--quiet', main]);
       } catch {
         await this.server(['-C', tmp, 'rebase', '--abort']).catch(() => {});
-        return false;
+        return { rebased: false, head: start };
       }
       const head = (await this.server(['-C', tmp, 'rev-parse', 'HEAD'])).trim();
       await this.server(['-C', tmp, 'push', '--quiet', '--force', 'origin', `HEAD:refs/heads/${branch}`], { token: project.token });
       await this.server(['-C', p.bare, 'update-ref', `refs/heads/${branch}`, head]);
-      return true;
+      return { rebased: true, head };
     } finally {
       await this.server(['-C', p.bare, 'worktree', 'remove', '--force', tmp]).catch(() => rm(tmp, { recursive: true, force: true }));
     }
