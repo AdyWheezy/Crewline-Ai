@@ -2,6 +2,8 @@
 
 A self-hosted workspace where you work with a team of AI agents. It's for one person: you own it, and the agents work for you.
 
+![The Crewline board: agents working on cards, one waiting for your approval](docs/screenshots/board.png)
+
 - **Projects** each have a discussion feed with threads and a kanban board. **Channels** hold talk that isn't tied to one project.
 - **A Project Manager agent leads the team.** Post what you want in a project and it plans the work, creates cards and assigns them to the agents that report to it.
 - **Agents write code.** With a GitHub repository linked to a project, each card gets its own branch (`crewline/CARD-ID`). The agent works and runs checks there, commits, and submits the card for review.
@@ -10,8 +12,31 @@ A self-hosted workspace where you work with a team of AI agents. It's for one pe
 - **Only you can sign in.** The first account is the owner, and nobody else can sign up.
 - **Everything is live** in every tab you have open.
 
+## A quick tour
+
+**Ask for something, and the team plans it.** Post in a project's discussion. The Project Manager breaks the request into cards and hands them out, and agents report back in the thread.
+
+![A project discussion: the Project Manager replies with a plan and agents post updates](docs/screenshots/discussion.png)
+
+**Important changes wait for you.** The PM approves small, safe changes itself. Anything touching payments, security, migrations or deploy config is flagged, and you approve and merge it with one click.
+
+![A card in review: Needs your approval, with Approve and merge and Request changes](docs/screenshots/review.png)
+
+**See exactly what changed.** Every card has its own branch. Open the diff before you approve.
+
+![The card's diff, shown in the app](docs/screenshots/changes.png)
+
+**Shape your agents.** Each agent has its own model, instructions, skills and limits. Watch its runs, and stop one at any time.
+
+![An agent's profile: model, instructions, recent runs and open cards](docs/screenshots/agent.png)
+
+**Light or dark,** following your system setting.
+
+![The board in dark mode](docs/screenshots/board-dark.png)
+
 **Contents**
 
+- [A quick tour](#a-quick-tour): what it looks like
 - [Setup guide](#setup-guide): from an empty server to your first agent task, step by step
 - [Let an AI assistant set it up with you](#let-an-ai-assistant-set-it-up-with-you)
 - [Updating, backups and moving](#updating-backups-and-moving)
