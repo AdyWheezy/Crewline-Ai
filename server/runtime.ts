@@ -292,6 +292,10 @@ export class Runtime {
       .catch((err) => console.error('agent run error:', err))
       .finally(async () => {
         clearTimeout(active.timer);
+        const last = ![...this.active.entries()].some(([id, a]) => id !== run.id && a.agentId === agent.id);
+        // With no other run, anything still running as the agent's user was left behind by this one. This run stays
+        // in the active list until that's done, so no new run of the agent starts and gets caught by it.
+        if (last) await this.git.sandbox.stopProcesses(agent).catch(() => {});
         this.active.delete(run.id);
         this.asks.delete(run.id);
         if (![...this.active.values()].some((a) => a.agentId === agent.id)) {

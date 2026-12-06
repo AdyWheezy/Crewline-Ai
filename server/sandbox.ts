@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, closeSync, constants, fchmodSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import type { Config } from './config.ts';
@@ -91,6 +91,17 @@ export class Sandbox {
         this.checksRunning.delete(uid);
       },
     };
+  }
+
+  /**
+   * Stops everything still running as an agent's user. Called once the agent has no run left, so nothing it started
+   * outlives its run: a test runner killed part-way (stopped, timed out) leaves its browsers and dev servers behind,
+   * because Playwright and similar tools start them in a process group of their own. Does nothing when not sandboxing.
+   */
+  stopProcesses(agent: { num: number }): Promise<void> {
+    if (!this.enabled || !agent.num) return Promise.resolve();
+    // pkill exits 1 when nothing was running; either way there is nothing more to do.
+    return new Promise((resolve) => execFile('pkill', ['-KILL', '-u', String(FIRST_UID + agent.num)], { timeout: 20_000 }, () => resolve()));
   }
 
   /** Prefix that runs a command as the agent's user, with no extra groups. */

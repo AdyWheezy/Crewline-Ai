@@ -186,3 +186,53 @@ test("setting up an agent's folder replaces a planted link instead of following 
   assert.equal(statSync(target).mode & 0o777, 0o755, 'the link target is untouched');
   assert.deepEqual(readdirSync(target), ['launcher']);
 });
+
+test("a stopped run leaves nothing running as the agent's user, and the agent's next run waits for that clean-up", async () => {
+  const server = await buildApp(loadConfig({
+    port: 0, host: '127.0.0.1', databaseUrl: '', dataDir: ':memory:', agentSpeed: 0.01, log: false,
+    agentMode: 'simulated', claudeToken: '', githubToken: '', workspaceDir: path.join(work, 'ws-cleanup'),
+    agentUser: '', agentHome: '', agentLauncher: '', allowLocalRepos: true, secretKeyFile: ':memory:', verifyGithubTokens: false,
+  }));
+  try {
+    const runtime = server.runtime;
+    const store = runtime.store;
+    // A run that works until it is stopped, as a test runner does.
+    const started: number[] = [];
+    runtime.runner = {
+      run: (opts: any) => new Promise((resolve) => {
+        started.push(Date.now());
+        const done = () => resolve({ result: '', sessionId: null, turns: 1, error: null } as any);
+        if (opts.signal.aborted) done(); else opts.signal.addEventListener('abort', done, { once: true });
+      }),
+    } as any;
+    // Stands in for pkill, which needs root: records who was cleaned up and holds the clean-up open for a moment.
+    const cleaned: { num: number; at: number; activeRuns: number }[] = [];
+    let release!: () => void;
+    runtime.git.sandbox.stopProcesses = async (agent: { num: number }) => {
+      cleaned.push({ num: agent.num, at: Date.now(), activeRuns: runtime.runningCount() });
+      await new Promise<void>((resolve) => { release = resolve; });
+    };
+    const scout = (await store.agents()).find((a) => !a.isLead && !a.isRemote)!;
+    const until = async (what: string, ok: () => boolean) => {
+      for (let i = 0; i < 100 && !ok(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.ok(ok(), `${what} didn't happen`);
+    };
+    const first = await store.createRun({ agentId: scout.id, cardId: null, scope: 'dm:x', parent: null, kind: 'agent', task: 'one', requestedBy: null, origin: null });
+    const second = await store.createRun({ agentId: scout.id, cardId: null, scope: 'dm:x', parent: null, kind: 'agent', task: 'two', requestedBy: null, origin: null });
+    runtime.pump();
+    await until('the first run starting', () => started.length === 1);
+    await runtime.stop(first.id);
+    await until("cleaning up the agent's processes", () => cleaned.length === 1);
+    assert.equal(cleaned[0].num, scout.num);
+    assert.equal(cleaned[0].activeRuns, 1, 'the stopped run still holds its place while its processes are stopped');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(started.length, 1, "the agent's next run doesn't start until the clean-up is done");
+    release();
+    await until('the second run starting', () => started.length === 2);
+    await runtime.stop(second.id);
+    await until('the second clean-up', () => cleaned.length === 2);
+    release();
+  } finally {
+    await server.close();
+  }
+});
