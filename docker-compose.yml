@@ -1,0 +1,63 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    # Only this machine can reach the app directly. A reverse proxy or tunnel on the same machine
+    # (Cloudflare Tunnel, Caddy, nginx) forwards to it. Set BIND_ADDRESS=0.0.0.0 to open it to the network.
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-3000}:3000"
+    # The server needs root only to switch to each agent's own user and manage their folders.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+    pids_limit: 2048
+    environment:
+      PGHOST: db
+      PGUSER: crewline
+      PGDATABASE: crewline
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      # Agents run on your Claude subscription. Without a token they are simulated.
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      # Used by the server only, to clone, push and merge. Agents never see it.
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GIT_AUTHOR_NAME: ${GIT_AUTHOR_NAME:-Crewline}
+      GIT_AUTHOR_EMAIL: ${GIT_AUTHOR_EMAIL:-crewline@localhost}
+    volumes:
+      - workspaces:/data/workspaces
+      - claude-home:/home/agent/.claude
+      - secrets:/data/secrets
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: crewline
+      POSTGRES_DB: crewline
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crewline -d crewline"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
+  workspaces:
+  claude-home:
+  secrets:

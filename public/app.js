@@ -1,0 +1,1653 @@
+/* Crewline web app. Talks to the server over /api and stays live over a WebSocket at /ws. */
+(function () {
+'use strict';
+
+const COLS = [{ id: 'backlog', name: 'Backlog' }, { id: 'doing', name: 'In progress' }, { id: 'review', name: 'Review' }, { id: 'verify', name: 'Verify' }, { id: 'done', name: 'Done' }];
+/** Claude models, from the server: id, name, best use, and usage (how quickly it uses your Claude limits). */
+const modelList = () => D.models || [];
+const USAGE = { high: 'High usage', medium: 'Medium usage', low: 'Low usage' };
+const modelInfo = (id) => modelList().find((m) => m.id === id);
+const modelName = (id) => (modelInfo(id) || { name: id }).name;
+/** A model dropdown: each option shows the model, its usage and what it's best for; an unlisted id stays selectable. */
+function modelSelect(id, draft, value) {
+  const known = modelList().some((m) => m.id === value);
+  return `<select id="${id}" data-draft-select="${draft}" data-rerender>${modelList().map((m) => `<option value="${esc(m.id)}"${m.id === value ? ' selected' : ''}>${esc(m.name)} · ${USAGE[m.usage]} · ${esc(m.use)}</option>`).join('')}${value && !known ? `<option value="${esc(value)}" selected>${esc(value)} (custom)</option>` : ''}</select>`;
+}
+function modelDetail(value) {
+  const m = modelInfo(value);
+  return m ? `<span class="model-detail"><span class="usage-pill u-${m.usage}">${USAGE[m.usage]}</span>${esc(m.use)}.</span>` : '<span class="model-detail">A model id from your Claude plan.</span>';
+}
+const RUN_KIND = { chat: 'Reply', work: 'Work', changes: 'Changes', review: 'Review', plan: 'Planning', agent: 'Agent chat', ops: 'SSH result', checkin: 'Check-in', stalled: 'Stuck card', verify: 'Verify', timeout: 'Time-out report', checks: 'Checks setup' };
+const RUN_STATUS = { queued: 'Queued', running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
+const I = {
+  menu: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>',
+  close: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  chat: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>',
+  gear: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+};
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const later = (ms, fn) => setTimeout(fn, ms);
+const uniq = (a) => [...new Set(a)];
+function fmtTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts), n = new Date(), t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const sod = new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
+  if (ts >= sod) return t;
+  if (ts >= sod - 86400000) return 'Yesterday ' + t;
+  return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ' ' + t;
+}
+/** Always the date and the time, with the year when it isn't this year. */
+function fmtStamp(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const date = d.toLocaleDateString([], { month: 'short', day: 'numeric', ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) });
+  return date + ', ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+function fmtDuration(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/* ---------- state ---------- */
+const D = { users: {}, agents: {}, projects: {}, channels: {}, cards: {}, msgs: new Map(), runs: new Map(), settings: {}, ownerId: null, machines: [], sshRequests: [], notes: [], perms: new Set(), myRole: 'owner', agentMode: 'simulated', githubReady: false, github: { workspace: { set: false, hint: '' }, fromEnv: false, projects: {} } };
+let ME = null;                 // the signed-in user's id
+let mode = 'loading';          // loading | auth | live
+let online = new Set();
+let connected = false;
+const auth = { view: 'login', setup: false, reset: '', err: '', busy: false, vals: {} };
+const ui = { opsMsg: {}, pickAgents: new Set(), checksMsg: null, activity: { data: null, err: '' }, drawer: null, drafts: {}, pick: {}, sideOpen: false, adding: false, dragging: null, pending: false, keyTouched: false, formErr: '', armed: null, diff: null, repoMsg: null };
+let view = { kind: 'auto' };
+try { const v = JSON.parse(localStorage.getItem('crewline-view') || 'null'); if (v && v.kind) view = v; } catch (e) {}
+function saveView() { try { localStorage.setItem('crewline-view', JSON.stringify(view)); } catch (e) {} }
+const isOwner = () => ME && ME === D.ownerId;
+/** What the signed-in person may do. The server enforces the same rules; this only decides what to show. */
+const canDo = (p) => D.perms.has(p);
+
+/* ---------- server ---------- */
+async function api(method, path, body) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      credentials: 'same-origin',
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    throw new Error("Can't reach the server. Check your connection and try again.");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && mode === 'live') { location.reload(); }
+    const err = new Error(data.error || 'Something went wrong. Try again.');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+/** Runs a server action; shows the server's message if it fails and reloads the data to undo local guesses. */
+async function act(fn) {
+  try { return await fn(); }
+  catch (e) { toast(e.message); loadState().catch(() => {}); return null; }
+}
+function applyState(s) {
+  ME = s.me.id; D.perms = new Set(s.me.permissions || []); D.myRole = s.me.role;
+  const index = (list) => Object.fromEntries(list.map((x) => [x.id, x]));
+  D.users = index(s.users); D.agents = index(s.agents); D.projects = index(s.projects);
+  D.channels = index(s.channels); D.cards = index(s.cards); D.checks = s.checks || []; D.skills = s.skills || []; D.models = s.models || [];
+  D.msgs = new Map(s.messages.map((m) => [m.id, m]));
+  D.runs = new Map(s.runs.map((r) => [r.id, r]));
+  D.notes = s.notifications || []; D.machines = s.machines || []; D.sshRequests = s.sshRequests || [];
+  D.settings = s.settings; D.ownerId = s.ownerId; D.agentMode = s.agentMode; D.githubReady = s.githubReady; D.github = s.github;
+  online = new Set(s.online || []);
+}
+async function loadState() { applyState(await api('GET', '/api/state')); scheduleRender(); }
+
+let ws = null, retry = 0;
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.onopen = () => {
+    const again = retry > 0;
+    connected = true; retry = 0;
+    if (again) loadState().catch(() => {});   // catch up on anything missed while offline
+    scheduleRender();
+  };
+  ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch (err) {} };
+  ws.onclose = (e) => {
+    connected = false; scheduleRender();
+    if (e.code === 4401) { location.reload(); return; }
+    retry++;
+    later(Math.min(15000, 500 * 2 ** Math.min(retry, 5)), connect);
+  };
+}
+function onEvent(ev) {
+  switch (ev.type) {
+    case 'message': D.msgs.set(ev.message.id, ev.message); break;
+    case 'messages-removed': ev.ids.forEach((id) => D.msgs.delete(id)); break;
+    case 'card-removed':
+      delete D.cards[ev.id];
+      (ev.messages || []).forEach((id) => D.msgs.delete(id));
+      for (const [id, r] of D.runs) if (r.cardId === ev.id) D.runs.delete(id);
+      if (ui.drawer && ui.drawer.kind === 'card' && ui.drawer.id === ev.id) ui.drawer = null;
+      break;
+    case 'card': {
+      const prev = D.cards[ev.card.id];
+      D.cards[ev.card.id] = ev.card;
+      if (ev.card.needsHuman && !(prev && prev.needsHuman) && canApprove(ev.card.p)) {
+        toast(`${ev.card.id} needs your approval`, ev.card.id);
+      }
+      break;
+    }
+    case 'project': D.projects[ev.project.id] = ev.project; break;
+    case 'skills': D.skills = ev.skills || []; break;
+    case 'checks':
+      D.checks = (D.checks || []).filter((c) => c.projectId !== ev.projectId).concat(ev.checks || []);
+      break;
+    case 'channel': D.channels[ev.channel.id] = ev.channel; break;
+    case 'agent': D.agents[ev.agent.id] = ev.agent; break;
+    case 'run': D.runs.set(ev.run.id, ev.run); break;
+    case 'settings': D.settings = ev.settings; loadState().catch(() => {}); break;
+    case 'presence': online = new Set(ev.online); break;
+    case 'notification':
+      if (!D.notes.some((n) => n.id === ev.notification.id)) {
+        D.notes.unshift(ev.notification);
+        toast(noteSummary(ev.notification), ev.notification.cardId || undefined);
+      }
+      break;
+    case 'ops': D.machines = ev.machines; D.sshRequests = ev.requests; break;
+    case 'notifications-read':
+      D.notes.forEach((n) => { if (!ev.ids || ev.ids.includes(n.id)) n.read = true; });
+      break;
+    default: return;
+  }
+  scheduleRender();
+}
+
+/* ---------- lookups ---------- */
+const byCreated = (o) => Object.values(o).sort((a, b) => (a.created || 0) - (b.created || 0) || String(a.id).localeCompare(String(b.id)));
+const projectList = () => byCreated(D.projects);
+const channelList = () => byCreated(D.channels);
+const agentList = () => Object.values(D.agents).filter((a) => !a.archived).map((a) => ({ kind: 'agent', full: a.name, ...a })).sort((a, b) => a.order - b.order);
+const leadAgent = () => agentList().find((a) => a.isLead);
+const isAgentId = (id) => !!(id && D.agents[id]);
+const handleOf = (a) => a.name.replace(/[^A-Za-z0-9]/g, '');
+function agentByHandle(h) {
+  const n = String(h).toLowerCase(), list = agentList();
+  return list.find((a) => a.id === n || handleOf(a).toLowerCase() === n) || list.find((a) => a.name.split(/\s+/)[0].toLowerCase() === n);
+}
+function initials(name) {
+  const parts = String(name || '?').trim().split(/\s+/);
+  return ((parts[0] || '?')[0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+}
+function person(id) {
+  if (D.agents[id]) return { kind: 'agent', full: D.agents[id].name, ...D.agents[id] };
+  const u = D.users[id];
+  const full = u ? u.name : 'Someone';
+  return { id, kind: 'human', full, name: full.split(' ')[0], ini: initials(full), color: u && /^av[1-4]$/.test(u.color) ? u.color : 'av1', role: u ? 'Owner' : '' };
+}
+const nameOf = (id) => { const p = person(id); return p.kind === 'agent' ? p.name : p.full; };
+function roster() {
+  return Object.keys(D.users);
+}
+function humanByFirst(n) {
+  const hits = roster().filter((id) => person(id).name.toLowerCase() === n.toLowerCase());
+  return hits.length === 1 ? hits[0] : null;
+}
+function scopeLabel(scope) {
+  if (scope.startsWith('p:')) { const p = D.projects[scope.slice(2)]; return p ? p.name : 'a project'; }
+  if (scope.startsWith('c:')) return '#' + scope.slice(2);
+  return scope.slice(scope.indexOf(':') + 1);
+}
+const colName = (id) => (COLS.find((c) => c.id === id) || {}).name || id;
+
+/** Message and run indexes, rebuilt once per render. */
+let IX = { roots: new Map(), replies: new Map(), cards: new Map(), runsByKey: new Map(), runsByAgent: new Map(), runsByCard: new Map() };
+const runKey = (r) => (r.parent ? 't:' + r.parent : r.scope);
+function buildIndex() {
+  const roots = new Map(), replies = new Map(), cards = new Map(), runsByKey = new Map(), runsByAgent = new Map(), runsByCard = new Map();
+  const push = (map, key, m) => { const a = map.get(key); if (a) a.push(m); else map.set(key, [m]); };
+  for (const m of [...D.msgs.values()].sort((a, b) => a.id - b.id)) {
+    if (m.scope.startsWith('card:')) push(cards, m.scope.slice(5), m);
+    else if (m.parent) push(replies, m.parent, m);
+    else push(roots, m.scope, m);
+  }
+  for (const r of [...D.runs.values()].sort((a, b) => a.id - b.id)) {
+    push(runsByAgent, r.agentId, r);
+    if (r.cardId) push(runsByCard, r.cardId, r);
+    if (r.status === 'running' || r.status === 'queued') push(runsByKey, runKey(r), r);
+  }
+  IX = { roots, replies, cards, runsByKey, runsByAgent, runsByCard };
+}
+const rootsOf = (scope) => IX.roots.get(scope) || [];
+const repliesOf = (rootId) => IX.replies.get(rootId) || [];
+const cardMsgs = (cardId) => IX.cards.get(cardId) || [];
+const activeRun = (agentId) => (IX.runsByAgent.get(agentId) || []).find((r) => r.status === 'running');
+const queuedRuns = (agentId) => (IX.runsByAgent.get(agentId) || []).filter((r) => r.status === 'queued');
+const busyIn = (key) => (IX.runsByKey.get(key) || []).filter((r) => D.agents[r.agentId]);
+
+/* ---------- formatting ---------- */
+function avatar(m, size, btn) {
+  const cls = `av ${m.kind}${size ? ' ' + size : ''}`;
+  const st = m.kind === 'human' ? ` style="background:var(--${m.color})"` : '';
+  const inner = esc(m.ini || '?');
+  if (btn) return `<button class="${cls}"${st} data-member="${esc(m.id)}" title="${esc(m.full)}" aria-label="${esc(m.full)}">${inner}</button>`;
+  return `<span class="${cls}"${st} aria-hidden="true">${inner}</span>`;
+}
+function fmt(t) {
+  let h = esc(t);
+  h = h.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  h = h.replace(/@\{([^}\s]+)\}|@([A-Za-z][A-Za-z0-9-]*)/g, (s, hid, an) => {
+    if (hid) { const m = person(hid); return `<button class="mention human${hid === ME ? ' me' : ''}" data-member="${esc(hid)}">@${esc(m.name)}</button>`; }
+    const a = agentByHandle(an); return a ? `<button class="mention agent" data-member="${esc(a.id)}">@${esc(a.name)}</button>` : s;
+  });
+  h = h.replace(/\b[A-Z]{2,5}-\d+\b/g, (s) => (D.cards[s] ? `<button class="ref" data-open-card="${s}">${s}</button>` : s));
+  return h.replace(/\n/g, '<br>');
+}
+function typingHTML(key) {
+  const runs = busyIn(key); if (!runs.length) return '';
+  const running = runs.filter((r) => r.status === 'running'), waiting = runs.filter((r) => r.status === 'queued');
+  const who = (list) => uniq(list.map((r) => D.agents[r.agentId].name)).join(' and ');
+  const parts = [];
+  if (running.length) parts.push(`${esc(who(running))} ${running.length > 1 ? 'are' : 'is'} working on this`);
+  if (waiting.length) parts.push(`${esc(who(waiting))} queued`);
+  const agents = uniq(runs.map((r) => r.agentId)).map(person);
+  return `<div class="typing"><span class="mini-stack">${agents.map((a) => avatar(a, 'sm')).join('')}</span><span>${parts.join(' · ')}</span>${running.length ? '<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>' : ''}</div>`;
+}
+const canDeleteMsg = () => canDo('workspace.write');
+function delMsgBtn(m) {
+  if (!canDeleteMsg(m)) return '';
+  const armed = ui.armed === 'delmsg:' + m.id;
+  const thread = !m.parent && repliesOf(m.id).length;
+  return `<button class="msg-act${armed ? ' danger' : ''}" data-act="del-msg" data-id="${m.id}" title="Delete this message${thread ? ' and its replies' : ''}">${armed ? (thread ? 'Delete with replies?' : 'Delete?') : 'Delete'}</button>`;
+}
+async function deleteMessage(id) {
+  try {
+    const r = await api('DELETE', '/api/messages/' + id);
+    r.ids.forEach((x) => D.msgs.delete(x));
+    if (ui.drawer && ui.drawer.kind === 'thread' && r.ids.includes(ui.drawer.id)) ui.drawer = null;
+  } catch (e) { toast(e.message); }
+  render();
+}
+async function deleteCard(id) {
+  try {
+    await api('DELETE', '/api/cards/' + encodeURIComponent(id));
+    delete D.cards[id]; ui.drawer = null; toast(id + ' deleted');
+  } catch (e) { toast(e.message); }
+  render();
+}
+function msgHTML(m, withThread) {
+  if (m.author === 'system') return `<div class="sys"><span>${fmt(m.text)}</span><span class="time">${esc(fmtTime(m.ts))}</span>${delMsgBtn(m)}</div>`;
+  const a = person(m.author);
+  let sum = '';
+  if (withThread) {
+    const reps = repliesOf(m.id), busy = busyIn('t:' + m.id).filter((r) => r.status === 'running').map((r) => D.agents[r.agentId].name);
+    if (reps.length || busy.length) {
+      const who = uniq(reps.map((r) => r.author)).filter((x) => x !== 'system').slice(-3);
+      sum = `<button class="thread-sum" data-thread="${m.id}"><span class="mini-stack">${who.map((id) => avatar(person(id), 'sm')).join('')}</span><span>${reps.length} ${reps.length === 1 ? 'reply' : 'replies'}</span>${busy.length ? `<span class="agent-busy">${esc(uniq(busy).join(', '))} working…</span>` : (reps.length ? `<span class="muted">Last reply ${esc(fmtTime(reps[reps.length - 1].ts))}</span>` : '')}</button>`;
+    }
+  }
+  return `<article class="msg ${a.kind}">${avatar(a, '', true)}<div class="msg-body"><div class="msg-head"><button class="who" data-member="${esc(a.id)}">${esc(a.full)}${a.id === ME ? ' (you)' : ''}</button>${a.kind === 'agent' ? `<span class="chip-agent">${a.isLead ? 'Lead' : a.isRemote ? 'Remote' : 'Agent'}</span>` : ''}<span class="time">${esc(fmtTime(m.ts))}</span></div><div class="msg-text">${fmt(m.text)}</div>${sum}</div><div class="msg-acts">${withThread ? `<button class="msg-act" data-thread="${m.id}">Reply</button>` : ''}${delMsgBtn(m)}</div></article>`;
+}
+const ckey = (tgt) => (tgt.parent ? 't:' + tgt.parent : tgt.scope);
+const cid = (key) => 'cmp-' + key.replace(/[^a-z0-9]/gi, '_');
+function composerHTML(tgt, ph) {
+  if (!canDo('workspace.write')) return '<div class="notice">You have view-only access to this workspace.</div>';
+  const key = ckey(tgt);
+  return `<form class="composer" data-scope="${esc(tgt.scope)}" data-parent="${tgt.parent || ''}"><textarea id="${cid(key)}" class="cmp-input" data-key="${esc(key)}" rows="1" aria-label="${esc(ph)}" placeholder="${esc(ph)}">${esc(ui.drafts[key] || '')}</textarea><div class="cmp-row"><span class="cmp-hint">Type <kbd>@</kbd> to mention an agent.</span><button class="btn primary sm" type="submit">Send</button></div></form>`;
+}
+
+/* ---------- sign-in ---------- */
+function renderAuth() {
+  if (auth.view === 'reset') {
+    $('#auth').innerHTML = `<form class="auth-card" id="auth-form" novalidate>
+      <div class="brand"><div class="ws-mark" aria-hidden="true"></div><span>Crewline</span></div>
+      <h1>Set a new password</h1><p>Choose a password to sign in to your workspace.</p>
+      ${auth.err ? `<div class="err" role="alert">${esc(auth.err)}</div>` : ''}
+      <label>New password<input id="au-password" data-auth="password" type="password" value="${esc(auth.vals.password || '')}" autocomplete="new-password" required><span class="hint">At least 8 characters.</span></label>
+      <button class="btn primary" type="submit"${auth.busy ? ' disabled' : ''}>${auth.busy ? 'One moment…' : 'Save and sign in'}</button>
+      <span class="hint"><button type="button" class="link" data-auth-view="login">Back to sign in</button></span>
+    </form>`;
+    return;
+  }
+  const reg = auth.view === 'register';
+  const v = (k) => esc(auth.vals[k] || '');
+  const title = reg ? 'Set up Crewline' : 'Sign in';
+  const lead = reg ? 'Create your account. Crewline is yours alone: this is the only account, and you own the workspace.' : 'Welcome back to your workspace.';
+  $('#auth').innerHTML = `<form class="auth-card" id="auth-form" novalidate>
+    <div class="brand"><div class="ws-mark" aria-hidden="true"></div><span>Crewline</span></div>
+    <h1>${title}</h1><p>${lead}</p>
+    ${auth.err ? `<div class="err" role="alert">${esc(auth.err)}</div>` : ''}
+    ${reg ? `<label>Your name<input id="au-name" data-auth="name" value="${v('name')}" autocomplete="name" maxlength="60" required></label>` : ''}
+    <label>Email<input id="au-email" data-auth="email" type="email" value="${v('email')}" autocomplete="email" required></label>
+    <label>Password<input id="au-password" data-auth="password" type="password" value="${v('password')}" autocomplete="${reg ? 'new-password' : 'current-password'}" required>${reg ? '<span class="hint">At least 8 characters.</span>' : ''}</label>
+    <button class="btn primary" type="submit"${auth.busy ? ' disabled' : ''}>${auth.busy ? 'One moment…' : reg ? 'Create workspace' : 'Sign in'}</button>
+    ${reg ? '' : '<span class="hint">Forgot your password? Run <code>node server/signin-link.ts</code> on the server for a sign-in link.</span>'}
+  </form>`;
+}
+async function submitAuth() {
+  if (auth.busy) return;
+  const reg = auth.view === 'register';
+  auth.busy = true; auth.err = ''; render();
+  try {
+    if (auth.view === 'reset') await api('POST', '/api/auth/reset', { token: auth.reset, password: auth.vals.password || '' });
+    else await api('POST', reg ? '/api/auth/register' : '/api/auth/login', auth.vals);
+    auth.vals = {};
+    if (location.search || location.hash) history.replaceState(null, '', location.pathname);
+    await enter();
+  } catch (e) {
+    auth.err = e.message;
+  } finally {
+    auth.busy = false; render();
+  }
+}
+
+/* ---------- rail ---------- */
+const isConnected = (a) => a.isRemote && a.hasToken && a.lastSeen && Date.now() - a.lastSeen < 3 * 60_000;
+function agentLine(a) {
+  if (a.paused) return ['paused', 'Paused'];
+  const r = activeRun(a.id);
+  if (r) return ['working', r.cardId ? 'Working · ' + r.cardId : 'Replying'];
+  const q = queuedRuns(a.id);
+  if (a.isRemote) {
+    if (!a.hasToken) return ['paused', 'Remote · not invited yet'];
+    if (!a.lastSeen) return ['waiting', 'Remote · invite not used yet'];
+    if (!isConnected(a)) return ['paused', `Remote · last seen ${fmtTime(a.lastSeen)}`];
+    return q.length ? ['waiting', `Remote · ${q.length} task${q.length === 1 ? '' : 's'} waiting`] : ['idle', 'Remote · connected'];
+  }
+  if (q.length) return ['waiting', `Queued${q[0].cardId ? ' · ' + q[0].cardId : ''}`];
+  return ['idle', 'Free'];
+}
+function renderSide() {
+  const ags = agentList(), lead = leadAgent();
+  const running = [...D.runs.values()].filter((r) => r.status === 'running').length;
+  let h = `<div class="ws"><div class="ws-mark" aria-hidden="true"></div><div><div class="ws-name">Crewline</div><div class="ws-sub">${ags.length} agents${running ? ` · ${running} running` : ''}</div></div>${bellHTML()}</div><div class="side-scroll" data-scroll="side">`;
+  if (D.agentMode !== 'claude') h += `<div class="mode-note">Agents are simulated. ${canDo('settings.manage') ? 'Add your Claude Code token to run them for real.' : ''}</div>`;
+  h += `<div class="nav-h"><span>Projects</span>${canDo('workspace.write') ? '<button class="nav-add" data-nav="new-project" aria-label="New project" title="New project">+</button>' : ''}</div>`;
+  const pl = projectList();
+  if (!pl.length) h += `<div class="nav-empty">No projects yet</div>`;
+  pl.forEach((p) => {
+    const n = Object.values(D.cards).filter((c) => c.p === p.id && c.needsHuman && c.col !== 'done').length;
+    h += `<button class="nav${view.kind === 'project' && view.id === p.id ? ' active' : ''}" data-nav="project:${esc(p.id)}"><span class="nav-key">${esc(p.key)}</span><span class="nav-label">${esc(p.name)}</span>${pingHTML('p:' + p.id)}${n ? `<span class="badge" title="${n} waiting for your approval">${n}</span>` : ''}</button>`;
+  });
+  h += `<div class="nav-h"><span>Channels</span>${canDo('workspace.write') ? '<button class="nav-add" data-nav="new-channel" aria-label="New channel" title="New channel">+</button>' : ''}</div>`;
+  channelList().forEach((c) => { h += `<button class="nav${view.kind === 'channel' && view.id === c.id ? ' active' : ''}" data-nav="channel:${esc(c.id)}"><span class="hash">#</span><span class="nav-label">${esc(c.name)}</span>${pingHTML('c:' + c.id)}</button>`; });
+  h += `<div class="nav-h"><span>Agents</span>${canDo('agents.manage') ? '<button class="nav-add" data-act="new-agent" aria-label="New agent" title="New agent">+</button>' : ''}</div>`;
+  // Each agent sits under the agent it reports to, as deep as the chain goes. The lead comes first.
+  const agentRow = (a, depth) => { const [k, l] = agentLine(a); return `<button class="nav${depth ? ' report' : ''}"${depth ? ` style="--depth:${Math.min(depth, 4)}"` : ''} data-member="${esc(a.id)}">${avatar(a, 'sm')}<span class="nav-label">${esc(a.name)}<span class="nav-sub s-${k}">${esc(l)}</span></span></button>`; };
+  const ids = new Set(ags.map((a) => a.id));
+  const under = (id) => ags.filter((a) => a.reportsTo === id && a.id !== id);
+  const shown = new Set();
+  const branch = (a, depth) => { if (shown.has(a.id)) return; shown.add(a.id); h += agentRow(a, depth); under(a.id).forEach((c) => branch(c, depth + 1)); };
+  ags.filter((a) => !a.reportsTo || !ids.has(a.reportsTo)).sort((a, b) => (b.isLead ? 1 : 0) - (a.isLead ? 1 : 0)).forEach((a) => branch(a, 0));
+  ags.forEach((a) => branch(a, 0)); // anything left by a loop in who reports to whom
+  if (canDo('agents.manage')) h += `<button class="nav nav-invite" data-act="new-remote"><span class="nav-plus" aria-hidden="true">+</span><span class="nav-label">Invite remote agent</span></button>`;
+  const me = person(ME);
+  h += `</div><div class="side-foot"><div class="me-row">${avatar(me, 'sm')}<span class="me-name">${esc(me.full)}</span><span class="role-chip r-${esc(D.myRole)}">${esc(me.role)}</span></div>
+    <div class="foot-actions">${canDo('settings.manage') ? `<button class="ghost${view.kind === 'settings' ? ' on' : ''}" data-nav="settings">Settings</button><button class="ghost${view.kind === 'skills' ? ' on' : ''}" data-nav="skills">Skills</button>` : ''}${canDo('settings.manage') ? `<button class="ghost${view.kind === 'activity' ? ' on' : ''}" data-nav="activity">Activity</button>` : ''}${canDo('ops.manage') ? `<button class="ghost${view.kind === 'ops' ? ' on' : ''}" data-nav="ops">Machines${pendingRequests().length ? ` <span class="ping">${pendingRequests().length}</span>` : ''}</button>` : ''}<button class="ghost" data-act="logout">Sign out</button></div>
+    <div class="sync${connected ? '' : ' off'}">${connected ? 'Live' : 'Reconnecting…'}</div></div>`;
+  $('#side').innerHTML = h;
+}
+
+/* ---------- main ---------- */
+function headHTML(title, desc, extra) {
+  return `<header class="main-head"${extra && extra.tabs ? '' : ' style="padding-bottom:14px"'}><div class="head-row"><button class="icon-btn menu-btn" data-act="menu" aria-label="Open navigation">${I.menu}</button><div class="head-text"><div class="head-title">${title}</div>${desc ? `<p class="head-desc">${desc}</p>` : ''}</div>${extra && extra.stack ? extra.stack : ''}${extra && extra.tools ? extra.tools : ''}</div>${extra && extra.tabs ? extra.tabs : ''}</header>`;
+}
+function feedHTML(scope, emptyText) {
+  const tops = rootsOf(scope);
+  return `<div class="feed" data-scroll="feed:${esc(scope)}" data-stick><div class="feed-inner">${tops.length ? tops.map((m) => msgHTML(m, true)).join('') : `<div class="feed-empty">${emptyText}</div>`}${typingHTML(scope)}</div></div>`;
+}
+function cardHTML(c) {
+  const a = c.who ? person(c.who) : null;
+  const agentOwned = a && a.kind === 'agent';
+  const tc = cardMsgs(c.id).length;
+  const run = (IX.runsByCard.get(c.id) || []).filter((r) => r.status === 'running' || r.status === 'queued').pop();
+  const live = run ? `<span class="live${run.status === 'queued' ? ' queued' : ''}">${run.status === 'running' ? esc(D.agents[run.agentId] ? D.agents[run.agentId].name : '') + ' working' : 'Queued'}</span>` : '';
+  let foot = '';
+  const cmds = pendingForCard(c.id);
+  if (cmds.length) foot = `<div class="approve-row"><span class="pill warn">${cmds.length === 1 ? 'Command to approve' : cmds.length + ' commands to approve'}</span><button class="btn sm" data-act="review-ssh" data-card="${esc(c.id)}">Review</button></div>`;
+  else if (c.col === 'review' && c.needsHuman) foot = `<div class="approve-row"><span class="pill warn">Needs your approval</span>${canApprove(c.p) ? `<button class="btn sm" data-approve="${esc(c.id)}">Approve</button>` : ''}</div>`;
+  else if (c.col === 'review' && agentOwned) foot = `<div class="approve-row"><span class="pill info">With the Project Manager</span></div>`;
+  else if (c.col === 'verify') foot = `<div class="approve-row"><span class="pill info">Merged, checking on staging</span></div>`;
+  return `<article class="card${(c.needsHuman && c.col !== 'done') || cmds.length ? ' needs' : ''}" draggable="${canDo('workspace.write')}" data-card="${esc(c.id)}" tabindex="0" aria-label="${esc(c.id)}: ${esc(c.title)}">
+    <div class="card-top"><span class="card-id">${esc(c.id)}</span>${live}</div>
+    <div class="card-title">${esc(c.title)}</div>
+    ${c.tags && c.tags.length ? `<div class="tags">${c.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}
+    <div class="card-foot">${a ? avatar(a, 'sm') + `<span>${esc(a.kind === 'agent' ? a.name : a.full)}</span>` : '<span class="unassigned">Unassigned</span>'}<span class="card-thread" title="${tc} messages">${I.chat}${tc}</span></div>
+    ${foot}
+    ${(c.col === 'done' || c.col === 'verify') && c.approvedBy ? `<div class="approved">Approved by ${esc(nameOf(c.approvedBy))}${c.col === 'verify' && c.builtBy ? ` · built by ${esc(nameOf(c.builtBy))}` : ''}</div>` : ''}
+  </article>`;
+}
+function archiveHTML(pid) {
+  const q = String(ui.drafts['arch-q:' + pid] || '').trim().toLowerCase();
+  const all = Object.values(D.cards).filter((c) => c.p === pid && c.archived).sort((a, b) => b.archived - a.archived);
+  const cards = q ? all.filter((c) => (c.id + ' ' + c.title + ' ' + (c.who ? nameOf(c.who) : '')).toLowerCase().includes(q)) : all;
+  const days = D.settings.archiveDoneAfterDays;
+  return `<div class="admin" data-scroll="archive:${esc(pid)}"><div class="admin-inner">
+    <p class="desc" style="margin-top:0">Finished cards that have been moved off the board. ${days > 0 ? `Done cards move here on their own after ${days} ${days === 1 ? 'day' : 'days'}.` : 'Done cards only move here when someone archives them.'} Their threads, runs and changes are kept.</p>
+    <input class="arch-search" id="arch-q" data-draft="arch-q:${esc(pid)}" data-rerender value="${esc(ui.drafts['arch-q:' + pid] || '')}" placeholder="Search ${all.length} archived ${all.length === 1 ? 'card' : 'cards'}" aria-label="Search archived cards" autocomplete="off">
+    ${cards.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Card</th><th>Done by</th><th>Archived</th><th></th></tr></thead><tbody>${cards.map((c) => `<tr class="arch-row" data-card="${esc(c.id)}" tabindex="0"><td><span class="mono t-sub">${esc(c.id)}</span> ${esc(c.title)}</td><td class="t-sub">${c.who ? esc(nameOf(c.who)) : 'Unassigned'}</td><td class="t-sub t-when">${esc(fmtTime(c.archived))}</td><td class="t-actions">${canDo('workspace.write') ? `<button class="btn sm" data-act="unarchive" data-id="${esc(c.id)}">Restore</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No archived cards match that search.</p>'}
+  </div></div>`;
+}
+async function setArchived(id, archived) {
+  try {
+    const r = await api('PATCH', '/api/cards/' + encodeURIComponent(id), { archived });
+    D.cards[id] = r.card; toast(archived ? id + ' moved to the archive' : id + ' is back on the board');
+  } catch (e) { toast(e.message); }
+  render();
+}
+async function archiveDone() {
+  if (view.kind !== 'project') return;
+  try {
+    const r = await api('POST', '/api/projects/' + encodeURIComponent(view.id) + '/archive-done');
+    toast(r.archived ? `${r.archived} ${r.archived === 1 ? 'card' : 'cards'} moved to the archive` : 'Nothing to archive');
+  } catch (e) { toast(e.message); }
+}
+function boardHTML(pid) {
+  const all = byCreated(D.cards).filter((c) => c.p === pid && !c.archived);
+  const proj = D.projects[pid] || {};
+  const cols = COLS.filter((col) => col.id !== 'verify' || proj.verify || all.some((c) => c.col === 'verify'));
+  return `<div class="board" style="--cols:${cols.length}" data-scroll="board:${esc(pid)}">${cols.map((col) => {
+    const cards = all.filter((c) => c.col === col.id);
+    let extra = '';
+    if (col.id === 'backlog' && canDo('workspace.write')) extra = ui.adding ? `<form class="add-form" data-p="${esc(pid)}"><input id="add-card-input" data-draft="add:${esc(pid)}" value="${esc(ui.drafts['add:' + pid] || '')}" placeholder="Card title, then Enter" autocomplete="off" maxlength="120" aria-label="New card title"></form>` : `<button class="add-card" data-act="add-card">+ Add card</button>`;
+    return `<section class="col" data-col="${col.id}"><header class="col-head"><h3>${col.name}</h3><span class="col-tools">${col.id === 'done' && cards.length && canDo('workspace.write') ? `<button class="link" data-act="archive-done" title="Move these cards to the Archive tab">Archive all</button>` : ''}<span class="col-count">${cards.length}</span></span></header>${col.id === 'review' ? '<div class="col-note">The PM reviews agent work; important changes wait for you</div>' : col.id === 'verify' ? '<div class="col-note">Merged; Dev-Ops checks it on staging before it is Done</div>' : ''}${cards.map(cardHTML).join('')}${extra}</section>`;
+  }).join('')}</div>`;
+}
+function setupProjectHTML(first) {
+  const d = (k) => esc(ui.drafts[k] || '');
+  return headHTML(`<h1>${first ? 'Set up your first project' : 'New project'}</h1>`, 'Each project gets its own discussion and board.') +
+  `<div class="main-body"><form class="setup" id="np-form">
+    ${first ? `<p class="intro">A project holds a discussion feed and a kanban board. You and your agent team work in both:</p><ul class="intro-list"><li>Post a request in the project and the <strong>Project Manager</strong> plans it, makes cards and assigns them to its agents.</li><li>Agents work on their own branch, then the PM reviews. Anything important waits for your approval.</li><li>Link a GitHub repository in the project's settings so agents can write code.</li></ul>` : ''}
+    <label>Project name<input id="np-name" data-draft="np-name" value="${d('np-name')}" placeholder="Checkout redesign" maxlength="60" autocomplete="off" required></label>
+    <label>Key<input id="np-key" data-draft="np-key" value="${d('np-key')}" placeholder="CHK" maxlength="5" autocomplete="off" required><span class="hint">2 to 5 letters. Card ids start with it, like CHK-12.</span></label>
+    <label>Goal or description<textarea id="np-desc" data-draft="np-desc" rows="2" maxlength="240" placeholder="Cut checkout drop-off to under 25% by the end of Q1.">${d('np-desc')}</textarea></label>
+    ${ui.formErr ? `<div class="err" role="alert">${esc(ui.formErr)}</div>` : ''}
+    <div class="setup-row"><button class="btn primary" type="submit">Create project</button></div>
+  </form></div>`;
+}
+function setupChannelHTML() {
+  const d = (k) => esc(ui.drafts[k] || '');
+  return headHTML('<h1>New channel</h1>', "Channels are for talk with your agents that isn't tied to one project.") +
+  `<div class="main-body"><form class="setup" id="nc-form">
+    <label>Channel name<input id="nc-name" data-draft="nc-name" value="${d('nc-name')}" placeholder="standup" maxlength="40" autocomplete="off" required><span class="hint">Lowercase letters, numbers and dashes.</span></label>
+    <label>Description<input id="nc-desc" data-draft="nc-desc" value="${d('nc-desc')}" placeholder="Daily updates from the agents" maxlength="140" autocomplete="off"></label>
+    ${canDo('agents.manage') ? `<div class="field-group"><div class="field-label">Agents in this channel</div><span class="hint">They answer when mentioned here and can talk to each other here. You can change this later.</span>${agentChecksHTML()}</div>` : ''}
+    ${ui.formErr ? `<div class="err" role="alert">${esc(ui.formErr)}</div>` : ''}
+    <div class="setup-row"><button class="btn primary" type="submit">Create channel</button></div>
+  </form></div>`;
+}
+function resolveView() {
+  const pl = projectList();
+  if (view.kind === 'project' && !D.projects[view.id]) view = { kind: 'auto' };
+  if (view.kind === 'channel' && !D.channels[view.id]) view = { kind: 'auto' };
+  if (view.kind === 'activity' && !canDo('settings.manage')) view = { kind: 'auto' };
+  if (view.kind === 'ops' && !canDo('ops.manage')) view = { kind: 'auto' };
+  if ((view.kind === 'settings' || view.kind === 'skills') && !canDo('settings.manage')) view = { kind: 'auto' };
+  if (view.kind === 'auto') view = pl.length ? { kind: 'project', id: pl[0].id, tab: 'discussion' } : { kind: 'new-project' };
+  return pl;
+}
+function renderMain() {
+  const pl = resolveView();
+  let h = '';
+  if (view.kind === 'activity') h = activityHTML();
+  else if (view.kind === 'ops') h = opsHTML();
+  else if (view.kind === 'settings') h = settingsHTML();
+  else if (view.kind === 'skills') h = skillsHTML();
+  else if (view.kind === 'new-project') h = setupProjectHTML(!pl.length);
+  else if (view.kind === 'new-channel') h = setupChannelHTML();
+  else if (view.kind === 'project') {
+    const p = D.projects[view.id], scope = 'p:' + p.id;
+    const allCards = Object.values(D.cards).filter((c) => c.p === p.id);
+    const cards = allCards.filter((c) => !c.archived), archivedN = allCards.length - cards.length;
+    if (view.tab === 'archive' && !archivedN) view.tab = 'board';
+    const tops = rootsOf(scope);
+    const people = uniq([...tops.flatMap((m) => [m.author, ...repliesOf(m.id).map((r) => r.author)]), ...cards.map((c) => c.who)].filter((x) => x && x !== 'system'));
+    const waiting = cards.filter((c) => c.needsHuman && c.col !== 'done').length;
+    const repo = p.repoUrl ? p.repoUrl.replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '') : '';
+    h = headHTML(`<h1>${esc(p.name)}</h1><span class="head-key">${esc(p.key)}</span>${repo ? `<span class="head-repo" title="${esc(p.repoUrl)}">${esc(repo)} · ${esc(p.defaultBranch)}</span>` : ''}`, esc(p.desc || ''), {
+      stack: `<div class="stack">${people.slice(0, 8).map((id) => avatar(person(id), 'sm', true)).join('')}</div>`,
+      tools: canDo('settings.manage') ? `<button class="icon-btn" data-act="project-settings" aria-label="Project settings" title="Project settings">${I.gear}</button>` : '',
+      tabs: `<div class="tabs" role="tablist"><button role="tab" class="tab" aria-selected="${view.tab !== 'board' && view.tab !== 'archive'}" data-tab="discussion">Discussion <span class="tab-n">${tops.length}</span></button><button role="tab" class="tab" aria-selected="${view.tab === 'board'}" data-tab="board">Board <span class="tab-n">${cards.length}</span></button>${archivedN ? `<button role="tab" class="tab" aria-selected="${view.tab === 'archive'}" data-tab="archive">Archive <span class="tab-n">${archivedN}</span></button>` : ''}${waiting ? `<button class="waiting" data-tab="board">${waiting} waiting for your approval</button>` : ''}${pendingForProject(p.id).length ? `<button class="waiting" data-act="review-ssh" data-project="${esc(p.id)}">${pendingForProject(p.id).length === 1 ? '1 command' : pendingForProject(p.id).length + ' commands'} to approve</button>` : ''}</div>`,
+    });
+    if (view.tab === 'board') h += `<div class="main-body">${boardHTML(p.id)}</div>`;
+    else if (view.tab === 'archive') h += `<div class="main-body">${archiveHTML(p.id)}</div>`;
+    else {
+      const lead = leadAgent();
+      const empty = lead ? `No threads yet. Post what you want done and ${esc(lead.name)} will plan it, create cards and assign them to the team.${!p.repoUrl && canDo('settings.manage') ? ' To let agents write code, link a GitHub repository in this project\'s settings.' : ''}` : 'No threads yet.';
+      h += `<div class="main-body">${feedHTML(scope, empty)}${composerHTML({ scope, parent: null }, lead ? `Message ${p.name}. New threads go to ${lead.name}.` : 'Message ' + p.name)}</div>`;
+    }
+  } else if (view.kind === 'channel') {
+    const c = D.channels[view.id], scope = 'c:' + c.id;
+    const members = (c.agents || []).filter((id) => D.agents[id] && !D.agents[id].archived);
+    h = headHTML(`<h1># ${esc(c.name)}</h1>`, esc(c.desc || ''), {
+      stack: `<div class="stack">${members.slice(0, 8).map((id) => avatar(person(id), 'sm', true)).join('')}</div>`,
+      tools: `<button class="btn sm head-btn" data-act="channel-agents">Agents (${members.length})</button>`,
+    });
+    h += `<div class="main-body">${feedHTML(scope, members.length ? 'Nothing here yet. Say hello, or @mention one of the agents in this channel.' : 'Nothing here yet. No agents are in this channel, so mentions of agents will not be answered here.')}${composerHTML({ scope, parent: null }, 'Message #' + c.name)}</div>`;
+  }
+  $('#main').innerHTML = h;
+}
+
+/* ---------- the activity log ---------- */
+async function loadActivity() {
+  if (!canDo('settings.manage')) return;
+  try { ui.activity.data = await api('GET', '/api/audit'); ui.activity.err = ''; }
+  catch (e) { ui.activity.err = e.message; }
+  scheduleRender();
+}
+function activityHTML() {
+  const a = ui.activity, d = a.data;
+  const h = headHTML('<h1>Activity</h1>', 'What changed in the workspace, and who did it: you or one of your agents.');
+  if (!d) return h + `<div class="center-state"><p>${a.err ? esc(a.err) : 'Loading…'}</p></div>`;
+  return h + `<div class="main-body admin" data-scroll="activity"><div class="admin-inner">
+    ${a.err ? `<div class="status-box warn">${esc(a.err)}</div>` : ''}
+    ${auditHTML(d)}
+  </div></div>`;
+}
+
+/* ---------- agents in channels ---------- */
+function agentChecksHTML() {
+  const list = agentList();
+  return `<div class="agent-checks">${list.map((a) => `<label class="check"><input type="checkbox" id="pick-${esc(a.id)}" data-pick-agent="${esc(a.id)}"${ui.pickAgents.has(a.id) ? ' checked' : ''}>${avatar(a, 'sm')}<span>${esc(a.name)}</span><span class="hint">${esc(a.role)}${a.isRemote ? ' · remote' : ''}</span></label>`).join('')}</div>`;
+}
+function drawerChannelAgents(d) {
+  const c = D.channels[d.id]; if (!c) return null;
+  const editAgents = canDo('agents.manage');
+  const agents = (c.agents || []).filter((id) => D.agents[id] && !D.agents[id].archived);
+  const names = (ids) => ids.length ? `<div class="agent-checks">${ids.map((id) => { const m = person(id); return `<div class="check">${avatar(m, 'sm')}<span>${esc(m.name)}</span></div>`; }).join('')}</div>` : '<p class="empty">No agents yet.</p>';
+  return `<header class="drawer-head"><div><div class="eyebrow">Channel · ${esc(c.name)}</div><h2>Agents</h2></div>${closeBtn}</header>
+    <div class="drawer-scroll"><form class="dform" id="chagents-form">
+      <div class="field-group"><div class="field-label">Agents</div>
+        ${editAgents ? '<span class="hint">Agents in a channel answer when they\'re mentioned here, and can talk to each other here.</span>' + agentChecksHTML() : names(agents)}
+      </div>
+      ${ui.formErr ? `<div class="err" role="alert">${esc(ui.formErr)}</div>` : ''}
+      <div class="btn-row">${editAgents ? '<button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-close>Cancel</button>' : '<button class="btn" type="button" data-close>Close</button>'}</div>
+    </form></div>`;
+}
+async function saveChannelAgents() {
+  const id = ui.drawer.id, c = D.channels[id]; if (!c) return;
+  try {
+    if (canDo('agents.manage')) D.channels[id] = (await api('PUT', '/api/channels/' + encodeURIComponent(id) + '/agents', { agents: [...ui.pickAgents] })).channel;
+    ui.formErr = ''; ui.drawer = null; toast('Channel agents saved');
+  } catch (e) { ui.formErr = e.message; }
+  render();
+}
+const AUDIT = {
+  'workspace.created': 'created the workspace', 'password.reset': 'set a new password', 'settings.changed': 'changed settings',
+  'github-token.saved': 'saved a GitHub token', 'github-token.removed': 'removed a GitHub token', 'project.repo': 'changed the repository of', 'cards.archived': 'archived the finished cards of', 'shell.requested': 'asked for full shell access for', 'ssh.auto': 'ran a routine command on', 'ssh.requested': 'asked to run a command on', 'card.deleted': 'deleted the card', 'message.deleted': 'deleted a message in', 'shell.granted': 'gave full shell access to', 'shell.denied': 'turned down full shell access for', 'shell.revoked': 'took full shell access from',
+  'agent.created': 'added the agent', 'agent.edited': 'edited the agent', 'agent.removed': 'removed the agent', 'agent.paused': 'paused',
+  'agent.resumed': 'resumed', 'remote-agent.added': 'added the remote agent', 'remote-agent.invite': 'created an invite prompt for',
+  'remote-agent.revoked': 'revoked access for', 'card.approved': 'approved', 'card.verified': 'verified', 'card.verify-failed': 'sent back from Verify', 'project.verify': 'changed how merged work is checked in', 'project.verify-steps': 'changed the verify steps for', 'check.run': 'ran a check in', 'check.proposed': 'proposed a check for', 'check.approved': 'approved a check for', 'check.declined': 'declined a check for', 'check.saved': 'saved a check for', 'check.removed': 'removed a check from', 'channel.agents': 'set the agents in',
+};
+function auditHTML(d) {
+  const nameOfId = (id) => {
+    if (!id) return '';
+    if (D.users[id]) return D.users[id].name;
+    if (D.agents[id]) return D.agents[id].name;
+    if (D.projects[id]) return D.projects[id].name;
+    if (D.channels[id]) return '#' + D.channels[id].name;
+    return id;
+  };
+  const rows = (d.audit || []).map((e) => {
+    const target = e.target && e.target !== e.actor ? nameOfId(e.target) : '';
+    const detail = String(e.detail || '').replace(/u_[A-Za-z0-9_-]{6,}/g, (id) => nameOfId(id));
+    return `<tr><td class="t-sub t-when">${esc(fmtTime(e.at))}</td><td><strong>${esc(nameOfId(e.actor))}</strong> ${esc(AUDIT[e.action] || e.action)}${target ? ` <strong>${esc(target)}</strong>` : ''}${detail ? ` <span class="t-sub">${esc(detail)}</span>` : ''}</td></tr>`;
+  }).join('');
+  return `<section>
+      ${rows ? `<div class="table-wrap"><table class="admin-table"><tbody>${rows}</tbody></table></div>` : '<p class="empty">Nothing recorded yet. Changes to settings and agents, approvals and commands appear here.</p>'}
+      <p class="hint-line">The latest 150 entries.</p>
+    </section>`;
+}
+
+/* ---------- notifications: mentions, and work waiting for approval ---------- */
+const BELL = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>';
+const unreadNotes = () => D.notes.filter((n) => !n.read);
+/** Which sidebar row a notification belongs to: "p:<project>" or "c:<channel>". */
+function noteHome(n) {
+  if (n.cardId) return D.cards[n.cardId] ? 'p:' + D.cards[n.cardId].p : null;
+  return n.scope;
+}
+function pingHTML(home) {
+  const count = unreadNotes().filter((n) => noteHome(n) === home).length;
+  return count ? `<span class="ping" title="${count} unread for you">${count}</span>` : '';
+}
+function bellHTML() {
+  const count = unreadNotes().length;
+  return `<button class="bell${count ? ' has' : ''}" data-act="notifications" aria-label="Notifications, ${count} unread" title="Notifications">${BELL}${count ? `<span class="ping">${count > 99 ? '99+' : count}</span>` : ''}</button>`;
+}
+/** Message text as one plain line: mentions as names, no Markdown, no line breaks. */
+function plainLine(text) {
+  return String(text || '')
+    .replace(/@\{([^}\s]+)\}/g, (s, id) => (id === ME ? '' : '@' + person(id).name))
+    .replace(/```[\s\S]*?```/g, ' [code] ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[*_~`]+/g, '')
+    .replace(/^\s*(#{1,6}|[-+>]|\d+[.)])\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,:;.-]+/, '')
+    .trim();
+}
+/** The first sentence or so of a text, cut at a word and kept under max characters. */
+function gist(text, max = 140) {
+  const line = plainLine(text);
+  const end = line.slice(0, max + 1).search(/[.!?](\s|$)/);
+  if (end >= 24) return line.slice(0, end + 1);
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max);
+  return cut.slice(0, cut.lastIndexOf(' ') > max * 0.6 ? cut.lastIndexOf(' ') : max).replace(/[\s,;:.-]+$/, '') + '…';
+}
+/** A notification as a short headline (who and what) and a one or two line preview. */
+function noteSummary(n) {
+  const where = n.cardId ? n.cardId : n.scope ? scopeLabel(n.scope) : '';
+  if (n.kind === 'review') {
+    const m = String(n.text).match(/^(\S+) "([\s\S]*?)" needs your approval: ([\s\S]*)$/);
+    return { kind: 'Needs approval', review: true, title: m ? `${m[1]} · ${gist(m[2], 60)}` : `${where} needs your approval`, body: gist(m ? m[3] : n.text) };
+  }
+  if (n.kind === 'access') {
+    const m = String(n.text).match(/^(.*?) asks for full shell access for (.*?): ([\s\S]*)$/);
+    return { kind: 'Access to approve', review: true, title: m ? `Full shell access for ${m[2]}` : 'Shell access to approve', body: gist(m ? m[3] : n.text) };
+  }
+  if (n.kind === 'approval') {
+    const m = String(n.text).match(/^(.*?) asks to run a command on (.*?): ([\s\S]*)$/);
+    return { kind: 'Command to approve', review: true, title: m ? `${m[1]} wants to run a command on ${m[2]}` : 'A command is waiting for approval', body: gist(m ? m[3] : n.text, 100), mono: !!m };
+  }
+  return { kind: 'Mention', title: `${nameOf(n.author)}${where ? ' in ' + where : ''}`, body: gist(n.text) || 'Mentioned you' };
+}
+function markRead(ids) {
+  const fresh = ids.filter((id) => D.notes.some((n) => n.id === id && !n.read));
+  if (!fresh.length) return;
+  D.notes.forEach((n) => { if (fresh.includes(n.id)) n.read = true; });
+  api('POST', '/api/notifications/read', { ids: fresh }).catch(() => {});
+  scheduleRender();
+}
+function drawerNotifications() {
+  const list = D.notes;
+  const row = (n) => {
+    const s = noteSummary(n);
+    return `<button class="note-row${n.read ? '' : ' unread'}" data-note="${n.id}" title="${esc(plainLine(n.text))}"><span class="note-top"><span class="note-kind ${s.review ? 'k-review' : ''}">${s.kind}</span><span class="time">${esc(fmtTime(n.ts))}</span></span><span class="note-title">${esc(s.title)}</span><span class="note-text${s.mono ? ' mono' : ''}">${esc(s.body)}</span></button>`;
+  };
+  return `<header class="drawer-head"><div><div class="eyebrow">For you</div><h2>Notifications</h2></div>${closeBtn}</header>
+    <div class="drawer-scroll" data-scroll="notifications"><div class="drawer-pad">
+      ${unreadNotes().length ? '<div class="btn-row" style="margin:0 0 10px"><button class="btn sm" data-act="read-all">Mark all as read</button></div>' : ''}
+      ${list.length ? `<div class="note-list">${list.map(row).join('')}</div>` : '<div class="empty">Nothing yet. You\'ll see it here when someone mentions you or work is waiting for your approval.</div>'}
+    </div></div>`;
+}
+function openNote(id) {
+  const n = D.notes.find((x) => x.id === id); if (!n) return;
+  markRead([n.id]);
+  if (n.kind === 'access') {
+    const waiting = agentList().find((a) => a.shellAccess === 'requested');
+    if (waiting) { ui.drawer = { kind: 'member', id: waiting.id }; ui.sideOpen = false; render(); return; }
+  }
+  if (n.kind === 'approval' && canDo('ops.manage')) { view = { kind: 'ops' }; saveView(); ui.drawer = null; ui.sideOpen = false; render(); return; }
+  const home = noteHome(n);
+  if (home && home.startsWith('p:') && D.projects[home.slice(2)]) view = { kind: 'project', id: home.slice(2), tab: n.cardId ? 'board' : 'discussion' };
+  else if (home && home.startsWith('c:') && D.channels[home.slice(2)]) view = { kind: 'channel', id: home.slice(2) };
+  saveView();
+  if (n.cardId && D.cards[n.cardId]) ui.drawer = { kind: 'card', id: n.cardId };
+  else if (n.root && D.msgs.has(n.root)) ui.drawer = { kind: 'thread', id: n.root };
+  else ui.drawer = null;
+  ui.sideOpen = false;
+  render();
+}
+
+/* ---------- machines and command approvals ---------- */
+const pendingRequests = () => D.sshRequests.filter((r) => r.status === 'pending');
+const REQ_STATUS = { pending: 'Waiting', running: 'Running', done: 'Ran', failed: 'Failed', denied: 'Denied' };
+function requestCardHTML(r) {
+  const a = D.agents[r.agentId];
+  const key = 'req-note:' + r.id;
+  return `<div class="req"><div class="req-head"><strong>${esc(a ? a.name : r.agentId)}</strong> wants to run this on <strong>${esc(r.machineName)}</strong><span class="time">${esc(fmtTime(r.created))} · request ${r.id}</span></div>
+    <pre class="cmd">${esc(r.command)}</pre>
+    ${r.reason ? `<p class="req-why"><span class="muted">Why:</span> ${esc(r.reason)}</p>` : ''}
+    ${r.guard ? `<p class="req-why"><span class="muted">Needs approval because it</span> ${esc(r.guard)}.</p>` : ''}
+    <div class="req-actions"><input id="${cid(key)}" data-draft="${esc(key)}" value="${esc(ui.drafts[key] || '')}" maxlength="500" placeholder="Note for the agent (optional)" aria-label="Note for the agent"><button class="btn ok" data-act="ops-approve" data-req="${r.id}">Approve and run</button><button class="btn" data-act="ops-deny" data-req="${r.id}">Deny</button></div></div>`;
+}
+function machineHTML(m) {
+  const armed = ui.armed === 'rmmachine:' + m.id;
+  const msg = ui.opsMsg[m.id];
+  return `<div class="machine"><div class="machine-head"><div><div class="t-name">${esc(m.name)}</div><div class="t-sub mono">${esc(m.username)}@${esc(m.host)}${m.port === 22 ? '' : ':' + m.port}</div></div><span class="pill ${m.trusted ? 'ok' : 'warn'}">${m.trusted ? 'Verified' : 'Not verified'}</span></div>
+    <label class="key-label">Public key for this machine<div class="copy-row"><input id="pub-${m.id}" readonly value="${esc(m.publicKey)}" aria-label="Public key"><button class="btn sm" type="button" data-act="copy-key" data-machine="${m.id}">Copy</button></div></label>
+    ${m.trusted ? '' : `<ol class="steps"><li>On the machine, add this public key as a line in <code>~/.ssh/authorized_keys</code> for <code>${esc(m.username)}</code>.</li><li>Choose <strong>Check machine</strong>, and compare the fingerprint with the machine's own.</li><li>Choose <strong>Trust this machine</strong>, then <strong>Test sign-in</strong>.</li></ol>`}
+    ${m.pendingFingerprints.length ? `<div class="status-box warn"><strong>Is this the right machine?</strong> It answered with ${m.pendingFingerprints.length === 1 ? 'this fingerprint' : 'these fingerprints'}:<ul class="fps">${m.pendingFingerprints.map((f) => `<li class="mono">${esc(f)}</li>`).join('')}</ul>To compare, run <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code> on the machine.<div class="btn-row" style="margin-top:8px"><button class="btn primary sm" data-act="machine-trust" data-machine="${m.id}">Trust this machine</button></div></div>` : ''}
+    ${msg ? `<div class="status-box ${msg.ok ? 'ok' : 'warn'}">${esc(msg.text)}</div>` : ''}
+    <div class="btn-row"><button class="btn sm" data-act="machine-scan" data-machine="${m.id}">${m.trusted ? 'Check again' : 'Check machine'}</button>${m.trusted ? `<button class="btn sm" data-act="machine-test" data-machine="${m.id}">Test sign-in</button>` : ''}<button class="btn sm${armed ? ' danger' : ''}" data-act="machine-remove" data-machine="${m.id}">${armed ? 'Click again to remove' : 'Remove'}</button></div></div>`;
+}
+function opsHTML() {
+  const d = (k) => esc(ui.drafts[k] || '');
+  const pending = pendingRequests();
+  const past = D.sshRequests.filter((r) => r.status !== 'pending');
+  const ops = agentList().find((a) => a.isOps);
+  let h = headHTML('<h1>Machines and approvals</h1>', `Machines ${esc(ops ? ops.name : 'the Dev-Ops agent')} can reach over SSH. Routine commands run straight away; installs, new connections and pushes wait here for you. Everything is logged below.`);
+  h += `<div class="main-body admin" data-scroll="ops"><div class="admin-inner">
+    <section><h2 class="admin-h">Waiting for approval <span class="tab-n">${pending.length}</span></h2>
+      ${pending.length ? pending.map(requestCardHTML).join('') : `<p class="empty">Nothing is waiting. Ask ${esc(ops ? '@' + handleOf(ops) : 'the Dev-Ops agent')} for something in any thread, and its commands appear here before they run.</p>`}
+    </section>
+    <section><h2 class="admin-h">Machines <span class="tab-n">${D.machines.length}</span></h2>
+      <form class="invite-form" id="machine-form">
+        <label>Name<input id="mc-name" data-draft="mc-name" value="${d('mc-name')}" maxlength="40" placeholder="web-1" autocomplete="off" required></label>
+        <label>Host or IP<input id="mc-host" data-draft="mc-host" value="${d('mc-host')}" maxlength="253" placeholder="192.0.2.10" autocomplete="off" required></label>
+        <label>User<input id="mc-user" data-draft="mc-user" value="${d('mc-user')}" maxlength="32" placeholder="deploy" autocomplete="off" required></label>
+        <label class="narrow">Port<input id="mc-port" data-draft="mc-port" value="${d('mc-port') || '22'}" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+        <button class="btn primary" type="submit">Add machine</button>
+      </form>
+      ${ui.formErr ? `<div class="status-box warn">${esc(ui.formErr)}</div>` : ''}
+      ${D.machines.length ? D.machines.map(machineHTML).join('') : '<p class="empty">No machines yet. Adding one creates a new SSH key for it. The private key stays encrypted on this server and is never shown, not even to the agent.</p>'}
+    </section>
+    <section><h2 class="admin-h">History</h2>
+      ${past.length ? `<div class="table-wrap"><table class="admin-table"><tbody>${past.map((r) => `<tr><td class="t-sub t-when">${esc(fmtTime(r.created))}</td><td><div><strong>${esc((D.agents[r.agentId] || {}).name || r.agentId)}</strong> on <strong>${esc(r.machineName)}</strong> <span class="pill ${r.status === 'done' ? 'ok' : r.status === 'running' ? 'info' : 'warn'}">${REQ_STATUS[r.status] || esc(r.status)}${r.exitCode != null && r.status !== 'done' ? ' · exit ' + r.exitCode : ''}</span> <span class="t-sub">${r.auto ? 'ran without approval (routine)' : r.decidedBy ? (r.status === 'denied' ? 'denied by ' : 'approved by ') + esc(nameOf(r.decidedBy)) : ''}${r.note && !r.auto ? ' · ' + esc(r.note) : ''}${r.guard ? ' · held because it ' + esc(r.guard) : ''}</span>${r.reason ? `<div class="t-sub">Why: ${esc(r.reason)}</div>` : ''}</div><pre class="cmd">${esc(r.command)}</pre>${r.output ? `<details class="past"><summary>Output</summary><pre class="diff">${esc(r.output)}</pre></details>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No commands have been decided yet.</p>'}
+    </section>
+  </div></div>`;
+  return h;
+}
+function opsApply(r) { if (r && r.machine) { const i = D.machines.findIndex((m) => m.id === r.machine.id); if (i >= 0) D.machines[i] = r.machine; else D.machines.push(r.machine); } }
+async function machineAct(id, what) {
+  ui.opsMsg[id] = { ok: true, text: what === 'test' ? 'Signing in…' : what === 'scan' ? 'Checking…' : 'Saving…' }; render();
+  try {
+    const r = await api('POST', `/api/machines/${id}/${what}`);
+    opsApply(r);
+    if (what === 'test') ui.opsMsg[id] = { ok: r.ok, text: r.message };
+    else if (what === 'trust') ui.opsMsg[id] = { ok: true, text: 'Trusted. Use Test sign-in to check the key is installed.' };
+    else delete ui.opsMsg[id];
+  } catch (e) { ui.opsMsg[id] = { ok: false, text: e.message }; }
+  render();
+}
+async function addMachine() {
+  const g = (k) => String(ui.drafts[k] || '').trim();
+  try {
+    const r = await api('POST', '/api/machines', { name: g('mc-name'), host: g('mc-host'), username: g('mc-user'), port: Number(g('mc-port') || 22) });
+    opsApply(r);
+    ['mc-name', 'mc-host', 'mc-user', 'mc-port'].forEach((k) => delete ui.drafts[k]); ui.formErr = '';
+  } catch (e) { ui.formErr = e.message; }
+  render();
+}
+function requestProject(r) {
+  if (r.cardId && D.cards[r.cardId]) return D.cards[r.cardId].p;
+  return r.scope && r.scope.startsWith('p:') ? r.scope.slice(2) : null;
+}
+const pendingForCard = (cardId) => canDo('ops.manage') ? pendingRequests().filter((r) => r.cardId === cardId) : [];
+const pendingForProject = (pid) => canDo('ops.manage') ? pendingRequests().filter((r) => requestProject(r) === pid) : [];
+/** The review window: the waiting commands for one card or one project, each with its reason and Approve / Deny. */
+function drawerSshReview(d) {
+  const list = d.card ? pendingForCard(d.card) : pendingForProject(d.project);
+  const where = d.card ? d.card + (D.cards[d.card] ? ' · ' + D.cards[d.card].title : '') : (D.projects[d.project] || {}).name || '';
+  const done = (ui.sshDone || []).map((id) => D.sshRequests.find((r) => r.id === id)).filter(Boolean);
+  return `<header class="drawer-head"><div><div class="eyebrow">${esc(where)}</div><h2>${list.length === 1 ? 'Command to approve' : list.length ? list.length + ' commands to approve' : 'Commands'}</h2></div>${closeBtn}</header>
+    <div class="drawer-scroll"><div class="drawer-pad review-list">
+      ${list.length ? '<p class="desc" style="margin-top:0">Nothing runs until you approve it. Check the machine and the exact command, then approve or deny. A note is optional and goes to the agent.</p>' + list.map(requestCardHTML).join('') : '<p class="empty">Nothing is waiting for approval here.</p>'}
+      ${done.length ? `<div class="sec-h" style="margin:14px 0 6px">Just decided</div>${done.map((r) => `<div class="req-done"><span class="pill ${r.status === 'denied' || r.status === 'failed' ? 'warn' : r.status === 'done' ? 'ok' : 'info'}">${REQ_STATUS[r.status] || esc(r.status)}</span> <span class="mono">${esc(r.command.length > 80 ? r.command.slice(0, 80) + '…' : r.command)}</span> <span class="t-sub">on ${esc(r.machineName)}</span></div>`).join('')}` : ''}
+      <p class="hint-line"><button class="link" data-nav="ops">Open Machines</button> for every machine and the full history with output.</p>
+    </div></div>`;
+}
+async function decideRequest(id, approve) {
+  const key = 'req-note:' + id;
+  try {
+    const r = await api('POST', `/api/ssh-requests/${id}/${approve ? 'approve' : 'deny'}`, { note: String(ui.drafts[key] || '') });
+    const i = D.sshRequests.findIndex((x) => x.id === id); if (i >= 0) D.sshRequests[i] = r.request;
+    delete ui.drafts[key];
+    toast(approve ? 'Approved. Running it now.' : 'Denied. The agent has been told.');
+    if (ui.drawer && ui.drawer.kind === 'ssh-review') ui.sshDone = [id, ...(ui.sshDone || [])].slice(0, 5);
+  } catch (e) { toast(e.message); }
+  render();
+}
+
+/* ---------- drawer ---------- */
+const closeBtn = `<button class="icon-btn" data-close aria-label="Close panel">${I.close}</button>`;
+function runsHTML(runs, showCard) {
+  if (!runs.length) return '<div class="empty">No agent runs yet.</div>';
+  return `<div class="run-list">${runs.slice(-8).reverse().map((r) => {
+    const a = D.agents[r.agentId];
+    const dur = r.started ? fmtDuration((r.ended || Date.now()) - r.started) : '';
+    const canStop = canDo('agents.manage') && (r.status === 'running' || r.status === 'queued');
+    return `<div class="run-row s-${r.status}"><span class="run-status">${RUN_STATUS[r.status] || r.status}</span><span class="run-what">${esc(a ? a.name : r.agentId)} · ${RUN_KIND[r.kind] || r.kind}${showCard && r.cardId ? ` · <button class="ref" data-open-card="${esc(r.cardId)}">${esc(r.cardId)}</button>` : ''}${r.model ? ` <span class="muted mono">${esc(r.model)}</span>` : ''}</span><span class="run-meta"><time datetime="${new Date(r.started || r.created).toISOString()}" title="${esc(new Date(r.started || r.created).toLocaleString())}">${esc(fmtStamp(r.started || r.created))}</time>${dur ? ' · ' + dur : ''}${r.turns ? ` · ${r.turns} turns` : ''}</span>${canStop ? `<button class="btn sm" data-stop-run="${r.id}">Stop</button>` : ''}${r.error && r.status !== 'done' ? `<div class="run-err">${esc(r.error)}</div>` : ''}</div>`;
+  }).join('')}</div>`;
+}
+function drawerCard(d) {
+  const c = D.cards[d.id]; if (!c) return null;
+  const p = D.projects[c.p] || { name: 'Unknown project' }, a = c.who ? person(c.who) : null, scope = 'card:' + c.id;
+  const agentOwned = a && a.kind === 'agent';
+  const msgs = cardMsgs(c.id);
+  const opt = (m) => `<option value="${esc(m.id)}"${c.who === m.id ? ' selected' : ''}>${esc(m.kind === 'agent' ? m.name + (m.isLead ? ' (lead agent)' : ' (agent)') : m.full)}</option>`;
+  let gate = '';
+  const cmds = pendingForCard(c.id);
+  if (cmds.length) {
+    const r0 = cmds[0];
+    gate = `<div class="gate"><p><strong>${esc((D.agents[r0.agentId] || {}).name || 'Dev-Ops')} wants to run ${cmds.length === 1 ? 'a command' : cmds.length + ' commands'} on ${esc(r0.machineName)}.</strong> Nothing runs until you approve it.</p><div class="gate-actions"><button class="btn primary" data-act="review-ssh" data-card="${esc(c.id)}">Review</button></div></div>`;
+  } else if (c.col === 'review' && c.needsHuman) {
+    gate = `<div class="gate"><p><strong>Needs your approval.</strong> ${fmt(c.flagReason || 'The Project Manager flagged this for you.')}</p>${canApprove(c.p) ? `<div class="gate-actions"><button class="btn ok" data-approve="${esc(c.id)}">Approve${c.branch ? ' and merge' : ''}</button><button class="btn" data-changes="${esc(c.id)}">Request changes</button></div>` : '<p class="muted">Only the workspace owner can approve it.</p>'}</div>`;
+  } else if (c.col === 'verify') {
+    gate = `<div class="gate info"><p><strong>Merged, and being checked on staging.</strong> ${esc(a ? (a.kind === 'agent' ? a.name : a.full) : 'Dev-Ops')} is verifying it${c.builtBy ? `; if something is wrong it goes back to ${esc(nameOf(c.builtBy))}` : ''}.</p>${canApprove(c.p) ? `<div class="gate-actions"><button class="btn" data-approve="${esc(c.id)}">Mark verified</button><button class="btn" data-changes="${esc(c.id)}">Send back</button></div>` : ''}</div>`;
+  } else if (c.col === 'review' && agentOwned) {
+    gate = `<div class="gate info"><p><strong>With the Project Manager for review.</strong> It approves small, safe changes and sends anything important to you.</p>${canApprove(c.p) ? `<div class="gate-actions"><button class="btn" data-approve="${esc(c.id)}">Approve now${c.branch ? ' and merge' : ''}</button><button class="btn" data-changes="${esc(c.id)}">Request changes</button></div>` : ''}</div>`;
+  }
+  const diffOpen = ui.diff && ui.diff.cardId === c.id;
+  return `<header class="drawer-head"><div><div class="eyebrow">${esc(c.id)} · ${esc(p.name)}</div><h2>${esc(c.title)}</h2></div>${closeBtn}</header>
+    <div class="drawer-scroll" data-scroll="card:${esc(c.id)}" data-stick><div class="drawer-pad">
+      <div class="fields">
+        <label class="field">Status<select id="f-col-${esc(c.id)}" data-field="col" data-card="${esc(c.id)}"${canDo('workspace.write') ? '' : ' disabled'}>${COLS.filter((x) => x.id !== 'verify' || c.col === 'verify').map((x) => `<option value="${x.id}"${c.col === x.id ? ' selected' : ''}>${x.name}</option>`).join('')}</select></label>
+        <label class="field">Assignee<select id="f-who-${esc(c.id)}" data-field="who" data-card="${esc(c.id)}"${canDo('workspace.write') ? '' : ' disabled'}><option value=""${!c.who ? ' selected' : ''}>Unassigned</option><optgroup label="People">${roster().map(person).map(opt).join('')}</optgroup><optgroup label="Agents">${agentList().map(opt).join('')}</optgroup></select></label>
+      </div>
+      ${gate}
+      ${c.col === 'done' && c.approvedBy ? `<p class="approved" style="margin:12px 0 0">Approved by ${esc(nameOf(c.approvedBy))}</p>` : ''}
+      ${canDo('settings.manage') ? `<p class="branch-row"><button class="link${ui.armed === 'delcard:' + c.id ? ' danger-link' : ''}" data-act="del-card" data-id="${esc(c.id)}">${ui.armed === 'delcard:' + c.id ? `Click again to delete ${esc(c.id)}, its thread and its runs for good` : 'Delete card'}</button></p>` : ''}
+      ${c.col === 'done' && canDo('workspace.write') ? `<p class="branch-row">${c.archived ? `<span class="muted">In the archive since ${esc(fmtTime(c.archived))}</span> <button class="link" data-act="unarchive" data-id="${esc(c.id)}">Restore to the board</button>` : `<button class="link" data-act="archive-card" data-id="${esc(c.id)}">Move to the archive</button>`}</p>` : ''}
+      ${c.desc ? `<p class="desc">${fmt(c.desc)}</p>` : ''}
+      ${c.reviewNote ? `<div class="sec-h">Latest submission</div><p class="desc" style="margin-top:0">${fmt(c.reviewNote)}</p>` : ''}
+      ${c.branch ? `<p class="branch-row"><span class="muted">Branch</span> <code>${esc(c.branch)}</code> <button class="link" data-act="toggle-diff" data-card="${esc(c.id)}">${diffOpen ? 'Hide changes' : 'View changes'}</button></p>` : ''}
+      ${diffOpen ? `<pre class="diff">${ui.diff.loading ? 'Loading…' : esc(ui.diff.text)}</pre>` : ''}
+    </div>
+    <div class="sec-h">Agent runs</div>
+    <div class="drawer-pad">${runsHTML(IX.runsByCard.get(c.id) || [], false)}</div>
+    <div class="sec-h">Card thread</div>
+    ${msgs.length ? msgs.map((m) => msgHTML(m, false)).join('') : `<div class="empty">No messages yet.</div>`}
+    ${typingHTML(scope)}</div>
+    ${composerHTML({ scope, parent: null }, 'Message about ' + c.id)}`;
+}
+function shellGateHTML(m) {
+  if (m.shellAccess !== 'requested') return '';
+  const lead = leadAgent();
+  return `<div class="gate"><p><strong>${esc(lead ? lead.name : 'The Project Manager')} asks for full shell access for ${esc(m.name)}.</strong> ${esc(m.shellRequest || '')}</p>
+    <p class="hint">${esc(m.name)} could then run any command in its own sandbox, such as scripts that Claude Code refuses now. It still can't push, reach other agents' work, or read Crewline's secrets.</p>
+    ${canDo('agents.manage') ? `<div class="gate-actions"><button class="btn ok" data-act="shell-grant" data-agent="${esc(m.id)}">Approve</button><button class="btn" data-act="shell-deny" data-agent="${esc(m.id)}">Deny</button></div>` : ''}</div>`;
+}
+async function decideShell(id, grant) {
+  try {
+    const r = await api('POST', '/api/agents/' + encodeURIComponent(id) + '/shell', { grant });
+    D.agents[id] = r.agent; toast(grant ? r.agent.name + ' now has full shell access' : r.agent.name + ' keeps standard shell access');
+  } catch (e) { toast(e.message); }
+  render();
+}
+function drawerMember(d) {
+  const m = person(d.id);
+  const open = byCreated(D.cards).filter((c) => c.who === m.id && c.col !== 'done');
+  let h = `<header class="drawer-head"><div><div class="eyebrow">${m.kind === 'agent' ? (m.isLead ? 'Lead agent' : 'Agent') : 'Profile'}</div><h2>${esc(m.full)}${m.id === ME ? ' (you)' : ''}</h2></div>${closeBtn}</header><div class="drawer-scroll" data-scroll="member:${esc(m.id)}"><div class="drawer-pad">
+    <div class="prof">${avatar(m, 'lg')}<div><div class="prof-role">${esc(m.role || '')}</div>`;
+  if (m.kind === 'agent') {
+    const [k, l] = agentLine(m);
+    const boss = m.reportsTo && D.agents[m.reportsTo] ? D.agents[m.reportsTo].name : null;
+    if (m.isRemote) {
+      const proj = m.projectId && D.projects[m.projectId];
+      const armed = ui.armed === 'revoke:' + m.id;
+      h += `<div class="status s-${k}">${esc(l)}</div></div></div>
+      <dl class="kv"><dt>Type</dt><dd>Remote agent, on its own machine</dd><dt>Project</dt><dd>${proj ? esc(proj.name) : 'None'}</dd><dt>Reports to</dt><dd>${esc(boss || 'Nobody')}</dd><dt>Last seen</dt><dd>${m.lastSeen ? esc(fmtTime(m.lastSeen)) : 'Never'}</dd><dt>Mention as</dt><dd><code>@${esc(handleOf(m))}</code></dd></dl>
+      ${canDo('agents.manage') ? `<div class="btn-row"><button class="btn primary" data-act="invite-agent" data-agent="${esc(m.id)}">${m.hasToken ? 'New invite prompt' : 'Copy invite prompt'}</button>${m.hasToken ? `<button class="btn${armed ? ' danger' : ''}" data-act="revoke-agent" data-agent="${esc(m.id)}">${armed ? 'Click again to revoke' : 'Revoke access'}</button>` : ''}<button class="btn" data-act="edit-agent" data-agent="${esc(m.id)}">Edit</button><button class="btn${m.paused ? ' primary' : ''}" data-pause="${esc(m.id)}">${m.paused ? 'Resume' : 'Pause'}</button><button class="btn${ui.armed === 'remove:' + m.id ? ' danger' : ''}" data-act="remove-agent" data-agent="${esc(m.id)}">${ui.armed === 'remove:' + m.id ? 'Click again to remove' : 'Remove'}</button></div>
+      ${m.hasToken ? '<p class="hint-line">A new invite prompt replaces the current one: the agent will need the new prompt to keep working.</p>' : ''}` : ''}
+      </div><div class="sec-h">Briefing from ${esc(boss || 'the Project Manager')}</div><div class="drawer-pad"><p class="instructions">${esc(m.briefing || 'No briefing yet.')}</p></div>
+      <div class="sec-h">Recent tasks</div><div class="drawer-pad">${runsHTML(IX.runsByAgent.get(m.id) || [], true)}</div>`;
+    } else {
+    h += `<div class="status s-${k}">${esc(l)}</div></div></div>
+      <dl class="kv"><dt>Model</dt><dd>${esc(modelName(m.model || D.settings.defaultModel || ''))}${modelInfo(m.model || D.settings.defaultModel) ? ` <span class="usage-pill u-${modelInfo(m.model || D.settings.defaultModel).usage}">${USAGE[modelInfo(m.model || D.settings.defaultModel).usage]}</span>` : ''}</dd><dt>Reports to</dt><dd>${m.isLead ? 'You' : m.isOps ? 'You' : esc(boss || 'Nobody')}</dd><dt>Writes code</dt><dd>${m.canCode ? 'Yes, on its own branch' : 'No'}</dd><dt>Reply style</dt><dd>${m.plainEnglish ? 'Plain English' : 'Standard'}</dd>${m.canCode && !m.isLead ? `<dt>Shell</dt><dd>${m.shellAccess === 'full' ? 'Full, inside its sandbox' : m.shellAccess === 'requested' ? 'Standard (full access requested)' : 'Standard'}</dd>` : ''}<dt>Max turns</dt><dd>${m.maxTurns}</dd><dt>Skills</dt><dd>${skillsOf(m.id).length ? skillsOf(m.id).map((k) => `<code>${esc(k.name)}</code>`).join(' ') : 'None'}${canDo('settings.manage') ? ' <button class="link" data-nav="skills">Change</button>' : ''}</dd><dt>Mention as</dt><dd><code>@${esc(handleOf(m))}</code></dd></dl>
+      ${canDo('agents.manage') ? `<div class="btn-row"><button class="btn" data-act="edit-agent" data-agent="${esc(m.id)}">Edit</button><button class="btn${m.paused ? ' primary' : ''}" data-pause="${esc(m.id)}">${m.paused ? 'Resume' : 'Pause'}</button>${m.isLead ? '' : `<button class="btn${ui.armed === 'remove:' + m.id ? ' danger' : ''}" data-act="remove-agent" data-agent="${esc(m.id)}">${ui.armed === 'remove:' + m.id ? 'Click again to remove' : 'Remove'}</button>`}</div>` : ''}
+      ${shellGateHTML(m)}
+      </div><div class="sec-h">Instructions</div><div class="drawer-pad"><p class="instructions">${esc(m.instructions || 'No instructions yet.')}</p></div>
+      <div class="sec-h">Recent runs</div><div class="drawer-pad">${runsHTML(IX.runsByAgent.get(m.id) || [], true)}</div>`;
+    }
+  } else {
+    h += `<div class="status">${online.has(m.id) ? 'Online' : 'Away'}</div></div></div></div>`;
+  }
+  h += `<div class="sec-h">Open cards</div><div class="drawer-pad">${open.length ? `<div class="card-list">${open.map((c) => `<button class="card-link" data-open-card="${esc(c.id)}"><span class="card-id">${esc(c.id)}</span><span>${esc(c.title)}</span><span class="cl-col">${colName(c.col)}</span></button>`).join('')}</div>` : '<div class="empty">No open cards.</div>'}</div></div>`;
+  return h;
+}
+function drawerAgentForm(d) {
+  const a = d.id ? D.agents[d.id] : null;
+  const v = (k) => esc(ui.drafts[k] == null ? '' : ui.drafts[k]);
+  if (a && a.isRemote) {
+    return `<header class="drawer-head"><div><div class="eyebrow">Edit remote agent</div><h2>${esc(a.name)}</h2></div>${closeBtn}</header>
+    <div class="drawer-scroll"><form class="dform" id="agent-form">
+      <label>Name<input id="ag-name" data-draft="ag-name" value="${v('ag-name')}" maxlength="40" autocomplete="off" required></label>
+      <label>Role<input id="ag-role" data-draft="ag-role" value="${v('ag-role')}" maxlength="60" autocomplete="off" required></label>
+      <label>Briefing<textarea id="ag-brief" data-draft="ag-brief" rows="10" maxlength="8000">${v('ag-brief')}</textarea><span class="hint">Included in the next invite prompt you copy.</span></label>
+      ${ui.formErr ? `<div class="err" role="alert">${esc(ui.formErr)}</div>` : ''}
+      <div class="btn-row"><button class="btn primary" type="submit">Save changes</button><button class="btn" type="button" data-close>Cancel</button></div>
+    </form></div>`;
+  }
+  return `<header class="drawer-head"><div><div class="eyebrow">${a ? 'Edit agent' : 'New agent'}</div><h2>${a ? esc(a.name) : 'Add an agent to the team'}</h2></div>${closeBtn}</header>
+    <div class="drawer-scroll"><form class="dform" id="agent-form">
+      ${a ? '' : `<p class="desc" style="margin-top:0">New agents report to ${esc((leadAgent() || {}).name || 'the Project Manager')}, who can assign them cards.</p>`}
+      <label>Name<input id="ag-name" data-draft="ag-name" value="${v('ag-name')}" maxlength="40" placeholder="Nova" autocomplete="off" required></label>
+      <label>Role<input id="ag-role" data-draft="ag-role" value="${v('ag-role')}" maxlength="60" placeholder="Data agent" autocomplete="off" required></label>
+      <label>Model${modelSelect('ag-model', 'ag-model', ui.drafts['ag-model'])}<span class="hint">${modelDetail(ui.drafts['ag-model'])} Usage is how quickly it uses your Claude limits.</span></label>
+      <label>Instructions<textarea id="ag-instr" data-draft="ag-instr" rows="8" maxlength="8000" placeholder="What this agent focuses on and how it should work.">${v('ag-instr')}</textarea></label>
+      ${a && a.isLead ? '' : `<label class="check"><input type="checkbox" id="ag-code" data-draft-check="ag-code"${ui.drafts['ag-code'] ? ' checked' : ''}> Writes code <span class="hint">Gets its own branch and can run commands in the project's repository.</span></label>`}
+      ${a && !a.isLead && !a.isRemote && a.canCode ? `<label class="check"><input type="checkbox" id="ag-shell" data-draft-check="ag-shell"${ui.drafts['ag-shell'] ? ' checked' : ''}> Full shell access <span class="hint">Runs any command inside its own sandbox, including scripts Claude Code would refuse. It still can't push or reach other agents' work.</span></label>` : ''}
+      <label class="check"><input type="checkbox" id="ag-plain" data-draft-check="ag-plain"${ui.drafts['ag-plain'] ? ' checked' : ''}> Reply in plain English <span class="hint">Short replies in everyday words, answer first: no jargon, file paths or long reports unless someone asks.</span></label>
+      <label>Max turns per run<input id="ag-turns" data-draft="ag-turns" type="number" min="5" max="300" value="${v('ag-turns')}"></label>
+      ${ui.formErr ? `<div class="err" role="alert">${esc(ui.formErr)}</div>` : ''}
+      <div class="btn-row"><button class="btn primary" type="submit">${a ? 'Save changes' : 'Add agent'}</button><button class="btn" type="button" data-close>Cancel</button></div>
+    </form></div>`;
+}
+function drawerRemoteForm() {
+  const v = (k) => esc(ui.drafts[k] == null ? '' : ui.drafts[k]);
+  const lead = leadAgent();
+  const pl = projectList();
+  return `<header class="drawer-head"><div><div class="eyebrow">Remote agent</div><h2>Invite a remote agent</h2></div>${closeBtn}</header>
+    <div class="drawer-scroll"><form class="dform" id="remote-form">
+      <p class="desc" style="margin-top:0">A remote agent runs on another machine, such as a Claude Code session on a laptop. It joins one project, reports to ${esc(lead ? lead.name : 'the Project Manager')}, and gets its work through Crewline's MCP server.</p>
+      <label>Name<input id="rm-name" data-draft="rm-name" value="${v('rm-name')}" maxlength="40" placeholder="Remy" autocomplete="off" required></label>
+      <label>Role<input id="rm-role" data-draft="rm-role" value="${v('rm-role')}" maxlength="60" placeholder="Remote web agent" autocomplete="off" required></label>
+      <label>Project<select id="rm-project" data-draft-select="rm-project">${pl.map((p) => `<option value="${esc(p.id)}"${ui.drafts['rm-project'] === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>${pl.length ? '' : '<span class="hint">Create a project first.</span>'}</label>
+      <label>Briefing<textarea id="rm-brief" data-draft="rm-brief" rows="7" maxlength="8000" placeholder="What it should know before its first task. Leave empty for a short default.">${v('rm-brief')}</textarea></label>
+      ${ui.formErr ? `<div class="err" role="alert">${esc(ui.formErr)}</div>` : ''}
+      <div class="btn-row"><button class="btn primary" type="submit"${pl.length ? '' : ' disabled'}>Create and get invite prompt</button><button class="btn" type="button" data-close>Cancel</button></div>
+    </form></div>`;
+}
+async function saveRemote() {
+  const g = (k) => String(ui.drafts[k] || '').trim();
+  try {
+    const r = await api('POST', '/api/agents/remote', { name: g('rm-name'), role: g('rm-role'), projectId: g('rm-project'), briefing: g('rm-brief') });
+    D.agents[r.agent.id] = r.agent;
+    const inv = await api('POST', '/api/agents/' + encodeURIComponent(r.agent.id) + '/invite');
+    D.agents[r.agent.id] = inv.agent;
+    ['rm-name', 'rm-role', 'rm-brief'].forEach((k) => delete ui.drafts[k]);
+    ui.formErr = '';
+    ui.drawer = { kind: 'invite-prompt', id: r.agent.id, prompt: inv.prompt };
+  } catch (e) { ui.formErr = e.message; }
+  render();
+}
+const CHECKIN_CHOICES = [[0, 'Off'], [30, 'Every 30 minutes'], [60, 'Every hour'], [120, 'Every 2 hours'], [240, 'Every 4 hours'], [480, 'Every 8 hours'], [1440, 'Once a day']];
+function settingsDrafts() {
+  const s = D.settings;
+  Object.assign(ui.drafts, { 'st-max': String(s.maxConcurrent), 'st-timeout': String(s.runTimeoutMinutes), 'st-model': s.defaultModel, 'st-human': !!s.requireHumanForAll, 'st-checkin': s.backlogCheckIns !== false, 'st-every': String(s.checkInEveryMinutes || 0), 'st-opsauto': s.opsAutoRun !== false, 'st-archive': String(s.archiveDoneAfterDays == null ? 7 : s.archiveDoneAfterDays) });
+  ui.formErr = ''; ui.tokenErr = null;
+}
+function settingsHTML() {
+  if (ui.drafts['st-max'] == null) settingsDrafts();
+  const v = (k) => esc(ui.drafts[k] == null ? '' : ui.drafts[k]);
+  const claude = D.agentMode === 'claude';
+  const lead = Object.values(D.agents).find((a) => a.isLead && !a.archived);
+  const pm = !lead || lead.name === 'Project Manager' ? 'the Project Manager' : esc(lead.name);
+  const row = (id, title, desc, ctl) => `<div class="set-row"><div class="set-label"><label for="${id}">${title}</label>${desc ? `<p>${desc}</p>` : ''}</div><div class="set-ctl">${ctl}</div></div>`;
+  const sw = (id) => `<label class="switch"><input type="checkbox" role="switch" id="${id}" data-draft-check="${id}"${ui.drafts[id] ? ' checked' : ''}><span class="track" aria-hidden="true"></span></label>`;
+  const num = (id, min, max, unit) => `<div class="num-unit"><input id="${id}" data-draft="${id}" type="number" min="${min}" max="${max}" value="${v(id)}">${unit ? `<span>${unit}</span>` : ''}</div>`;
+  const card = (title, desc, body) => `<section class="set-card"><header class="set-card-h"><h2>${title}</h2><p>${desc}</p></header>${body}</section>`;
+  const every = Number(ui.drafts['st-every'] || 0);
+  const choices = CHECKIN_CHOICES.map(([n, label]) => `<option value="${n}"${n === every ? ' selected' : ''}>${label}</option>`).join('');
+  return headHTML('<h1>Settings</h1>', 'How agents run, how the Project Manager keeps work moving, and what needs your approval.') + `<div class="main-body admin" data-scroll="settings"><div class="settings-inner">
+    <div class="mode-banner ${claude ? 'ok' : 'warn'}"><span class="dot" aria-hidden="true"></span><div><strong>${claude ? 'Agents run on Claude Code' : 'Agents are simulated'}</strong><span>${claude ? 'They use your Claude subscription.' : 'They follow a script and can\'t do real work. Run <code>claude setup-token</code>, put the token in the server\'s <code>.env</code> as <code>CLAUDE_CODE_OAUTH_TOKEN</code>, and restart the server.'}</span></div></div>
+    <form id="settings-form" class="settings-form">
+      ${card('Project Manager check-ins', `How often ${pm} reviews each project's board, moves stalled work on, and reports back to you.`,
+        row('st-every', 'Regular check-ins', `For every project with open cards, ${pm} restarts stuck cards, starts ready ones and posts a short status update in the project. Projects with nothing open are skipped.`, `<select id="st-every" data-draft-select="st-every">${choices}</select>`)
+        + row('st-checkin', 'Check in when work stalls', `When nothing is running but cards are waiting, ${pm} looks at what should start next. At most every 10 minutes per project.`, sw('st-checkin')))}
+      ${card('Agents', 'Capacity and limits for agent runs.',
+        row('st-max', 'Agents at once', 'More at once finishes sooner but uses your Claude limits faster.', num('st-max', 1, 10, ''))
+        + row('st-timeout', 'Time limit per run', 'A run that goes past this is stopped and marked failed.', num('st-timeout', 5, 240, 'minutes'))
+        + row('st-model', 'Default model', `Used for new agents; each agent can change it. ${modelDetail(ui.drafts['st-model'])}`, modelSelect('st-model', 'st-model', ui.drafts['st-model'])))}
+      ${card('Approvals', 'What waits for you, and what agents can do on their own.',
+        row('st-human', 'Require my approval for every merge', 'When off, the Project Manager approves small, safe changes and sends you the important ones.', sw('st-human'))
+        + row('st-opsauto', 'Dev-Ops runs routine commands on its own', 'Installing anything new, connecting anywhere new, and pushing or merging code always wait for you. Every command is logged on the Machines page.', sw('st-opsauto')))}
+      ${card('Board', 'Keeping project boards tidy.',
+        row('st-archive', 'Archive Done cards after', "Finished cards move to each project's Archive tab. Use 0 to only archive by hand.", num('st-archive', 0, 365, 'days')))}
+      <div class="save-bar">${ui.formErr ? `<div class="err" role="alert">${esc(ui.formErr)}</div>` : '<span class="save-note">Changes apply to every project.</span>'}<button class="btn" type="button" data-act="settings-reset">Discard</button><button class="btn primary" type="submit">Save changes</button></div>
+    </form>
+    ${card('GitHub', 'The token Crewline uses to clone, push and merge. Agents never see it.', `<div class="set-pad">${tokenFormHTML(null)}</div>`)}
+  </div></div>`;
+}
+/** Buttons that need a second click to confirm. */
+const CONFIRM_ACTS = new Set(['remove-agent', 'revoke-agent', 'machine-remove', 'del-msg', 'del-card', 'skill-remove']);
+const skillsOf = (agentId) => (D.skills || []).filter((k) => (k.agents || []).includes(agentId));
+const repoLabel = (url) => String(url || '').replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '');
+const fmtBytes = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+function skillsHTML() {
+  const team = Object.values(D.agents).filter((a) => !a.archived && !a.isRemote).sort((a, b) => (b.isLead - a.isLead) || (a.order - b.order));
+  const sw = (k, a) => `<label class="switch"><input type="checkbox" role="switch" data-skill-agent="${esc(k.name)}" data-agent="${esc(a.id)}" aria-label="${esc(k.name)} for ${esc(a.name)}"${(k.agents || []).includes(a.id) ? ' checked' : ''}><span class="track" aria-hidden="true"></span></label>`;
+  const meta = (k) => [`<a href="${esc(k.sourceUrl.replace(/\.git$/, ''))}" target="_blank" rel="noopener">${esc(repoLabel(k.sourceUrl))}</a>`, `<code>${esc(k.commit.slice(0, 8))}</code>`, `${k.files} files, ${fmtBytes(k.bytes)}`, k.license ? esc(k.license) : ''].filter(Boolean).join(' · ');
+  const armed = (k) => ui.armed === 'rmskill:' + k.name;
+  const cards = (D.skills || []).map((k) => `<section class="set-card">
+      <header class="set-card-h skill-h"><div><h2>${esc(k.name)}</h2><p class="skill-meta">${meta(k)}</p></div><div class="skill-actions"><button class="btn sm" data-act="skill-update" data-skill="${esc(k.name)}">Check for updates</button><button class="btn sm${armed(k) ? ' danger' : ''}" data-act="skill-remove" data-skill="${esc(k.name)}">${armed(k) ? 'Click again to remove' : 'Remove'}</button></div></header>
+      <p class="skill-desc">${esc(k.description || 'No description.')}</p>
+      ${k.note ? `<p class="skill-note">${esc(k.note)}</p>` : ''}
+      <div class="skill-agents"><div class="skill-agents-h">Agents that use it <span>${(k.agents || []).length} of ${team.length}</span></div>
+      ${team.map((a) => `<div class="skill-agent">${avatar(person(a.id), 'sm')}<div class="sa-text"><span class="sa-name">${esc(a.name)}</span><span class="sa-role">${esc(a.role)}</span></div>${sw(k, a)}</div>`).join('')}</div>
+    </section>`).join('');
+  const pv = ui.skillPreview;
+  const preview = pv ? `<div class="skill-preview"><p class="hint-line" style="margin:0 0 8px">Found in <strong>${esc(repoLabel(pv.sourceUrl))}</strong> at <code>${esc(pv.commit.slice(0, 8))}</code>. Only each skill's own files are installed: hooks, subagents and settings in the repository are left out.</p>
+      ${pv.skills.map((k) => { const have = (D.skills || []).find((x) => x.name === k.name); return `<label class="skill-pick"><input type="checkbox" data-skill-pick="${esc(k.name)}"${ui.skillPick && ui.skillPick.has(k.name) ? ' checked' : ''}><div><strong>${esc(k.name)}</strong>${have ? ` <span class="pill">${have.commit === pv.commit ? 'installed' : 'update available'}</span>` : ''}<span class="t-sub">${esc(k.description || '')}</span><span class="t-sub mono">${esc(k.path)} · ${k.files} files, ${fmtBytes(k.bytes)}${k.license ? ' · ' + esc(k.license) : ''}</span></div></label>`; }).join('')}
+      <div class="btn-row"><button class="btn primary" data-act="skill-install"${ui.skillBusy ? ' disabled' : ''}>${ui.skillBusy === 'install' ? 'Installing…' : 'Install selected'}</button><button class="btn" data-act="skill-cancel">Cancel</button></div></div>` : '';
+  return headHTML('<h1>Skills</h1>', 'Claude Code skills your agents can use, such as Impeccable for UI design. Turn a skill on for the agents that should use it, or swap one design skill for another.') + `<div class="main-body admin" data-scroll="skills"><div class="settings-inner">
+    ${ui.skillMsg ? `<div class="status-box ${ui.skillMsg.ok ? 'ok' : 'warn'}">${esc(ui.skillMsg.text)}</div>` : ''}
+    ${cards || '<section class="set-card"><div class="skill-empty"><h2>No skills yet</h2><p>Add one below. For UI design, try Impeccable: <code>https://github.com/pbakaus/impeccable</code></p></div></section>'}
+    <section class="set-card"><header class="set-card-h"><h2>Add a skill</h2><p>Paste a public GitHub repository. Crewline fetches it at its current commit and shows the skills inside before anything is installed.</p></header>
+      <form class="skill-add" id="skill-form"><input id="sk-url" data-draft="sk-url" value="${esc(ui.drafts['sk-url'] || '')}" placeholder="https://github.com/pbakaus/impeccable" autocomplete="off" spellcheck="false" aria-label="GitHub repository"><button class="btn" type="submit"${ui.skillBusy ? ' disabled' : ''}>${ui.skillBusy === 'preview' ? 'Looking…' : 'Look inside'}</button></form>
+      ${preview}
+    </section>
+  </div></div>`;
+}
+async function skillAct(fn, okText) {
+  try { await fn(); ui.skillMsg = okText ? { ok: true, text: okText } : null; }
+  catch (e) { ui.skillMsg = { ok: false, text: e.message }; }
+  ui.skillBusy = null; render();
+}
+async function previewSkill() {
+  const url = String(ui.drafts['sk-url'] || '').trim();
+  if (!url) { ui.skillMsg = { ok: false, text: 'Paste a GitHub repository address first.' }; return render(); }
+  ui.skillBusy = 'preview'; ui.skillMsg = null; render();
+  await skillAct(async () => { const r = await api('POST', '/api/skills/preview', { url }); ui.skillPreview = r.preview; ui.skillPick = new Set(r.preview.skills.length === 1 ? [r.preview.skills[0].name] : []); });
+}
+async function installSkills() {
+  const pv = ui.skillPreview; if (!pv) return;
+  const names = [...(ui.skillPick || [])];
+  if (!names.length) { ui.skillMsg = { ok: false, text: 'Choose at least one skill to install.' }; return render(); }
+  ui.skillBusy = 'install'; render();
+  await skillAct(async () => { const r = await api('POST', '/api/skills', { url: pv.sourceUrl, names }); D.skills = (D.skills || []).filter((k) => !names.includes(k.name)).concat(r.skills).sort((a, b) => a.name.localeCompare(b.name)); ui.skillPreview = null; delete ui.drafts['sk-url']; }, `Installed ${names.join(', ')}. Turn it on for the agents that should use it.`);
+}
+const canApprove = () => canDo('work.approve');
+function checksFormHTML(p) {
+  const mine = canDo('settings.manage');
+  const list = (D.checks || []).filter((c) => c.projectId === p.id);
+  const active = list.filter((c) => c.status === 'active'), waiting = list.filter((c) => c.status === 'proposed');
+  const by = (id) => !id ? 'someone' : D.agents[id] ? esc(D.agents[id].name) : esc(person(id).full);
+  const v = (k) => esc(ui.drafts[k] == null ? '' : ui.drafts[k]);
+  const row = (c, actions) => `<div class="check-row"><div class="check-main"><div><strong>${esc(c.name)}</strong> <span class="hint">up to ${c.timeoutMinutes} min</span></div>${c.description ? `<div class="hint">${esc(c.description)}</div>` : ''}<code class="check-cmd">${esc(c.command)}</code>${c.status === 'proposed' && c.reason ? `<div class="hint">Proposed by ${by(c.proposedBy)}: ${esc(c.reason)}</div>` : ''}</div>${actions}</div>`;
+  return `<form class="dform token-form" id="checks-form">
+    <h3>Checks</h3>
+    <p class="desc">Checks are the commands agents run to test work in ${esc(p.name)}: tests, builds, browser checks. An agent runs one by name on a branch, in a throwaway copy, as its own user, and the result is posted in the thread. Agents can't change the command. They propose new checks, and you approve them.</p>
+    ${!p.repoUrl ? '<p class="empty">Link a repository first: checks run on its code.</p>' : ''}
+    ${waiting.length ? `<div class="check-group"><div class="eyebrow">Waiting for approval</div>${waiting.map((c) => row(c, mine ? `<div class="check-actions"><button class="btn ok" type="button" data-check-approve="${c.id}">Approve</button><button class="btn" type="button" data-check-decline="${c.id}">Decline</button></div>` : '')).join('')}</div>` : ''}
+    ${active.length ? `<div class="check-group">${active.map((c) => row(c, mine ? `<div class="check-actions"><button class="btn" type="button" data-check-edit="${c.id}">Edit</button><button class="btn" type="button" data-check-remove="${c.id}">Remove</button></div>` : '')).join('')}</div>` : (p.repoUrl ? '<p class="empty">No checks yet. The Project Manager proposes some once a repository is linked, or add one below.</p>' : '')}
+    ${mine && p.repoUrl ? `<div class="check-add"><div class="eyebrow">Add or change a check</div>
+      <label>Name<input id="ck-name" data-draft="ck-name" value="${v('ck-name')}" placeholder="unit-tests" autocomplete="off" maxlength="40"></label>
+      <label>Command<textarea id="ck-cmd" data-draft="ck-cmd" rows="2" maxlength="2000" placeholder="npm ci && npm test">${v('ck-cmd')}</textarea><span class="hint">Run from the repository root. Saving a name that exists replaces that check.</span></label>
+      <label>What it checks<input id="ck-desc" data-draft="ck-desc" value="${v('ck-desc')}" placeholder="The unit tests" autocomplete="off" maxlength="500"></label>
+      <label>Time limit (minutes)<input id="ck-min" data-draft="ck-min" value="${v('ck-min') || '10'}" inputmode="numeric" maxlength="2"></label>
+      <div class="btn-row"><button class="btn primary" type="submit">Save check</button></div></div>` : ''}
+    ${ui.checksMsg ? `<div class="status-box ${ui.checksMsg.ok ? 'ok' : 'warn'}">${esc(ui.checksMsg.text)}</div>` : ''}
+  </form>`;
+}
+async function checksAction(fn, okText) {
+  try { await fn(); ui.checksMsg = { ok: true, text: okText }; } catch (e) { ui.checksMsg = { ok: false, text: e.message }; }
+  render();
+}
+function saveCheck() {
+  const id = ui.drawer && ui.drawer.id; if (!id) return;
+  const body = { name: String(ui.drafts['ck-name'] || ''), command: String(ui.drafts['ck-cmd'] || ''), description: String(ui.drafts['ck-desc'] || ''), timeoutMinutes: Number(ui.drafts['ck-min'] || 10) };
+  checksAction(async () => {
+    await api('POST', '/api/projects/' + encodeURIComponent(id) + '/checks', body);
+    for (const k of ['ck-name', 'ck-cmd', 'ck-desc', 'ck-min']) ui.drafts[k] = '';
+  }, `Saved ${body.name.trim().toLowerCase()}. Agents can run it now.`);
+}
+function verifyFormHTML(p) {
+  const v = (k) => esc(ui.drafts[k] == null ? '' : ui.drafts[k]);
+  const ops = agentList().find((a) => a.isOps);
+  const mine = canDo('settings.manage');
+  return `<form class="dform token-form" id="verify-form">
+    <h3>Check merged work</h3>
+    <p class="desc">When this is on, an approved card is merged and moves to <strong>Verify</strong>. ${ops ? esc(ops.name) : 'The Dev-Ops agent'} checks it on staging: if it works the card is Done, and if not it goes back to the agent who built it. Branches that have fallen behind are rebased onto the latest ${esc(p.defaultBranch || 'main')} before they merge, whether or not this is on.${ops ? '' : ' There is no Dev-Ops agent yet, so cards go straight to Done.'}</p>
+    <label class="check"><input type="checkbox" id="pv-on" data-draft-check="pv-on"${ui.drafts['pv-on'] ? ' checked' : ''}${mine ? '' : ' disabled'}> Verify merged cards on staging</label>
+    <label>How to verify<textarea id="pv-steps" data-draft="pv-steps" rows="4" maxlength="4000" placeholder="For example: on rapte, run deploy/staging.sh up, wait until it's healthy, then run the e2e checks for the pages this card changed."${mine ? '' : ' disabled'}>${v('pv-steps')}</textarea><span class="hint">Given to ${ops ? esc(ops.name) : 'Dev-Ops'} with every card. Left empty, it deploys the latest ${esc(p.defaultBranch || 'main')} to staging and checks the change.</span></label>
+    ${ui.verifyMsg ? `<div class="status-box ${ui.verifyMsg.ok ? 'ok' : 'warn'}">${esc(ui.verifyMsg.text)}</div>` : ''}
+    ${mine ? '<div class="btn-row"><button class="btn primary" type="submit">Save</button></div>' : ''}
+  </form>`;
+}
+async function saveVerify() {
+  const id = ui.drawer && ui.drawer.id; if (!id) return;
+  try {
+    const r = await api('PUT', '/api/projects/' + encodeURIComponent(id) + '/verify', { verify: !!ui.drafts['pv-on'], steps: String(ui.drafts['pv-steps'] || '') });
+    D.projects[id] = r.project;
+    ui.verifyMsg = { ok: true, text: r.project.verify ? 'Saved. Approved cards now go to Verify.' : 'Saved. Approved cards go straight to Done.' };
+  } catch (e) { ui.verifyMsg = { ok: false, text: e.message }; }
+  render();
+}
+function drawerProjectSettings(d) {
+  const p = D.projects[d.id]; if (!p) return null;
+  const v = (k) => esc(ui.drafts[k] == null ? '' : ui.drafts[k]);
+  return `<header class="drawer-head"><div><div class="eyebrow">${esc(p.key)} · Project settings</div><h2>${esc(p.name)}</h2></div>${closeBtn}</header>
+    <div class="drawer-scroll"><form class="dform" id="repo-form">
+      <p class="desc" style="margin-top:0">Link a GitHub repository so agents can write code. Each card gets its own branch, <code>crewline/CARD-ID</code>, and approved cards are merged into the branch below.</p>
+      <label>Repository<input id="pr-repo" data-draft="pr-repo" value="${v('pr-repo')}" placeholder="https://github.com/owner/repo" autocomplete="off"></label>
+      <label>Branch to merge into<input id="pr-branch" data-draft="pr-branch" value="${v('pr-branch')}" placeholder="main" autocomplete="off"></label>
+      ${ui.formErr ? `<div class="err" role="alert">${esc(ui.formErr)}</div>` : ''}
+      ${ui.repoMsg ? `<div class="status-box ${ui.repoMsg.ok ? 'ok' : 'warn'}">${esc(ui.repoMsg.text)}</div>` : ''}
+      <div class="btn-row"><button class="btn primary" type="submit">Save</button>${p.repoUrl ? '<button class="btn" type="button" data-act="test-repo">Test access</button>' : ''}</div>
+    </form>
+    ${checksFormHTML(p)}
+    ${verifyFormHTML(p)}
+    ${tokenFormHTML(p.id)}</div>`;
+}
+/** GitHub token entry for the workspace (projectId null) or one project. The saved token is never shown. */
+function tokenFormHTML(projectId) {
+  const g = D.github, own = projectId ? (g.projects[projectId] || { set: false }) : g.workspace;
+  const key = projectId ? 'gh-token:' + projectId : 'gh-token';
+  const fallback = g.workspace.set ? `the workspace token, ending in ${esc(g.workspace.hint)}` : g.fromEnv ? "the token in the server's .env file" : null;
+  let status;
+  if (own.set) status = `<div class="status-box ok"><strong>${projectId ? 'This project has its own token' : 'A token is saved'}</strong>, ending in <code>${esc(own.hint)}</code>. It's stored encrypted and is never shown again.</div>`;
+  else if (projectId) status = `<div class="status-box ${fallback ? 'ok' : 'warn'}">${fallback ? `This project uses ${fallback}. Add a token here only if this repository needs a different one.` : '<strong>No GitHub token yet.</strong> Add one here or in Settings so agents can work in this repository.'}</div>`;
+  else status = `<div class="status-box ${g.fromEnv ? 'ok' : 'warn'}">${g.fromEnv ? "Using the token in the server's .env file. A token saved here takes its place." : '<strong>No GitHub token yet.</strong> Agents need one to clone, push and merge.'}</div>`;
+  return `<form class="dform token-form" id="${projectId ? 'pgh-form' : 'gh-form'}">
+      <div class="sec-h" style="margin:4px 0 0">${projectId ? 'GitHub token for this repository' : 'GitHub token'}</div>
+      ${status}
+      <label>${own.set ? 'Replace the token' : 'Token'}<input id="${cid(key)}" data-draft="${esc(key)}" type="password" value="${esc(ui.drafts[key] || '')}" placeholder="github_pat_…" autocomplete="off" spellcheck="false"><span class="hint">Create a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained token</a> limited to the repositories you'll link, with <strong>Contents: Read and write</strong>. Only the server uses it; agents never see it.</span></label>
+      ${ui.tokenErr && ui.tokenErr.key === key ? `<div class="err" role="alert">${esc(ui.tokenErr.text)}</div>` : ''}
+      <div class="btn-row"><button class="btn primary" type="submit">Save token</button>${own.set ? `<button class="btn" type="button" data-act="remove-token" data-project="${esc(projectId || '')}">Remove</button>` : ''}</div>
+    </form>`;
+}
+async function saveToken(projectId, remove) {
+  const key = projectId ? 'gh-token:' + projectId : 'gh-token';
+  const token = remove ? '' : String(ui.drafts[key] || '').trim();
+  if (!remove && !token) { ui.tokenErr = { key, text: 'Paste a token first.' }; return render(); }
+  ui.tokenErr = null;
+  try {
+    const r = await api('PUT', projectId ? '/api/projects/' + encodeURIComponent(projectId) + '/github-token' : '/api/settings/github-token', { token });
+    D.github = r.github; D.githubReady = r.github.fromEnv || r.github.workspace.set;
+    delete ui.drafts[key];
+    toast(remove ? 'Token removed' : 'Token saved');
+  } catch (e) { ui.tokenErr = { key, text: e.message }; }
+  render();
+}
+function renderDrawer() {
+  const d = ui.drawer, el = $('#drawer'), app = $('#app');
+  const shut = () => { ui.drawer = null; el.hidden = true; el.innerHTML = ''; app.classList.remove('has-drawer'); };
+  if (!d) return shut();
+  // Opening a card or thread reads the notifications that point at it.
+  if (d.kind === 'card') markRead(D.notes.filter((n) => !n.read && n.cardId === d.id).map((n) => n.id));
+  if (d.kind === 'thread') markRead(D.notes.filter((n) => !n.read && !n.cardId && n.root === d.id).map((n) => n.id));
+  let h = null;
+  if (d.kind === 'thread') {
+    const root = D.msgs.get(d.id); if (!root) return shut();
+    const reps = repliesOf(root.id);
+    h = `<header class="drawer-head"><div><div class="eyebrow">Thread in ${esc(scopeLabel(root.scope))}</div><h2>${reps.length} ${reps.length === 1 ? 'reply' : 'replies'}</h2></div>${closeBtn}</header>
+      <div class="drawer-scroll" data-scroll="thread:${root.id}" data-stick>${msgHTML(root, false)}<div class="divider">${reps.length ? 'Replies' : 'No replies yet'}</div>${reps.map((r) => msgHTML(r, false)).join('')}${typingHTML('t:' + root.id)}</div>
+      ${composerHTML({ scope: root.scope, parent: root.id }, 'Reply in thread')}`;
+  } else if (d.kind === 'card') h = drawerCard(d);
+  else if (d.kind === 'ssh-review') h = drawerSshReview(d);
+  else if (d.kind === 'member') h = drawerMember(d);
+  else if (d.kind === 'agent-form') h = drawerAgentForm(d);
+  else if (d.kind === 'remote-form') h = drawerRemoteForm();
+  else if (d.kind === 'channel-agents') h = drawerChannelAgents(d);
+  else if (d.kind === 'notifications') h = drawerNotifications();
+  else if (d.kind === 'project-settings') h = drawerProjectSettings(d);
+  else if (d.kind === 'invite-prompt') {
+    const a = D.agents[d.id];
+    h = `<header class="drawer-head"><div><div class="eyebrow">Invite prompt</div><h2>${esc(a ? a.name : 'Remote agent')}</h2></div>${closeBtn}</header><div class="drawer-scroll"><div class="drawer-pad">
+      <div class="status-box warn"><strong>This prompt contains a secret token.</strong> Paste it only into the remote agent's session. It's shown once: if you lose it, make a new one, which replaces this.</div>
+      <ol class="steps"><li>On the remote machine, run the <code>claude mcp add</code> line from the prompt in a terminal.</li><li>Start Claude Code there and paste the whole prompt.</li><li>The agent shows as connected here once it calls <code>wait_for_task</code>.</li></ol>
+      <div class="copy-row"><button class="btn primary" data-act="copy-prompt">Copy invite prompt</button></div>
+      <pre class="diff prompt-box" id="invite-prompt">${esc(d.prompt)}</pre>
+    </div></div>`;
+  }
+  if (!h) return shut();
+  el.innerHTML = h; el.hidden = false; app.classList.add('has-drawer');
+}
+function openForm(kind, id) {
+  ui.formErr = ''; ui.repoMsg = null; ui.tokenErr = null;
+  Object.keys(ui.drafts).filter((k) => k.startsWith('gh-token')).forEach((k) => delete ui.drafts[k]);
+  if (kind === 'agent-form') {
+    const a = id ? D.agents[id] : null;
+    Object.assign(ui.drafts, {
+      'ag-name': a ? a.name : '', 'ag-role': a ? a.role : '', 'ag-model': a ? a.model : (D.settings.defaultModel || 'claude-sonnet-5-5'),
+      'ag-instr': a ? a.instructions : '', 'ag-code': a ? a.canCode : true, 'ag-turns': a ? String(a.maxTurns) : '60', 'ag-plain': a ? !!a.plainEnglish : false, 'ag-shell': a ? a.shellAccess === 'full' : false, 'ag-brief': a ? a.briefing || '' : '',
+    });
+  } else if (kind === 'project-settings') {
+    const p = D.projects[id];
+    Object.assign(ui.drafts, { 'pr-repo': p.repoUrl || '', 'pr-branch': p.defaultBranch || 'main', 'pv-on': !!p.verify, 'pv-steps': p.verifySteps || '' });
+    ui.verifyMsg = null;
+    Object.assign(ui.drafts, { 'ck-name': '', 'ck-cmd': '', 'ck-desc': '', 'ck-min': '10' }); ui.checksMsg = null;
+  }
+  ui.drawer = { kind, id }; ui.sideOpen = false; render();
+  const first = document.querySelector('#drawer input:not([type=checkbox]), #drawer textarea'); if (first) first.focus();
+}
+
+/* ---------- render, keeping focus and scroll ---------- */
+function autosize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; }
+let raf = 0;
+function scheduleRender() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; render(); }); }
+function render() {
+  $('#auth').hidden = mode !== 'auth';
+  $('#app').hidden = mode !== 'live';
+  if (mode === 'auth') {
+    const act = document.activeElement, fid = act && act.id;
+    renderAuth();
+    const el = fid && document.getElementById(fid); if (el) el.focus();
+    return;
+  }
+  if (mode !== 'live') return;
+  { const c = unreadNotes().length; const title = (c ? `(${c}) ` : '') + 'Crewline'; if (document.title !== title) document.title = title; }
+  if (ui.dragging) { ui.pending = true; return; }
+  const act = document.activeElement, fid = act && act.id;
+  let sel = null; try { if (act && (act.tagName === 'TEXTAREA' || act.tagName === 'INPUT')) sel = [act.selectionStart, act.selectionEnd]; } catch (e) {}
+  const sc = {};
+  document.querySelectorAll('[data-scroll]').forEach((el) => { sc[el.dataset.scroll] = { t: el.scrollTop, l: el.scrollLeft, b: el.scrollHeight - el.scrollTop - el.clientHeight < 60 }; });
+  const drawerScroll = document.querySelector('#drawer .drawer-scroll:not([data-scroll])');
+  const ds = drawerScroll ? drawerScroll.scrollTop : 0;
+  buildIndex();
+  renderSide(); renderMain(); renderDrawer();
+  document.querySelectorAll('[data-scroll]').forEach((el) => {
+    const s = sc[el.dataset.scroll], stick = el.hasAttribute('data-stick');
+    if (!s) { if (stick) el.scrollTop = el.scrollHeight; }
+    else if (stick && s.b) el.scrollTop = el.scrollHeight;
+    else { el.scrollTop = s.t; el.scrollLeft = s.l; }
+  });
+  const ds2 = document.querySelector('#drawer .drawer-scroll:not([data-scroll])'); if (ds2) ds2.scrollTop = ds;
+  document.querySelectorAll('.cmp-input').forEach(autosize);
+  $('#app').classList.toggle('side-open', ui.sideOpen);
+  if (fid) { const el = document.getElementById(fid); if (el) { el.focus({ preventScroll: true }); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch (e) {} } }
+}
+function toast(text, cardId) {
+  const t = document.createElement('div'); t.className = 'toast';
+  const s = document.createElement('span'); s.className = 'toast-text';
+  if (text && typeof text === 'object') {
+    // A notification: a bold headline and a short preview.
+    const h = document.createElement('strong'); h.textContent = text.title; s.appendChild(h);
+    if (text.body) { const p = document.createElement('span'); p.className = 'toast-body'; p.textContent = text.body; s.appendChild(p); }
+  } else s.textContent = text;
+  t.appendChild(s);
+  if (cardId) { const b = document.createElement('button'); b.dataset.openCard = cardId; b.textContent = 'Review'; t.appendChild(b); }
+  $('#toasts').appendChild(t); later(7000, () => t.remove());
+}
+
+/* ---------- actions ---------- */
+function encodeMentions(text) {
+  // Agents stay as @Name; people are stored by id so renames don't break mentions.
+  return text.replace(/@([A-Za-z][A-Za-z0-9'-]*)/g, (s, n) => {
+    if (agentByHandle(n)) return s;
+    const id = ui.pick[n.toLowerCase()] || humanByFirst(n);
+    return id ? '@{' + id + '}' : s;
+  });
+}
+async function send(form) {
+  const ta = form.querySelector('textarea'), text = ta.value.trim(); if (!text) return;
+  const tgt = { scope: form.dataset.scope, parent: form.dataset.parent ? Number(form.dataset.parent) : null };
+  const key = ckey(tgt);
+  ui.drafts[key] = ''; ta.value = ''; autosize(ta); closePop();
+  try {
+    const { message } = await api('POST', '/api/messages', { scope: tgt.scope, parent: tgt.parent, text: encodeMentions(text) });
+    D.msgs.set(message.id, message);
+    const mentionsAgent = [...text.matchAll(/@([A-Za-z][A-Za-z0-9-]*)/g)].some((m) => agentByHandle(m[1]));
+    const toLead = tgt.scope.startsWith('p:') && !/@/.test(text) && leadAgent();
+    if ((mentionsAgent || toLead) && !tgt.parent && !tgt.scope.startsWith('card:') && canDo('agents.talk')) ui.drawer = { kind: 'thread', id: message.id };
+  } catch (e) {
+    ui.drafts[key] = text;   // give the words back so nothing is lost
+    toast(e.message);
+  }
+  scheduleRender();
+}
+function moveCard(id, col) {
+  const c = D.cards[id]; if (!c || c.col === col) return;
+  D.cards[id] = { ...c, col };   // show it right away; the server's answer follows
+  render();
+  act(async () => { const r = await api('PATCH', '/api/cards/' + encodeURIComponent(id), { col }); D.cards[id] = r.card; scheduleRender(); });
+}
+function assignCard(id, who) {
+  act(async () => { const r = await api('PATCH', '/api/cards/' + encodeURIComponent(id), { who: who || null }); D.cards[id] = r.card; scheduleRender(); });
+}
+function approve(id) {
+  const c = D.cards[id];
+  toast(c && c.branch ? `Merging ${id}…` : `Approving ${id}…`);
+  act(async () => { const r = await api('POST', '/api/cards/' + encodeURIComponent(id) + '/approve'); D.cards[id] = r.card; toast(`${id} approved${c && c.branch ? ' and merged' : ''}`); scheduleRender(); });
+}
+async function requestChanges(id) {
+  const r = await act(() => api('POST', '/api/cards/' + encodeURIComponent(id) + '/changes'));
+  if (!r) return;
+  D.cards[id] = r.card; ui.drawer = { kind: 'card', id }; render();
+  const ta = document.getElementById(cid('card:' + id)); if (ta) { ta.focus(); ta.placeholder = 'Tell the agent what to change'; }
+}
+async function toggleDiff(cardId) {
+  if (ui.diff && ui.diff.cardId === cardId) { ui.diff = null; render(); return; }
+  ui.diff = { cardId, loading: true, text: '' }; render();
+  try { const r = await api('GET', '/api/cards/' + encodeURIComponent(cardId) + '/diff'); ui.diff = { cardId, loading: false, text: r.diff }; }
+  catch (e) { ui.diff = { cardId, loading: false, text: e.message }; }
+  render();
+}
+async function createProject() {
+  const name = (ui.drafts['np-name'] || '').trim(), key = (ui.drafts['np-key'] || '').trim().toUpperCase(), desc = (ui.drafts['np-desc'] || '').trim();
+  if (!name) { ui.formErr = 'Give the project a name.'; return render(); }
+  if (!/^[A-Z]{2,5}$/.test(key)) { ui.formErr = 'The key needs 2 to 5 letters, like CHK.'; return render(); }
+  try {
+    const { project } = await api('POST', '/api/projects', { name, key, desc });
+    D.projects[project.id] = project;
+    ['np-name', 'np-key', 'np-desc'].forEach((k) => delete ui.drafts[k]); ui.formErr = ''; ui.keyTouched = false;
+    view = { kind: 'project', id: project.id, tab: 'discussion' }; saveView();
+  } catch (e) { ui.formErr = e.message; }
+  render();
+}
+async function createChannel() {
+  const name = (ui.drafts['nc-name'] || '').trim().toLowerCase().replace(/\s+/g, '-'), desc = (ui.drafts['nc-desc'] || '').trim();
+  if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) { ui.formErr = 'Use lowercase letters, numbers and dashes.'; return render(); }
+  try {
+    const { channel } = await api('POST', '/api/channels', { name, desc, agents: canDo('agents.manage') ? [...ui.pickAgents] : [] });
+    D.channels[channel.id] = channel;
+    ['nc-name', 'nc-desc'].forEach((k) => delete ui.drafts[k]); ui.formErr = '';
+    view = { kind: 'channel', id: channel.id }; saveView();
+  } catch (e) { ui.formErr = e.message; }
+  render();
+}
+async function saveAgent() {
+  const d = ui.drawer, g = (k) => ui.drafts[k];
+  const remote = d.id && D.agents[d.id] && D.agents[d.id].isRemote;
+  const body = remote
+    ? { name: String(g('ag-name') || '').trim(), role: String(g('ag-role') || '').trim(), briefing: String(g('ag-brief') || '') }
+    : { name: String(g('ag-name') || '').trim(), role: String(g('ag-role') || '').trim(), model: String(g('ag-model') || '').trim(), instructions: String(g('ag-instr') || ''), maxTurns: Number(g('ag-turns') || 60), plainEnglish: !!g('ag-plain') };
+  if (!remote && !(d.id && D.agents[d.id] && D.agents[d.id].isLead)) body.canCode = !!g('ag-code');
+  try {
+    const r = d.id ? await api('PATCH', '/api/agents/' + encodeURIComponent(d.id), body) : await api('POST', '/api/agents', body);
+    D.agents[r.agent.id] = r.agent; ui.formErr = '';
+    const cur = D.agents[r.agent.id];
+    if (d.id && !remote && cur.canCode && !cur.isLead && (cur.shellAccess === 'full') !== !!g('ag-shell')) {
+      D.agents[r.agent.id] = (await api('POST', '/api/agents/' + encodeURIComponent(d.id) + '/shell', { grant: !!g('ag-shell') })).agent;
+    }
+    ui.drawer = { kind: 'member', id: r.agent.id };
+    toast(d.id ? `${r.agent.name} updated` : `${r.agent.name} joined the team. Mention them as @${handleOf(r.agent)}.`);
+  } catch (e) { ui.formErr = e.message; }
+  render();
+}
+async function saveSettings() {
+  const g = (k) => ui.drafts[k];
+  try {
+    const r = await api('PATCH', '/api/settings', { maxConcurrent: Number(g('st-max')), runTimeoutMinutes: Number(g('st-timeout')), defaultModel: String(g('st-model') || '').trim(), requireHumanForAll: !!g('st-human'), backlogCheckIns: !!g('st-checkin'), checkInEveryMinutes: Number(g('st-every') || 0), opsAutoRun: !!g('st-opsauto'), archiveDoneAfterDays: Number(g('st-archive') || 0) });
+    D.settings = r.settings; settingsDrafts(); toast('Settings saved');
+  } catch (e) { ui.formErr = e.message; }
+  render();
+}
+async function saveRepo() {
+  const id = ui.drawer.id;
+  try {
+    const r = await api('PATCH', '/api/projects/' + encodeURIComponent(id), { repoUrl: ui.drafts['pr-repo'] || '', defaultBranch: ui.drafts['pr-branch'] || 'main' });
+    D.projects[id] = r.project; ui.formErr = ''; ui.repoMsg = { ok: true, text: r.project.repoUrl ? 'Saved. Use Test access to check Crewline can reach it.' : 'Saved. No repository is linked.' };
+  } catch (e) { ui.formErr = e.message; ui.repoMsg = null; }
+  render();
+}
+async function testRepo() {
+  const id = ui.drawer.id;
+  ui.repoMsg = { ok: true, text: 'Checking…' }; render();
+  try { const r = await api('POST', '/api/projects/' + encodeURIComponent(id) + '/test-repo'); ui.repoMsg = { ok: true, text: r.message }; }
+  catch (e) { ui.repoMsg = { ok: false, text: e.message }; }
+  render();
+}
+/* ---------- mention popup ---------- */
+const mp = { open: false, ta: null, start: 0, items: [], idx: 0 };
+function closePop() { mp.open = false; $('#mpop').hidden = true; }
+function updatePop(ta) {
+  const v = ta.value.slice(0, ta.selectionStart), m = v.match(/(^|\s)@([A-Za-z]*)$/);
+  if (!m) { closePop(); return; }
+  const q = m[2].toLowerCase();
+  const all = [...agentList(), ...roster().filter((id) => id !== ME).map(person)];
+  mp.items = all.filter((x) => x.name.toLowerCase().startsWith(q) || x.full.toLowerCase().startsWith(q) || (x.kind === 'agent' && x.id.startsWith(q))).slice(0, 8);
+  if (!mp.items.length) { closePop(); return; }
+  mp.open = true; mp.ta = ta.id; mp.start = ta.selectionStart - m[2].length - 1; mp.idx = Math.min(mp.idx, mp.items.length - 1);
+  const pop = $('#mpop');
+  pop.innerHTML = mp.items.map((x, i) => `<button class="mp-item${i === mp.idx ? ' sel' : ''}" data-pick="${i}" role="option" aria-selected="${i === mp.idx}">${avatar(x, 'sm')}<span>${esc(x.kind === 'agent' ? x.name : x.full)}</span><span class="mp-role">${esc(x.role)}</span></button>`).join('');
+  const r = ta.getBoundingClientRect();
+  pop.style.left = Math.max(8, r.left) + 'px'; pop.style.width = Math.min(300, Math.max(240, r.width)) + 'px';
+  pop.style.bottom = (window.innerHeight - r.top + 8) + 'px'; pop.hidden = false;
+}
+function pick(i) {
+  const ta = document.getElementById(mp.ta), x = mp.items[i]; if (!ta || !x) return;
+  const before = ta.value.slice(0, mp.start), after = ta.value.slice(ta.selectionStart);
+  const handle = x.kind === 'agent' ? handleOf(x) : x.name;
+  ta.value = before + '@' + handle + ' ' + after;
+  if (x.kind === 'human') ui.pick[x.name.toLowerCase()] = x.id;
+  const pos = before.length + handle.length + 2;
+  ta.focus(); ta.setSelectionRange(pos, pos);
+  ui.drafts[ta.dataset.key] = ta.value; closePop();
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click', (e) => {
+  const t = e.target;
+  const av = t.closest('[data-auth-view]'); if (av) { auth.view = av.dataset.authView; auth.err = ''; render(); return; }
+  if (mode !== 'live') return;
+  const pk = t.closest('[data-pick]'); if (pk) { e.preventDefault(); pick(+pk.dataset.pick); return; }
+  if (mp.open && !t.closest('.cmp-input')) closePop();
+  // Buttons that ask "click again to…": a click anywhere else cancels them.
+  if (ui.armed && !CONFIRM_ACTS.has((t.closest('[data-act]') || { dataset: {} }).dataset.act)) ui.armed = null;
+  const nt = t.closest('[data-note]'); if (nt) { openNote(Number(nt.dataset.note)); return; }
+  const ap = t.closest('[data-approve]'); if (ap) { e.stopPropagation(); approve(ap.dataset.approve); return; }
+  const ch = t.closest('[data-changes]'); if (ch) { requestChanges(ch.dataset.changes); return; }
+  const sr = t.closest('[data-stop-run]'); if (sr) { act(async () => { const r = await api('POST', `/api/runs/${sr.dataset.stopRun}/stop`); D.runs.set(r.run.id, r.run); scheduleRender(); }); return; }
+  const oc = t.closest('[data-open-card]'); if (oc) { ui.drawer = { kind: 'card', id: oc.dataset.openCard }; ui.diff = null; ui.sideOpen = false; const ts = oc.closest('.toast'); if (ts) ts.remove(); render(); return; }
+  const mb = t.closest('[data-member]'); if (mb) { ui.drawer = { kind: 'member', id: mb.dataset.member }; ui.sideOpen = false; render(); return; }
+  const th = t.closest('[data-thread]'); if (th) { ui.drawer = { kind: 'thread', id: Number(th.dataset.thread) }; render(); return; }
+  const cd = t.closest('[data-card]'); if (cd && !t.closest('select') && !t.closest('[data-act]')) { ui.drawer = { kind: 'card', id: cd.dataset.card }; ui.diff = null; render(); return; }
+  const nv = t.closest('[data-nav]'); if (nv) {
+    const [k, id] = nv.dataset.nav.split(':');
+    if (k === 'project') view = { kind: 'project', id, tab: (view.kind === 'project' && view.id === id) ? view.tab : 'discussion' };
+    else if (k === 'channel') view = { kind: 'channel', id };
+    else view = { kind: k };
+    if (k === 'activity') loadActivity();
+    if (k === 'new-channel') ui.pickAgents = new Set();
+    if (k === 'ops') { ui.formErr = ''; ui.opsMsg = {}; }
+    if (k === 'settings') settingsDrafts();
+    if (k === 'skills') { ui.skillMsg = null; ui.skillPreview = null; }
+    ui.formErr = ''; ui.drawer = null; ui.sideOpen = false; ui.adding = false; closePop(); saveView(); render();
+    if (k === 'new-project' || k === 'new-channel') { const f = document.getElementById(k === 'new-project' ? 'np-name' : 'nc-name'); if (f) f.focus(); }
+    return;
+  }
+  const ca = t.closest('[data-check-approve]'); if (ca) { checksAction(() => api('POST', '/api/checks/' + ca.dataset.checkApprove + '/approve'), 'Approved. Agents can run it now.'); return; }
+  const ckd = t.closest('[data-check-decline]'); if (ckd) { checksAction(() => api('POST', '/api/checks/' + ckd.dataset.checkDecline + '/decline'), 'Declined.'); return; }
+  const cr = t.closest('[data-check-remove]'); if (cr) { checksAction(() => api('DELETE', '/api/checks/' + cr.dataset.checkRemove), 'Removed.'); return; }
+  const ce = t.closest('[data-check-edit]'); if (ce) { const c = (D.checks || []).find((x) => String(x.id) === ce.dataset.checkEdit); if (c) { Object.assign(ui.drafts, { 'ck-name': c.name, 'ck-cmd': c.command, 'ck-desc': c.description, 'ck-min': String(c.timeoutMinutes) }); ui.checksMsg = null; render(); const el = document.getElementById('ck-cmd'); if (el) el.focus(); } return; }
+  const tb = t.closest('[data-tab]'); if (tb && view.kind === 'project') { view.tab = tb.dataset.tab; ui.adding = false; saveView(); render(); return; }
+  const ps = t.closest('[data-pause]'); if (ps) {
+    const a = D.agents[ps.dataset.pause]; if (!a) return;
+    act(async () => {
+      const r = await api('PATCH', '/api/agents/' + encodeURIComponent(a.id), { paused: !a.paused });
+      D.agents[a.id] = r.agent;
+      toast(r.agent.paused ? `${a.name} is paused. Queued work waits until you resume it.` : `${a.name} resumed.`);
+      scheduleRender();
+    });
+    return;
+  }
+  if (t.closest('[data-close]')) { ui.drawer = null; ui.formErr = ''; render(); return; }
+  const actEl = t.closest('[data-act]');
+  if (actEl) {
+    const k = actEl.dataset.act;
+    if (k === 'menu') { ui.sideOpen = true; render(); }
+    else if (k === 'add-card') { ui.adding = true; render(); const i = $('#add-card-input'); if (i) i.focus(); }
+    else if (k === 'logout') { api('POST', '/api/auth/logout').catch(() => {}).then(() => location.reload()); }
+    else if (k === 'del-msg') {
+      const id = Number(actEl.dataset.id);
+      if (ui.armed !== 'delmsg:' + id) { ui.armed = 'delmsg:' + id; render(); return; }
+      ui.armed = null; deleteMessage(id);
+    }
+    else if (k === 'skill-cancel') { ui.skillPreview = null; render(); }
+    else if (k === 'skill-install') installSkills();
+    else if (k === 'skill-update') { const n = actEl.dataset.skill; skillAct(() => api('POST', '/api/skills/' + encodeURIComponent(n) + '/update'), `${n} is up to date with its repository.`); }
+    else if (k === 'skill-remove') {
+      const n = actEl.dataset.skill;
+      if (ui.armed !== 'rmskill:' + n) { ui.armed = 'rmskill:' + n; render(); return; }
+      ui.armed = null; skillAct(() => api('DELETE', '/api/skills/' + encodeURIComponent(n)), `Removed ${n}. No agent uses it now.`);
+    }
+    else if (k === 'del-card') {
+      const id = actEl.dataset.id;
+      if (ui.armed !== 'delcard:' + id) { ui.armed = 'delcard:' + id; render(); return; }
+      ui.armed = null; deleteCard(id);
+    }
+    else if (k === 'shell-grant') decideShell(actEl.dataset.agent, true);
+    else if (k === 'shell-deny') decideShell(actEl.dataset.agent, false);
+    else if (k === 'review-ssh') { ui.sshDone = []; ui.drawer = actEl.dataset.card ? { kind: 'ssh-review', card: actEl.dataset.card } : { kind: 'ssh-review', project: actEl.dataset.project }; ui.sideOpen = false; render(); }
+    else if (k === 'ops-approve') decideRequest(Number(actEl.dataset.req), true);
+    else if (k === 'ops-deny') decideRequest(Number(actEl.dataset.req), false);
+    else if (k === 'machine-scan') machineAct(Number(actEl.dataset.machine), 'scan');
+    else if (k === 'machine-trust') machineAct(Number(actEl.dataset.machine), 'trust');
+    else if (k === 'machine-test') machineAct(Number(actEl.dataset.machine), 'test');
+    else if (k === 'copy-key') {
+      const input = document.getElementById('pub-' + actEl.dataset.machine);
+      navigator.clipboard.writeText(input.value).then(() => { actEl.textContent = 'Copied'; }, () => { input.focus(); input.select(); actEl.textContent = 'Press Ctrl+C'; });
+    }
+    else if (k === 'machine-remove') {
+      const id = Number(actEl.dataset.machine);
+      if (ui.armed !== 'rmmachine:' + id) { ui.armed = 'rmmachine:' + id; render(); return; }
+      ui.armed = null;
+      act(async () => { await api('DELETE', '/api/machines/' + id); D.machines = D.machines.filter((m) => m.id !== id); toast('Machine removed, and its key deleted'); render(); });
+    }
+    else if (k === 'notifications') { ui.drawer = { kind: 'notifications' }; ui.sideOpen = false; render(); }
+    else if (k === 'read-all') { D.notes.forEach((n) => { n.read = true; }); api('POST', '/api/notifications/read', {}).catch(() => {}); render(); }
+    else if (k === 'new-agent') openForm('agent-form', null);
+    else if (k === 'channel-agents' && view.kind === 'channel') {
+      ui.pickAgents = new Set((D.channels[view.id].agents || []));
+      openForm('channel-agents', view.id);
+    }
+    else if (k === 'new-remote') {
+      const pl = projectList();
+      if (!ui.drafts['rm-project'] || !D.projects[ui.drafts['rm-project']]) ui.drafts['rm-project'] = view.kind === 'project' ? view.id : (pl[0] && pl[0].id) || '';
+      openForm('remote-form', null);
+    }
+    else if (k === 'edit-agent') openForm('agent-form', actEl.dataset.agent);
+    else if (k === 'settings-reset') { settingsDrafts(); render(); }
+    else if (k === 'project-settings' && view.kind === 'project') openForm('project-settings', view.id);
+    else if (k === 'test-repo') testRepo();
+    else if (k === 'archive-done') archiveDone();
+    else if (k === 'archive-card') setArchived(actEl.dataset.id, true);
+    else if (k === 'unarchive') setArchived(actEl.dataset.id, false);
+    else if (k === 'remove-token') saveToken(actEl.dataset.project || null, true);
+    else if (k === 'toggle-diff') toggleDiff(actEl.dataset.card);
+    else if (k === 'invite-agent') {
+      const id = actEl.dataset.agent;
+      act(async () => {
+        const r = await api('POST', '/api/agents/' + encodeURIComponent(id) + '/invite');
+        D.agents[id] = r.agent;
+        ui.drawer = { kind: 'invite-prompt', id, prompt: r.prompt }; render();
+      });
+    }
+    else if (k === 'copy-prompt') {
+      const pre = $('#invite-prompt'); if (!pre) return;
+      navigator.clipboard.writeText(pre.textContent).then(() => { actEl.textContent = 'Copied'; }, () => {
+        const range = document.createRange(); range.selectNodeContents(pre);
+        const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+        actEl.textContent = 'Press Ctrl+C';
+      });
+    }
+    else if (k === 'revoke-agent') {
+      const id = actEl.dataset.agent;
+      if (ui.armed !== 'revoke:' + id) { ui.armed = 'revoke:' + id; render(); return; }
+      ui.armed = null;
+      act(async () => { const r = await api('DELETE', '/api/agents/' + encodeURIComponent(id) + '/invite'); D.agents[id] = r.agent; toast('Access revoked'); render(); });
+    }
+    else if (k === 'remove-agent') {
+      const id = actEl.dataset.agent;
+      if (ui.armed !== 'remove:' + id) { ui.armed = 'remove:' + id; render(); return; }
+      ui.armed = null;
+      act(async () => { await api('DELETE', '/api/agents/' + encodeURIComponent(id)); ui.drawer = null; toast('Agent removed'); await loadState(); });
+    }
+    return;
+  }
+  if (t.id === 'scrim') { ui.sideOpen = false; if (window.innerWidth <= 1180) ui.drawer = null; render(); }
+});
+document.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const f = e.target;
+  if (f.id === 'auth-form') submitAuth();
+  else if (f.classList.contains('composer')) send(f);
+  else if (f.id === 'np-form') createProject();
+  else if (f.id === 'nc-form') createChannel();
+  else if (f.id === 'machine-form') addMachine();
+  else if (f.id === 'agent-form') saveAgent();
+  else if (f.id === 'remote-form') saveRemote();
+  else if (f.id === 'chagents-form') saveChannelAgents();
+  else if (f.id === 'settings-form') saveSettings();
+  else if (f.id === 'skill-form') previewSkill();
+  else if (f.id === 'repo-form') saveRepo();
+  else if (f.id === 'checks-form') saveCheck();
+  else if (f.id === 'verify-form') saveVerify();
+  else if (f.id === 'gh-form') saveToken(null, false);
+  else if (f.id === 'pgh-form') saveToken(ui.drawer && ui.drawer.id, false);
+  else if (f.classList.contains('add-form')) {
+    const pid = f.dataset.p, key = 'add:' + pid, v = (ui.drafts[key] || '').trim();
+    delete ui.drafts[key]; ui.adding = false; render();
+    if (v) act(async () => { const r = await api('POST', '/api/cards', { project: pid, title: v.charAt(0).toUpperCase() + v.slice(1) }); D.cards[r.card.id] = r.card; scheduleRender(); });
+  }
+});
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.dataset && el.dataset.auth) { auth.vals[el.dataset.auth] = el.value; return; }
+  if (el.dataset && el.dataset.draft) {
+    ui.drafts[el.dataset.draft] = el.value;
+    if ('rerender' in el.dataset) { const pos = el.selectionStart; render(); const again = document.getElementById(el.id); if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch (_) {} } return; }
+    if (el.id === 'np-key') ui.keyTouched = true;
+    if (el.id === 'np-name' && !ui.keyTouched) {
+      // Suggest a key from the name: initials for several words, first letters for one.
+      const words = el.value.trim().split(/\s+/).filter(Boolean);
+      const k = (words.length > 1 ? words.map((x) => x[0]).join('') : (words[0] || '').slice(0, 3)).replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 5);
+      ui.drafts['np-key'] = k; const kEl = $('#np-key'); if (kEl) kEl.value = k;
+    }
+    return;
+  }
+  const ta = el.closest && el.closest('.cmp-input'); if (!ta) return;
+  ui.drafts[ta.dataset.key] = ta.value; autosize(ta); mp.idx = 0; updatePop(ta);
+});
+document.addEventListener('keydown', (e) => {
+  if (mode !== 'live') return;
+  const ta = e.target.closest && e.target.closest('.cmp-input');
+  if (ta && mp.open) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); mp.idx = (mp.idx + 1) % mp.items.length; updatePop(ta); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); mp.idx = (mp.idx - 1 + mp.items.length) % mp.items.length; updatePop(ta); return; }
+    if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pick(mp.idx); return; }
+    if (e.key === 'Escape') { e.preventDefault(); closePop(); return; }
+  }
+  if (ta && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(ta.closest('form')); return; }
+  if (e.target.id === 'add-card-input' && e.key === 'Escape') { ui.adding = false; render(); return; }
+  if (e.key === 'Enter' && e.target.matches && e.target.matches('.card')) { ui.drawer = { kind: 'card', id: e.target.dataset.card }; render(); return; }
+  if (e.key === 'Escape') { if (ui.drawer) { ui.drawer = null; render(); } else if (ui.sideOpen) { ui.sideOpen = false; render(); } }
+});
+document.addEventListener('focusout', (e) => {
+  if (e.target.id === 'add-card-input') { later(150, () => { if (ui.adding && document.activeElement && document.activeElement.id !== 'add-card-input') { ui.adding = false; render(); } }); }
+});
+document.addEventListener('change', (e) => {
+  const pa = e.target.closest('[data-pick-agent]'); if (pa) { if (pa.checked) ui.pickAgents.add(pa.dataset.pickAgent); else ui.pickAgents.delete(pa.dataset.pickAgent); return; }
+  const sp = e.target.closest('[data-skill-pick]'); if (sp) { ui.skillPick = ui.skillPick || new Set(); if (sp.checked) ui.skillPick.add(sp.dataset.skillPick); else ui.skillPick.delete(sp.dataset.skillPick); return; }
+  const sa = e.target.closest('[data-skill-agent]'); if (sa) {
+    const agentId = sa.dataset.agent, name = sa.dataset.skillAgent;
+    const names = skillsOf(agentId).map((k) => k.name).filter((n) => n !== name).concat(sa.checked ? [name] : []);
+    skillAct(async () => { const r = await api('PUT', '/api/agents/' + encodeURIComponent(agentId) + '/skills', { skills: names }); D.skills = r.skills; }, null);
+    return;
+  }
+  const cb = e.target.closest('[data-draft-check]'); if (cb) { ui.drafts[cb.dataset.draftCheck] = cb.checked; return; }
+  const ds = e.target.closest('[data-draft-select]'); if (ds) { ui.drafts[ds.dataset.draftSelect] = ds.value; if (ds.hasAttribute('data-rerender')) render(); return; }
+  const s = e.target.closest('select[data-field]'); if (!s) return;
+  if (s.dataset.field === 'col') moveCard(s.dataset.card, s.value); else assignCard(s.dataset.card, s.value);
+});
+document.addEventListener('dragstart', (e) => {
+  const c = e.target.closest && e.target.closest('.card'); if (!c || !canDo('workspace.write')) return;
+  ui.dragging = c.dataset.card; c.classList.add('dragging');
+  try { e.dataTransfer.setData('text/plain', c.dataset.card); e.dataTransfer.effectAllowed = 'move'; } catch (_) {}
+});
+document.addEventListener('dragover', (e) => {
+  const col = e.target.closest && e.target.closest('.col'); if (!col || !ui.dragging) return;
+  e.preventDefault();
+  document.querySelectorAll('.col.over').forEach((x) => { if (x !== col) x.classList.remove('over'); });
+  col.classList.add('over');
+});
+document.addEventListener('drop', (e) => {
+  const col = e.target.closest && e.target.closest('.col'); if (!col || !ui.dragging) return;
+  e.preventDefault();
+  const id = ui.dragging; ui.dragging = null; ui.pending = false;
+  moveCard(id, col.dataset.col); render();
+});
+document.addEventListener('dragend', () => {
+  ui.dragging = null;
+  document.querySelectorAll('.col.over').forEach((x) => x.classList.remove('over'));
+  document.querySelectorAll('.card.dragging').forEach((x) => x.classList.remove('dragging'));
+  if (ui.pending) { ui.pending = false; render(); }
+});
+window.addEventListener('resize', () => { if (mp.open) { const ta = document.getElementById(mp.ta); if (ta) updatePop(ta); else closePop(); } });
+setInterval(() => { if (agentList().some((a) => a.isRemote)) scheduleRender(); }, 60_000);
+// Keep run durations ticking while agents work.
+setInterval(() => { if ([...D.runs.values()].some((r) => r.status === 'running') && ui.drawer && (ui.drawer.kind === 'card' || ui.drawer.kind === 'member')) scheduleRender(); }, 5000);
+
+/* ---------- start ---------- */
+async function enter() {
+  applyState(await api('GET', '/api/state'));
+  mode = 'live';
+  connect();
+  if (view.kind === 'activity') loadActivity();
+  render();
+}
+async function boot() {
+  const linkParam = (k) => new URLSearchParams(location.hash.replace(/^#/, '')).get(k) || new URLSearchParams(location.search).get(k) || '';
+  auth.reset = linkParam('reset');
+  if (auth.reset) { auth.view = 'reset'; mode = 'auth'; render(); return; }
+  try {
+    const st = await api('GET', '/api/auth/status');
+    auth.setup = st.setup;
+    if (st.user) { await enter(); return; }
+  } catch (e) {
+    auth.err = e.message;
+  }
+  auth.view = auth.setup ? 'register' : 'login';
+  mode = 'auth';
+  render();
+}
+boot();
+})();

@@ -1,0 +1,1236 @@
+import type { Config } from './config.ts';
+import { toolsFor } from './agentTools.ts';
+import type { ToolCtx } from './agentTools.ts';
+import type { Git, RepoProject } from './git.ts';
+import type { AgentRunner } from './runners.ts';
+import type { Secrets } from './secrets.ts';
+import type { Ops } from './ops.ts';
+import type { Agent, Card, Project, Run, Settings, Store } from './store.ts';
+import { HttpError, agentByHandle, handleOf } from './store.ts';
+import { can } from './rbac.ts';
+import { Checks } from './checks.ts';
+import { Skills } from './skills.ts';
+import type { RunSkill } from './skills.ts';
+import type { Permission } from './rbac.ts';
+
+/** How many agent-to-agent messages may chain before agents must report back to people. */
+const MAX_HOPS = 4;
+
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{1,79}$/;
+/** A ceiling on the team size, so a lead can't keep adding agents. */
+export const MAX_AGENTS = 12;
+type AgentFields = { name: string; role: string; model: string; instructions: string; canCode: boolean };
+
+/** lane: runs in the same lane never overlap (see laneFor). */
+type Active = { agentId: string; lane: string; controller: AbortController; timer: NodeJS.Timeout; stopReason: string | null; minutes: number; timedOut: boolean };
+/** disposable: a throwaway test copy, deleted when the run ends. */
+type Workspace = { cwd: string; canWrite: boolean; note: string; disposable?: boolean };
+export type Target = { scope: string; parent: number | null };
+
+const COLUMN_NAMES: Record<string, string> = { backlog: 'Backlog', doing: 'In progress', review: 'Review', verify: 'Verify', done: 'Done' };
+/** Each card in a verify pass gets a section that starts with this, so the cards a pass covers can be found again. */
+const VERIFY_HEADER = '## Verify ';
+/** Starts the task of a verify pass that is a second try after the first ran out of time. */
+const RETRY_MARK = 'Second try: the first pass at this ran out of time.';
+const verifyCards = (task: string): string[] => [...task.matchAll(/^## Verify (\S+) /gm)].map((m) => m[1]);
+const DEFAULT_VERIFY = 'Deploy the latest main branch to staging, run the checks that cover this change, and confirm the change works there.';
+const cardTarget = (cardId: string): Target => ({ scope: 'card:' + cardId, parent: null });
+/** How agents with plain-English replies turned on write what people read. */
+const PLAIN_ENGLISH = [
+  '# How to write your replies',
+  'People read your replies quickly, often on a phone. Write in plain English:',
+  '- Start with the answer or the outcome, in one short sentence.',
+  '- Use everyday words. Leave out jargon, file paths, code, commands and tool names unless the reader needs them to act. If a technical term is unavoidable, explain it in a few words.',
+  '- Keep it short: two to four short sentences, or up to five short bullets. No headings and no long reports. Offer the full detail only if someone asks for it.',
+  '- Card IDs like WEB-12 are fine, since people click them.',
+  '- If you need something from the reader, end with one clear line saying exactly what.',
+].join('\n');
+
+/** The shortest gap between two backlog check-ins for one project, so a card that keeps bouncing back can't start a loop. */
+const CHECKIN_COOLDOWN_MINUTES = 10;
+
+/**
+ * The agent run queue and everything agents can do to the workspace.
+ * At most `maxConcurrent` runs at once, and one run per agent at a time.
+ */
+export class Runtime {
+  store: Store;
+  git: Git;
+  runner: AgentRunner;
+  secrets: Secrets;
+  /** Set right after construction; the Dev-Ops tools use it. */
+  ops!: Ops;
+  /** Named checks: how every agent tests work, in every project. */
+  checks: Checks;
+  skills: Skills;
+  /** Ask the Project Manager to propose checks for projects that have none (off for simulated agents, so tests stay predictable). */
+  autoChecks: boolean;
+  /** A Dev-Ops verify pass is stopped after this many minutes (or the workspace's run limit, if shorter), then reports. */
+  verifyTimeBoxMinutes = 20;
+  private cfg: Config;
+  private active = new Map<number, Active>();
+  private pumping = false;
+  private pumpAgain = false;
+  private stopped = false;
+  private sweeper: NodeJS.Timeout | null = null;
+  /** Remote runs whose agent already replied with post_message, so completing them doesn't repeat it. */
+  private remotePosted = new Set<number>();
+
+  constructor(cfg: Config, store: Store, git: Git, runner: AgentRunner, secrets: Secrets) {
+    this.cfg = cfg;
+    this.store = store;
+    this.git = git;
+    this.runner = runner;
+    this.secrets = secrets;
+    this.checks = new Checks(this);
+    this.skills = new Skills(cfg, store, git.sandbox);
+    this.autoChecks = cfg.agentMode !== 'simulated';
+  }
+
+  /** Aborted when this run is stopped, so long commands it started (checks) stop too. */
+  signalFor(runId: number): AbortSignal | null {
+    return this.active.get(runId)?.controller.signal ?? null;
+  }
+
+  /** A project with the GitHub token git should use for it. Tokens stay on the server. */
+  async repo(project: Project): Promise<RepoProject> {
+    const token = project.repoUrl.startsWith('https://') ? await this.secrets.githubTokenFor(project.id) : '';
+    if (project.repoUrl.startsWith('https://') && !token) {
+      throw new HttpError(400, 'No GitHub token is set. Add one in Settings, or in this project\'s settings.');
+    }
+    return { id: project.id, repoUrl: project.repoUrl, defaultBranch: project.defaultBranch, token };
+  }
+
+  async boot(): Promise<void> {
+    await this.store.failInterruptedRuns();
+    this.sweeper = setInterval(() => {
+      this.sweepRemote().catch((err) => console.error('remote sweep error:', err));
+      this.checkIns().catch((err) => console.error('check-in error:', err));
+      this.regularCheckIns().catch((err) => console.error('regular check-in error:', err));
+      this.archiveOld().catch((err) => console.error('archive error:', err));
+      if (this.autoChecks) this.askForChecks().catch((err) => console.error('checks setup error:', err));
+    }, 60_000);
+    this.sweeper.unref();
+    this.pump();
+    if (this.autoChecks) this.askForChecks().catch((err) => console.error('checks setup error:', err));
+  }
+
+  shutdown(): void {
+    this.stopped = true;
+    if (this.sweeper) clearInterval(this.sweeper);
+    for (const a of this.active.values()) {
+      a.stopReason = 'Crewline is shutting down.';
+      a.controller.abort();
+      clearTimeout(a.timer);
+    }
+  }
+
+  runningCount(): number {
+    return this.active.size;
+  }
+
+  // ---------- queue ----------
+
+  /**
+   * Queues an agent run. A run already waiting for the same agent and card absorbs the new task.
+   * Returns null when a remote agent is asked for work outside its project.
+   */
+  async enqueue(input: { agentId: string; cardId: string | null; target: Target; kind: string; task: string; requestedBy: string | null; origin: string | null; hops?: number }): Promise<Run | null> {
+    const agent = await this.store.getAgent(input.agentId);
+    // Dev-Ops takes requests from the owner and the lead. Every command it then wants to run that isn't routine still waits for the owner.
+    const fromLead = !!input.requestedBy && !input.requestedBy.startsWith('u_') && !!(await this.store.getAgent(input.requestedBy))?.isLead;
+    if (agent?.isOps && input.kind !== 'verify' && !fromLead && !(input.origin?.startsWith('u_') && (await this.originCan(input.origin, 'ops.manage')))) {
+      await this.store.postMessage(input.target.scope, input.target.parent, 'system',
+        `${agent.name} only takes requests from the owner and the Project Manager, so it won't pick this up.`);
+      return null;
+    }
+    if (agent && !input.cardId && input.target.scope.startsWith('c:')) {
+      const channel = await this.store.getChannel(input.target.scope.slice(2));
+      if (channel && !channel.agents.includes(agent.id)) {
+        await this.store.postMessage(input.target.scope, input.target.parent, 'system',
+          `${agent.name} isn't in #${channel.name}, so it won't answer here. Someone who manages agents can add it with the channel's Agents button.`);
+        return null;
+      }
+    }
+    if (agent?.isRemote && !(await this.remoteInChannel(agent, input))) {
+      const card = input.cardId ? await this.store.getCard(input.cardId) : null;
+      const projectId = card ? card.p : input.target.scope.startsWith('p:') ? input.target.scope.slice(2) : null;
+      const inChannel = !card && input.target.scope.startsWith('c:');
+      if (!inChannel && projectId !== agent.projectId) {
+        const home = agent.projectId ? (await this.store.getProject(agent.projectId))?.name : null;
+        await this.store.postMessage(input.target.scope, input.target.parent, 'system',
+          `${agent.name} is a remote agent that only works in ${home ?? 'its own project'}, so it won't pick this up.`);
+        return null;
+      }
+    }
+    const queued = (await this.store.queuedRuns()).find((r) =>
+      r.agentId === input.agentId && r.origin === input.origin && (input.cardId ? r.cardId === input.cardId : !r.cardId && r.scope === input.target.scope && r.parent === input.target.parent));
+    if (queued) {
+      const run = (await this.store.updateRun(queued.id, { task: `${queued.task}\n\nThen:\n${input.task}` }))!;
+      this.pump();
+      return run;
+    }
+    const run = await this.store.createRun({
+      agentId: input.agentId, cardId: input.cardId, scope: input.target.scope, parent: input.target.parent,
+      kind: input.kind, task: input.task, requestedBy: input.requestedBy, origin: input.origin, hops: input.hops ?? 0,
+    });
+    this.pump();
+    return run;
+  }
+
+  async stop(runId: number): Promise<Run> {
+    const active = this.active.get(runId);
+    if (active) {
+      active.stopReason = 'Stopped by the owner.';
+      active.controller.abort();
+      return (await this.store.getRun(runId))!;
+    }
+    const run = await this.store.getRun(runId);
+    if (!run) throw new HttpError(404, "That run doesn't exist.");
+    if (run.status === 'running' && (await this.store.getAgent(run.agentId))?.isRemote) {
+      // A remote agent's task: it learns it was stopped the next time it calls a Crewline tool.
+      return (await this.store.updateRun(runId, { status: 'stopped', error: 'Stopped by the owner.', ended: true }))!;
+    }
+    if (run.status !== 'queued') return run;
+    return (await this.store.updateRun(runId, { status: 'stopped', error: 'Stopped by the owner before it started.', ended: true }))!;
+  }
+
+/** Stops any agent work on a card and waits for it to wind down, then deletes the card and its clone. */
+  async deleteCard(card: Card, userId: string): Promise<void> {
+    await this.ops?.dropForCard(card.id, userId);
+    const live = (await this.store.db.query<{ id: number }>(`select id from runs where card_id = $1 and status in ('queued', 'running')`, [card.id])).map((r) => r.id);
+    for (const id of live) await this.stop(id).catch(() => {});
+    for (let i = 0; i < 50 && live.some((id) => this.active.has(id)); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    await this.store.deleteCard(card.id);
+    await this.git.cleanupCard(card.p, card.id).catch(() => {});
+  }
+
+  async stopAllFor(agentId: string, reason: string): Promise<void> {
+    for (const run of await this.store.queuedRuns()) {
+      if (run.agentId === agentId) await this.store.updateRun(run.id, { status: 'stopped', error: reason, ended: true });
+    }
+    const remote = await this.store.runningRunFor(agentId);
+    if (remote && (await this.store.getAgent(agentId))?.isRemote) await this.store.updateRun(remote.id, { status: 'stopped', error: reason, ended: true });
+    for (const a of this.active.values()) {
+      if (a.agentId === agentId) {
+        a.stopReason = reason;
+        a.controller.abort();
+      }
+    }
+  }
+
+  /** Starts queued runs while there is room. Safe to call any time; calls during a pass trigger another pass. */
+  pump(): void {
+    if (this.stopped) return;
+    if (this.pumping) {
+      this.pumpAgain = true;
+      return;
+    }
+    this.pumping = true;
+    (async () => {
+      do {
+        this.pumpAgain = false;
+        const settings = await this.store.settings();
+        // A lane skipped in this pass stays skipped, so its runs start in order even if it frees up mid-pass.
+        const waiting = new Set<string>();
+        for (const run of await this.store.queuedRuns()) {
+          if (this.stopped || this.active.size >= settings.maxConcurrent) break;
+          const agent = await this.store.getAgent(run.agentId);
+          if (!agent || agent.archived) {
+            await this.store.updateRun(run.id, { status: 'stopped', error: 'The agent was removed.', ended: true });
+            continue;
+          }
+          // Remote agents collect their own runs with wait_for_task.
+          if (agent.paused || agent.isRemote) continue;
+          const lane = await this.laneFor(run, agent);
+          if (waiting.has(lane) || [...this.active.values()].some((a) => a.lane === lane)) { waiting.add(lane); continue; }
+          this.start(run, agent, settings, lane);
+        }
+      } while (this.pumpAgain && !this.stopped);
+    })()
+      .catch((err) => console.error('run queue error:', err))
+      .finally(() => {
+        this.pumping = false;
+      });
+  }
+
+  /**
+   * Which runs may overlap. Most agents do one thing at a time. The Project Manager works on several projects at
+   * once, one run per project: its runs in a project change that project's board, so two at once could both start
+   * the same card, but different projects don't touch each other. Its conversations outside projects (channels,
+   * direct messages) share one more lane.
+   */
+  async laneFor(run: Run, agent: Agent): Promise<string> {
+    if (!agent.isLead) return agent.id;
+    const project = await this.projectFor(run).catch(() => null);
+    return `${agent.id}:${project ? project.id : 'other'}`;
+  }
+
+  private start(run: Run, agent: Agent, settings: Settings, lane: string): void {
+    const controller = new AbortController();
+    const minutes = agent.isOps && run.kind === 'verify' ? Math.min(settings.runTimeoutMinutes, this.verifyTimeBoxMinutes) : settings.runTimeoutMinutes;
+    const active: Active = { agentId: agent.id, lane, controller, stopReason: null, minutes, timedOut: false, timer: setTimeout(() => {
+      active.timedOut = true;
+      active.stopReason = `Stopped after the ${minutes}-minute time limit.`;
+      controller.abort();
+    }, minutes * 60_000) };
+    this.active.set(run.id, active);
+    this.execute(run, agent, active)
+      .catch((err) => console.error('agent run error:', err))
+      .finally(async () => {
+        clearTimeout(active.timer);
+        this.active.delete(run.id);
+        if (![...this.active.values()].some((a) => a.agentId === agent.id)) {
+          await this.store.updateAgent(agent.id, { status: 'idle', task: null }).catch(() => {});
+        }
+        this.pump();
+      });
+  }
+
+  private async execute(run: Run, agent: Agent, active: Active): Promise<void> {
+    const settings = await this.store.settings();
+    const model = agent.model || settings.defaultModel;
+    await this.store.updateRun(run.id, { status: 'running', started: true, model });
+    await this.store.updateAgent(agent.id, { status: 'working', task: run.cardId });
+    const target: Target = { scope: run.scope, parent: run.parent };
+    let workspace: Workspace | null = null;
+    try {
+      workspace = await this.workspaceFor(agent, run);
+      const prompt = await this.buildPrompt(agent, run, workspace);
+      const skills = await this.skills.forAgent(agent);
+      const systemAppend = await this.systemPrompt(agent, workspace, skills);
+      const tools = toolsFor(agent);
+      const posted = { value: false };
+      const ctx: ToolCtx = { runtime: this, run, agent, posted };
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const def = tools.find((t) => t.name === name);
+        if (!def) throw new Error(`${agent.name} can't use ${name}.`);
+        return def.handler(ctx, args ?? {});
+      };
+      const team = await this.store.agents();
+      const base = {
+        agent, kind: run.kind, task: run.task, prompt, systemAppend, model, cwd: workspace.cwd, canWrite: workspace.canWrite, identity: this.git.sandbox.identityFor(agent),
+        cardId: run.cardId, team, tools, call, maxTurns: agent.maxTurns, signal: active.controller.signal, skills,
+      };
+      const resume = await this.store.lastSession(agent.id, run.cardId, run.scope, run.parent);
+      let out = await this.runner.run({ ...base, resume });
+      if (out.error && resume && !active.controller.signal.aborted && /session|resume|conversation/i.test(out.error)) {
+        // The saved session is gone (for example, a wiped volume). Start fresh.
+        out = await this.runner.run({ ...base, resume: null });
+      }
+      const stopped = active.stopReason !== null;
+      const error = stopped ? active.stopReason : out.error;
+      if (!error && !posted.value && out.result.trim()) {
+        await this.store.postMessage(target.scope, target.parent, agent.id, out.result.trim().slice(0, 6000));
+      }
+      if (error && !this.stopped) {
+        await this.store.postMessage(target.scope, target.parent, 'system', `${agent.name} ${stopped ? 'stopped' : "couldn't finish"}: ${error}`);
+      }
+      await this.store.updateRun(run.id, {
+        status: stopped ? 'stopped' : error ? 'failed' : 'done',
+        sessionId: out.sessionId, turns: out.turns, error, summary: out.result.slice(0, 2000), ended: true,
+      });
+      if (!stopped && !this.stopped) await this.followUpStalled(agent, run, error, out.result).catch((err) => console.error('stall follow-up error:', err));
+      if (active.timedOut && agent.isOps && run.kind === 'verify' && !this.stopped) await this.verifyTimedOut(agent, run, active.minutes).catch((err) => console.error('verify time-out error:', err));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await this.store.updateRun(run.id, { status: 'failed', error: message, ended: true });
+      if (!this.stopped) await this.store.postMessage(target.scope, target.parent, 'system', `${agent.name} couldn't start: ${message}`).catch(() => {});
+    } finally {
+      if (workspace?.disposable) await this.git.removeCheckout(workspace.cwd).catch(() => {});
+    }
+  }
+
+  // ---------- what an agent sees ----------
+
+  private async workspaceFor(agent: Agent, run: Run): Promise<Workspace> {
+    const project = await this.projectFor(run).catch(() => null);
+    // A coding agent's own card: its own clone, on the card's branch. (Another agent's card isn't handed over; see below.)
+    const ownCard = run.cardId && agent.canCode ? (await this.store.getCard(run.cardId))?.who === agent.id : false;
+    if (project?.repoUrl && run.cardId && ownCard) {
+      // The card's branch is recorded only when work is submitted (submitForReview): a card with no
+      // commits has nothing to merge, however many times an agent has worked in its folder.
+      const { dir, branch } = await this.git.prepareCard(await this.repo(project), run.cardId, agent);
+      return { cwd: dir, canWrite: true, note: `Your working directory is your own git clone of ${project.repoUrl}, on branch \`${branch}\`. \`origin\` is Crewline's copy of the repository; run \`git fetch origin && git rebase origin/${project.defaultBranch}\` if you need the latest ${project.defaultBranch}.` };
+    }
+    if (project?.repoUrl && agent.canCode && !agent.isOps && !agent.isRemote && run.kind !== 'verify' && run.kind !== 'timeout') {
+      // Not this agent's own card (a question, a review, "run the tests on X"): a throwaway copy it can run things in.
+      // The card's branch when its work has been submitted, otherwise the default branch. The same folder each time for
+      // one conversation, so the agent's session carries on; it's recreated fresh and deleted when the run ends.
+      const card = run.cardId ? await this.store.getCard(run.cardId) : null;
+      const repo = await this.repo(project);
+      const onBranch = card && card.col !== 'done' && card.col !== 'verify' && (await this.git.hasBranch(repo, card.id));
+      const copy = await this.git.disposableCheckout(repo, onBranch ? `crewline/${card!.id}` : project.defaultBranch, agent, `test-${run.scope}-${run.parent ?? 0}`);
+      return {
+        cwd: copy.dir, canWrite: true, disposable: true,
+        note: `Your working directory is a throwaway copy of \`${copy.branch}\` from ${project.repoUrl}, for testing and trying things out: run commands, install dependencies, change files. Nothing here is kept or submitted; it is deleted when this run ends. Changing the code for real needs a card.`,
+      };
+    }
+    if (project?.repoUrl && run.cardId && run.kind !== 'verify' && run.kind !== 'timeout') {
+      // A reviewer sees the submitted work itself, so it can open and test it (a mockup in the browser, say).
+      const card = await this.store.getCard(run.cardId);
+      const review = card && card.col !== 'done' && card.col !== 'verify' ? await this.git.reviewCheckout(await this.repo(project), run.cardId) : null;
+      if (review) return { cwd: review.dir, canWrite: false, note: `Your working directory is a read-only checkout of the card's branch \`${review.branch}\` (the submitted work) from ${project.repoUrl}. You can read and open its files but not change them. \`git diff ${project.defaultBranch}...HEAD\` shows the change.` };
+    }
+    if (project?.repoUrl) {
+      const dir = await this.git.sync(await this.repo(project));
+      return { cwd: dir, canWrite: false, note: `Your working directory is a read-only checkout of ${project.repoUrl} at the latest \`${project.defaultBranch}\`. You can read the code but not change it.` };
+    }
+    const dir = await this.git.ensureScratch(agent);
+    return { cwd: dir, canWrite: false, note: project ? 'This project has no repository linked yet, so there is no code to work on. The owner can link one in the project settings.' : 'This conversation is not tied to a project or repository.' };
+  }
+
+  private async systemPrompt(agent: Agent, workspace: Workspace, skills: RunSkill[] = []): Promise<string> {
+    const ownerId = await this.store.ownerId();
+    const owner = ownerId ? await this.store.userName(ownerId) : 'the owner';
+    const lead = await this.store.lead();
+    const channels = await this.store.channelsOf(agent.id);
+    const coding = agent.canCode && workspace.canWrite;
+    return [
+      '# Crewline',
+      `You are ${agent.name} (${agent.role}) in Crewline, a workspace where a person, ${owner} (the owner), works with a team of AI agents.`,
+      agent.isLead
+        ? 'You lead the team: every other agent reports to you. You can add, change or remove the agents that report to you with create_agent, update_agent and remove_agent: do it when the owner asks, or when the work needs a skill no one on the team has. Keep the team small, prefer adjusting an existing agent to adding a new one, and tell the owner what you changed and why. You can also invite a remote agent (one running on someone else\'s machine) to a single project with invite_remote_agent, writing its briefing yourself; the owner hands it the invite. Give remote agents work the same way as the others; their tasks wait until they connect. If the team has a Dev-Ops agent, it does not report to you, but you can ask it for work on machines with ask_agent, or assign it a card. Every command it runs waits for the owner to approve, so tell the people in the thread that approval is needed.'
+        : agent.isOps ? `You answer to the workspace owner. ${lead?.name ?? 'The Project Manager'} can also ask you for things, but commands that install anything new, connect anywhere new, or push or merge code still wait for the owner to approve them, whoever asked. Routine commands run straight away, and everything you run is logged.`
+        : `You report to ${lead?.name ?? 'the Project Manager'}.`,
+      '',
+      'Rules:',
+      '- People only see what you post with Crewline tools. Use post_message to reply; your other output is not shown to anyone.',
+      '- Be brief and concrete. Never claim to have done something you did not do.',
+      `- To talk to another agent, use ask_agent. It posts where people can see it: in the project's discussion by default, or in a channel you are both in${channels.length ? ` (yours: ${channels.map((c) => '#' + c).join(', ')})` : ''}.`,
+      '- Cards move Backlog → In progress → Review → Done. Only the owner or the Project Manager can approve a card. In projects that check merged work, an approved card is merged and goes to Verify, where Dev-Ops checks it on staging before it counts as Done; if the check fails, it comes back to the agent who built it.',
+      '- Testing: never report a pass or fail you didn\'t see. Run the project\'s named checks with run_check (they are listed with your task), on the default branch or a card\'s branch, and report the exact result. If what you need to test has no check, propose one with propose_check: the exact command from the repository root, how long it needs, and why. The owner approves it, and from then on every agent can run it.',
+      workspace.disposable
+        ? '- Your working directory is a throwaway test copy. Run what you need there (shell commands are checked as usual), but don\'t commit or submit: it is deleted when this run ends.'
+        : coding
+        ? '- Work only inside your working directory. Commit your work with clear messages. Do not push: Crewline pushes your branch when you call submit_for_review. Run the project\'s tests or checks if it has them. If you are blocked or the card is unclear, say so in the card thread and stop.\n'
+          + '- Change files with the Edit and Write tools, not with scripts that rewrite them. Keep shell commands simple: one command, or a short chain with &&.\n'
+          + (agent.shellAccess === 'full'
+            ? '- You have full shell access inside your sandbox: any command you need, apart from git push and git remote.'
+            : '- If a shell command is refused, only that command is refused, not the shell. Do it another way (the Edit tool, a simpler command), then carry on: commit, and run the tests. If you truly need commands that keep being refused, say so; the Project Manager can ask the owner for full shell access for you.')
+        : '- You cannot change code in this run.',
+      ...(this.runner.browser
+        ? ['- You have a headless browser (the browser_* tools): open a page or a local file (file:// plus its full path), click and type, read the console, and take screenshots, which you see as images. Use it to check UI and page work before you submit or report it. For a page that needs a server, start one in the background and open http://localhost:<port>.']
+        : []),
+      ...(skills.length
+        ? [`- Skills: you have ${skills.map((k) => `\`${k.name}\``).join(', ')} (use them with the Skill tool, for example the ${skills[0].name} skill for ${skills[0].name === 'impeccable' ? 'UI design, critique and polish' : 'what it describes'}). Use them whenever your work fits what they describe. Nobody is at a keyboard to answer a skill's questions: give its commands a specific target, make sensible choices yourself, and if something truly needs a person's decision, ask in the thread. Never run a skill's live mode, install step or setup that changes the machine.`]
+        : []),
+      ...(agent.plainEnglish ? ['', PLAIN_ENGLISH] : []),
+      '',
+      '# Your instructions',
+      agent.instructions || 'Help the owner with whatever they ask, using the tools you have.',
+    ].join('\n');
+  }
+
+  private async buildPrompt(agent: Agent, run: Run, workspace: Workspace): Promise<string> {
+    const parts: string[] = [];
+    const kindLabel: Record<string, string> = {
+      chat: 'The owner wrote to you', work: 'You have been assigned a card', changes: 'Changes were requested on your card',
+      review: 'A card was submitted for your review', stalled: 'A card is stuck In progress', verify: 'Merged cards need verifying', checks: 'Set up the checks for a project', timeout: 'Your verify pass ran out of time', plan: 'The owner gave you a card to plan', agent: 'Another agent wrote to you', ops: 'A decision on your SSH request',
+    };
+    parts.push(`# ${kindLabel[run.kind] ?? 'Task'}\n${await this.expandMentions(run.task)}`);
+    const project = await this.projectFor(run).catch(() => null);
+    if (project) parts.push(`# Project\n${project.name} (key ${project.key}). ${project.desc}`.trim());
+    if (project && agent.isOps && (run.kind === 'verify' || run.kind === 'timeout')) {
+      // The steps may have changed since the task was written (Dev-Ops can improve them), so the current ones are always given.
+      parts.push(`# Current verify steps for ${project.name}\n${project.verifySteps.trim() || DEFAULT_VERIFY}\nIf these differ from steps quoted in the task, follow these. A pass has ${Math.min((await this.store.settings()).runTimeoutMinutes, this.verifyTimeBoxMinutes)} minutes. Improve the steps with update_verify_steps when you learn a faster or more reliable way.`);
+    }
+    if (project?.repoUrl && !agent.isRemote) parts.push(await this.checks.describe(project));
+    parts.push(`# Workspace\n${workspace.note}`);
+    if (run.cardId) {
+      const card = await this.store.getCard(run.cardId);
+      if (card) {
+        const who = card.who ? (await this.store.getAgent(card.who))?.name ?? await this.store.userName(card.who) : 'nobody';
+        parts.push([
+          `# Card ${card.id}: ${card.title}`,
+          `Column: ${COLUMN_NAMES[card.col]}. Assigned to: ${who}.${card.branch ? ` Branch: ${card.branch}.` : ''}`,
+          card.desc ? `Description:\n${card.desc}` : '',
+          card.reviewNote ? `Latest submission summary:\n${card.reviewNote}` : '',
+          card.needsHuman ? `Flagged for the owner: ${card.flagReason}` : '',
+        ].filter(Boolean).join('\n'));
+      }
+    }
+    parts.push(`# Conversation so far\n${await this.describeThread(run.scope, run.parent, 30)}`);
+    if (project && (agent.isLead || run.kind === 'chat')) parts.push(await this.describeBoard(project));
+    parts.push(run.cardId
+      ? `Reply in the card thread with post_message. ${agent.isLead ? '' : 'When the work is done, call submit_for_review. Commit code changes first; if the card only asked for a review, an investigation or a report, submit it without commits and say where the result is. If you are blocked or need a decision, say exactly what in the thread and stop: the Project Manager is told.'}`.trim()
+      : run.kind === 'agent' ? 'Reply in this thread with post_message. If you need them to do something or to answer back, use ask_agent.' : 'Reply in this thread with post_message.');
+    return parts.join('\n\n');
+  }
+
+  async projectFor(run: Run, key?: string): Promise<Project> {
+    if (key) {
+      const p = await this.store.projectByKey(key);
+      if (!p) throw new Error(`There is no project with the key ${key}.`);
+      return p;
+    }
+    if (run.cardId) {
+      const card = await this.store.getCard(run.cardId);
+      const p = card && (await this.store.getProject(card.p));
+      if (p) return p;
+    }
+    if (run.scope.startsWith('p:')) {
+      const p = await this.store.getProject(run.scope.slice(2));
+      if (p) return p;
+    }
+    throw new Error('This conversation is not in a project. Pass project_key.');
+  }
+
+  async describeBoard(project: Project): Promise<string> {
+    const [cards, agents, queued] = await Promise.all([this.store.projectCards(project.id), this.store.agents(), this.store.queuedRuns()]);
+    const name = async (id: string | null) => (!id ? 'unassigned' : agents.find((a) => a.id === id)?.name ?? await this.store.userName(id));
+    const lines = [`# Board: ${project.name} (${project.key})`, project.repoUrl ? `Repository: ${project.repoUrl} (${project.defaultBranch})` : 'No repository linked.'];
+    if (!cards.length) lines.push('No cards yet.');
+    const archived = cards.filter((c) => c.archived).length;
+    for (const c of cards.filter((x) => !x.archived)) {
+      lines.push(`- ${c.id} [${COLUMN_NAMES[c.col]}] ${c.title} — ${await name(c.who)}${c.needsHuman ? ' (waiting for the owner)' : ''}`);
+    }
+    if (archived) lines.push(`(${archived} finished ${archived === 1 ? 'card is' : 'cards are'} in the archive and not listed.)`);
+    lines.push('', '# Team');
+    for (const a of agents) {
+      const busy = [...this.active.values()].some((x) => x.agentId === a.id) ? 'working'
+        : queued.some((r) => r.agentId === a.id) ? 'queued' : a.paused ? 'paused' : 'free';
+      const boss = a.reportsTo ? agents.find((x) => x.id === a.reportsTo)?.name : null;
+      lines.push(`- ${a.id}: ${a.name}, ${a.role}${a.isLead ? ' (lead)' : boss ? `, reports to ${boss}` : ''}, ${a.model}, ${a.canCode ? 'writes code' : 'does not write code'}, ${busy}`);
+    }
+    return lines.join('\n');
+  }
+
+  async describeThread(scope: string, parent: number | null, limit: number): Promise<string> {
+    const msgs = await this.store.threadMessages(scope, parent, limit);
+    if (!msgs.length) return 'No messages yet.';
+    const agents = await this.store.agents(true);
+    const lines: string[] = [];
+    for (const m of msgs) {
+      const agent = agents.find((a) => a.id === m.author);
+      const who = m.author === 'system' ? 'Crewline' : agent ? `${agent.name} (agent)` : `${await this.store.userName(m.author)} (person)`;
+      lines.push(`[${who}] ${await this.expandMentions(m.text)}`);
+    }
+    return lines.join('\n');
+  }
+
+  /** Stored mentions of people are ids; agents read names. */
+  private async expandMentions(text: string): Promise<string> {
+    const ids = [...new Set([...text.matchAll(/@\{([^}\s]+)\}/g)].map((m) => m[1]))];
+    let out = text;
+    for (const id of ids) out = out.split(`@{${id}}`).join('@' + (await this.store.userName(id)));
+    return out;
+  }
+
+  async cardDiff(card: Card): Promise<string> {
+    const project = await this.store.getProject(card.p);
+    if (!project?.repoUrl) return `This project has no repository, so there is no code diff. Submission summary:\n${card.reviewNote || '(none)'}`;
+    return this.git.diff(project, card.id);
+  }
+
+  async system(cardId: string, text: string): Promise<void> {
+    await this.store.postMessage('card:' + cardId, null, 'system', text);
+  }
+
+  // ---------- the team: changed by the owner, or by the lead for the agents that report to it ----------
+
+  async createAgent(input: AgentFields & { isRemote?: boolean; projectId?: string; briefing?: string }, reportsTo?: string): Promise<Agent> {
+    checkAgentFields(input);
+    if (input.briefing && input.briefing.length > 8000) throw new HttpError(400, 'Keep the briefing under 8,000 characters.');
+    const all = await this.store.agents(true);
+    const active = all.filter((a) => !a.archived);
+    if (active.length >= MAX_AGENTS) throw new HttpError(400, `The team already has ${MAX_AGENTS} agents, the most Crewline allows. Remove one first.`);
+    if (agentByHandle(active, input.name.replace(/\s+/g, ''))) throw new HttpError(409, `There's already an agent called ${input.name}.`);
+    const base = input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'agent';
+    let id = base;
+    for (let i = 2; all.some((a) => a.id === id); i++) id = `${base}-${i}`;
+    const words = input.name.trim().split(/\s+/);
+    const initials = (words.length > 1 ? words[0][0] + words[1][0] : input.name.trim().slice(0, 2)).toUpperCase();
+    const lead = await this.store.lead();
+    return this.store.createAgent({ ...input, name: input.name.trim(), role: input.role.trim(), id, initials, reportsTo: reportsTo ?? lead?.id ?? null });
+  }
+
+  async editAgent(agentId: string, patch: Partial<AgentFields & { maxTurns: number; briefing: string; plainEnglish: boolean }>): Promise<Agent> {
+    const agent = await this.store.getAgent(agentId);
+    if (!agent || agent.archived) throw new HttpError(404, "That agent doesn't exist.");
+    if (patch.briefing !== undefined && patch.briefing.length > 8000) throw new HttpError(400, 'Keep the briefing under 8,000 characters.');
+    if (agent.isRemote) {
+      // A remote agent runs elsewhere: its model and tools are its own business.
+      delete patch.model;
+      delete patch.canCode;
+      delete patch.maxTurns;
+    }
+    const next = { name: patch.name ?? agent.name, role: patch.role ?? agent.role, model: patch.model ?? agent.model, instructions: patch.instructions ?? agent.instructions, canCode: patch.canCode ?? agent.canCode };
+    checkAgentFields(next);
+    if (patch.name && patch.name.trim().toLowerCase() !== agent.name.toLowerCase()) {
+      const others = (await this.store.agents()).filter((a) => a.id !== agent.id);
+      if (agentByHandle(others, patch.name.replace(/\s+/g, ''))) throw new HttpError(409, `There's already an agent called ${patch.name}.`);
+    }
+    if (patch.canCode && agent.isLead) throw new HttpError(400, 'The lead plans and reviews; give coding work to the agents who report to it.');
+    if (patch.maxTurns !== undefined && (!Number.isInteger(patch.maxTurns) || patch.maxTurns < 5 || patch.maxTurns > 300)) {
+      throw new HttpError(400, 'Max turns must be a whole number from 5 to 300.');
+    }
+    return (await this.store.updateAgent(agentId, { ...patch, name: patch.name?.trim(), role: patch.role?.trim() }))!;
+  }
+
+  async removeAgent(agentId: string): Promise<Agent> {
+    const agent = await this.store.getAgent(agentId);
+    if (!agent || agent.archived) throw new HttpError(404, "That agent doesn't exist.");
+    if (agent.isLead) throw new HttpError(400, "The Project Manager leads the team and can't be removed.");
+    await this.stopAllFor(agentId, `${agent.name} was removed.`);
+    await this.store.updateAgent(agentId, { archived: true, paused: true, status: 'idle', task: null });
+    const rows = await this.store.db.query<{ id: string; col: string }>(`select id, col from cards where who = $1 and col <> 'done'`, [agentId]);
+    for (const r of rows) {
+      await this.store.updateCard(r.id, { who: null, col: r.col === 'doing' ? 'backlog' : r.col });
+      await this.system(r.id, `${agent.name} was removed, so this card is unassigned.`);
+    }
+    return agent;
+  }
+
+  /** The lead may only change agents that report to it, never itself. */
+  /** The lead asks for full shell access for one of its agents. The owner decides. */
+  async requestShellAccess(lead: Agent, run: Run, agentId: string, reason: string): Promise<string> {
+    const target = await this.mustManage(lead, agentId);
+    if (target.isRemote) throw new Error(`${target.name} is a remote agent and runs its own shell.`);
+    if (!target.canCode) throw new Error(`${target.name} doesn't write code, so it has no shell. Give it coding access first with update_agent.`);
+    if (target.shellAccess === 'full') return `${target.name} already has full shell access.`;
+    await this.store.updateAgent(target.id, { shellAccess: 'requested', shellRequest: reason.trim().slice(0, 1000), shellRequestScope: run.scope, shellRequestBy: lead.id });
+    await this.store.postMessage(run.scope, run.parent, 'system',
+      `${lead.name} asks for full shell access for ${target.name}: ${reason.trim()}\nThe owner needs to approve it on ${target.name}'s profile.`);
+    for (const id of await this.store.approverIds()) {
+      await this.store.notify(id, 'access', run.scope, run.parent, run.cardId, lead.id, `${lead.name} asks for full shell access for ${target.name}: ${reason.trim().slice(0, 300)}`);
+    }
+    await this.store.audit(lead.id, 'shell.requested', target.id, reason.trim().slice(0, 300));
+    return `Asked. ${target.name} gets full shell access once the owner approves; you'll see a note in this thread. Until then it keeps standard shell access.`;
+  }
+
+  /** The owner grants, denies or takes back full shell access. */
+  async decideShellAccess(userId: string, agentId: string, grant: boolean): Promise<Agent> {
+    const agent = await this.store.getAgent(agentId);
+    if (!agent || agent.archived) throw new HttpError(404, "That agent doesn't exist.");
+    if (grant && (agent.isRemote || !agent.canCode)) throw new HttpError(400, `${agent.name} doesn't run code here, so there's no shell to open up.`);
+    const asked = await this.store.shellRequestOf(agentId);
+    const wasRequested = agent.shellAccess === 'requested';
+    const updated = (await this.store.updateAgent(agentId, { shellAccess: grant ? 'full' : 'standard', shellRequest: '', shellRequestScope: null, shellRequestBy: null }))!;
+    if (wasRequested && asked.scope) {
+      await this.store.postMessage(asked.scope, null, 'system', `@{${userId}} ${grant ? 'approved' : 'turned down'} full shell access for ${agent.name}.`);
+    }
+    await this.store.audit(userId, grant ? 'shell.granted' : wasRequested ? 'shell.denied' : 'shell.revoked', agentId, '');
+    return updated;
+  }
+
+  async mustManage(lead: Agent, agentId: string): Promise<Agent> {
+    const target = await this.store.getAgent(String(agentId).toLowerCase());
+    if (!target || target.archived) throw new Error(`There is no agent "${agentId}". Use read_board to see the team.`);
+    if (target.id === lead.id) throw new Error("You can't change yourself. Only the owner can change your settings.");
+    if (target.reportsTo !== lead.id) throw new Error(`${target.name} doesn't report to you, so you can't change them.`);
+    return target;
+  }
+
+  // ---------- what agents do to cards ----------
+
+  async submitForReview(agent: Agent, card: Card, summary: string, origin: string | null): Promise<string> {
+    if (card.who !== agent.id) throw new Error(`You aren't assigned to ${card.id}.`);
+    if (card.col === 'done') throw new Error(`${card.id} is already done.`);
+    const project = await this.store.getProject(card.p);
+    let changes = '';
+    let branch = card.branch;
+    if (project?.repoUrl && agent.isRemote) {
+      // Remote agents push crewline/<card> to GitHub themselves; Crewline just checks it's there.
+      const res = await this.git.checkPushedCard(await this.repo(project), card.id);
+      if (res) {
+        branch = res.branch;
+        const last = res.stat.split('\n').pop() ?? '';
+        changes = `${res.commits} commit${res.commits === 1 ? '' : 's'} on \`${res.branch}\`. ${last.trim()}`;
+      } else {
+        branch = null;
+        changes = `No \`crewline/${card.id}\` branch was pushed, so there are no code changes to merge.`;
+      }
+    } else if (project?.repoUrl && agent.canCode) {
+      const res = await this.git.submitCard(await this.repo(project), card.id, agent);
+      if (res.commits) {
+        branch = res.branch;
+        const last = res.stat.split('\n').pop() ?? '';
+        changes = `${res.commits} commit${res.commits === 1 ? '' : 's'} on \`${res.branch}\`. ${last.trim()}`;
+      } else {
+        branch = null;
+        changes = 'No code changes: the result is in this thread.';
+      }
+    }
+    await this.store.updateCard(card.id, { col: 'review', reviewNote: summary, needsHuman: false, flagReason: '', branch });
+    await this.system(card.id, `${agent.name} submitted this for review.${changes ? ` ${changes}` : ''}\n\n${summary}`);
+    const settings = await this.store.settings();
+    const lead = await this.store.lead();
+    if (lead && lead.id !== agent.id) {
+      const why = settings.requireHumanForAll ? 'Settings require a person to approve every merge'
+        : agent.isRemote ? `${agent.name} is a remote agent, and a person must approve remote agents' work`
+        : !(await this.originCanApprove(origin, card.p)) ? "The person who asked for this work can't approve merges in this project themselves, so someone who can has to"
+        : '';
+      await this.enqueue({
+        agentId: lead.id, cardId: card.id, target: cardTarget(card.id), kind: 'review', requestedBy: agent.id, origin,
+        task: `${agent.name} submitted ${card.id} for review:\n${summary}${why ? `\n\n${why}: if it looks right, use flag_for_human; otherwise request changes. You can't approve this one yourself.` : ''}`,
+      });
+      return `Submitted. ${card.id} is in Review and ${lead.name} will review it.`;
+    }
+    return `Submitted. ${card.id} is in Review for the owner.`;
+  }
+
+  async assignAndStart(lead: Agent, card: Card, agentId: string, instructions: string, origin: string | null): Promise<string> {
+    const worker = await this.store.getAgent(agentId);
+    if (!worker || worker.archived) throw new Error(`There is no agent "${agentId}". Use read_board to see the team.`);
+    if (worker.isLead) throw new Error('Assign cards to the agents who report to you, not to yourself.');
+    if (card.col === 'done') throw new Error(`${card.id} is already done.`);
+    if (worker.isRemote && worker.projectId !== card.p) throw new Error(`${worker.name} is a remote agent that only works in its own project, and ${card.id} is in another one.`);
+    await this.store.updateCard(card.id, { who: worker.id, col: 'doing', approvedBy: null, needsHuman: false, flagReason: '' });
+    await this.system(card.id, `${lead.name} assigned this to ${worker.name}.`);
+    await this.enqueue({ agentId: worker.id, cardId: card.id, target: cardTarget(card.id), kind: 'work', task: instructions, requestedBy: lead.id, origin });
+    if (worker.paused) return `${worker.name} is paused, so ${card.id} will wait until the owner resumes them.`;
+    if (worker.isRemote) return `${card.id} is waiting for ${worker.name}, who collects it the next time it checks in${worker.lastSeen ? '' : ' (it hasn\'t connected yet)'}.`;
+    return `${worker.name} has ${card.id} and will start as soon as there is room in the queue.`;
+  }
+
+  // ---------- acting for people, and talking to each other ----------
+
+  /**
+   * Agents act for the person at the start of the chain of requests: the owner. If that account
+   * can't do something, the agent may not do it for them. Runs with no person behind them pass.
+   */
+  async originCanApprove(origin: string | null, _projectId: string): Promise<boolean> {
+    return this.originCan(origin, 'work.approve');
+  }
+
+  async originCan(origin: string | null, permission: Permission): Promise<boolean> {
+    if (!origin || !origin.startsWith('u_')) return true;
+    const role = await this.store.userRole(origin);
+    return !!role && can(role, permission);
+  }
+
+  private async remoteInChannel(agent: Agent, input: { cardId: string | null; target: Target }): Promise<boolean> {
+    if (input.cardId || !input.target.scope.startsWith('c:')) return false;
+    const channel = await this.store.getChannel(input.target.scope.slice(2));
+    return !!channel && channel.agents.includes(agent.id);
+  }
+
+  /** The lead adds an agent to a channel or takes it out. */
+  async setChannelAgent(lead: Agent, channelName: string, agentId: string, member: boolean): Promise<string> {
+    const channel = await this.store.getChannel(channelName.replace(/^#/, '').trim().toLowerCase());
+    if (!channel) throw new Error(`There is no channel ${channelName}. Channels are created by people.`);
+    const agent = await this.store.getAgent(String(agentId).toLowerCase());
+    if (!agent || agent.archived) throw new Error(`There is no agent "${agentId}". Use read_board to see the team.`);
+    const next = member ? [...channel.agents, agent.id] : channel.agents.filter((id) => id !== agent.id);
+    await this.store.setChannelAgents(channel.id, next);
+    await this.store.audit(lead.id, 'channel.agents', channel.id, `${member ? 'added' : 'removed'} ${agent.name}`);
+    return `${agent.name} is ${member ? 'now in' : 'no longer in'} #${channel.name}.`;
+  }
+
+  /** One agent writes to another where people can see it, and the other is woken to answer. */
+  async askAgent(asker: Agent, run: Run, agentId: string, message: string, channelName?: string): Promise<string> {
+    const target = await this.store.getAgent(String(agentId).toLowerCase());
+    if (!target || target.archived) throw new Error(`There is no agent "${agentId}". Use read_board to see the team.`);
+    if (target.id === asker.id) throw new Error("That's you. Pick another agent.");
+    if (target.isOps && !asker.isLead) throw new Error(`${target.name} only takes requests from the owner and the Project Manager. Ask one of them in the thread instead.`);
+    if (run.hops >= MAX_HOPS) throw new Error('This exchange between agents has gone back and forth enough. Post a summary of where things stand for the people in the thread instead.');
+
+    let scope: string;
+    if (channelName) {
+      const channel = await this.store.getChannel(channelName.replace(/^#/, '').trim().toLowerCase());
+      if (!channel) throw new Error(`There is no channel ${channelName}.`);
+      scope = 'c:' + channel.id;
+    } else {
+      const project = await this.projectFor(run).catch(() => null);
+      if (project) scope = 'p:' + project.id;
+      else if (run.scope.startsWith('c:')) scope = run.scope;
+      else throw new Error('This conversation is not in a project. Say which channel to use.');
+    }
+    if (scope.startsWith('c:')) {
+      const channel = (await this.store.getChannel(scope.slice(2)))!;
+      for (const a of [asker, target]) {
+        if (!channel.agents.includes(a.id)) throw new Error(`${a.name} isn't in #${channel.name}. Use the project's discussion, or a channel you are both in.`);
+      }
+    }
+    for (const a of [asker, target]) {
+      if (a.isRemote && scope.startsWith('p:') && scope !== 'p:' + a.projectId) throw new Error(`${a.name} is a remote agent and only takes part in its own project and the channels it was added to.`);
+    }
+
+    const sameThread = run.scope === scope && run.parent !== null;
+    const about = run.cardId ? `(About ${run.cardId}) ` : '';
+    const posted = await this.store.postMessage(scope, sameThread ? run.parent : null, asker.id, `@${handleOf(target.name)} ${about}${message}`);
+    const queued = await this.enqueue({
+      agentId: target.id, cardId: null, target: { scope, parent: sameThread ? run.parent : posted.id }, kind: 'agent',
+      task: `${asker.name} (${asker.role}) wrote to you:\n${message}${run.cardId ? `\n\nThis is about card ${run.cardId}.` : ''}`,
+      requestedBy: asker.id, origin: run.origin, hops: run.hops + 1,
+    });
+    const where = scope.startsWith('c:') ? '#' + scope.slice(2) : "the project's discussion";
+    if (!queued) return `Posted in ${where}, but ${target.name} won't pick it up there.`;
+    return `Posted in ${where}. ${target.name} will answer in that thread${target.isRemote ? ' the next time it checks in' : ''}. You are not woken by their reply: if they need something from you, they will message you.`;
+  }
+
+  // ---------- remote agents ----------
+
+  private async remoteWorkspace(agent: Agent): Promise<Workspace> {
+    const project = agent.projectId ? await this.store.getProject(agent.projectId) : null;
+    if (!project?.repoUrl) return { cwd: '', canWrite: false, note: 'This project has no repository linked, so tasks here are not about code.' };
+    return {
+      cwd: '', canWrite: false,
+      note: `You work on your own machine, in your own clone of ${project.repoUrl}. For a card that changes code, create the branch \`crewline/CARD-ID\` from \`${project.defaultBranch}\`, commit, push that branch to GitHub, then call submit_for_review. Never push to \`${project.defaultBranch}\` yourself.`,
+    };
+  }
+
+  /** Hands a remote agent its current task, or the next one, waiting up to `seconds` for one to arrive. */
+  async waitForTask(agent: Agent, seconds: number, signal?: AbortSignal): Promise<string> {
+    if (agent.paused) return 'You are paused. Wait a few minutes, then call wait_for_task again.';
+    const deadline = Date.now() + Math.min(Math.max(seconds, 1), 90) * 1000;
+    let run = await this.store.runningRunFor(agent.id);
+    const resumed = !!run;
+    while (!run && Date.now() < deadline && !signal?.aborted && !this.stopped) {
+      run = await this.store.claimRun(agent.id);
+      if (!run) await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!run) return 'No task yet. Call wait_for_task again to keep waiting.';
+    await this.store.updateAgent(agent.id, { status: 'working', task: run.cardId });
+    const workspace = await this.remoteWorkspace(agent);
+    const rules = await this.systemPrompt(agent, workspace);
+    const prompt = await this.buildPrompt(agent, run, workspace);
+    return [
+      `Task ${run.id}${resumed ? ' (you already started this one)' : ''}`,
+      rules,
+      '---',
+      prompt,
+      '---',
+      'When you are done, call complete_task with a short summary, then call wait_for_task for the next task.',
+    ].join('\n\n');
+  }
+
+  /** The remote agent's current task, for tools that act within it. */
+  async currentRemoteRun(agent: Agent): Promise<Run | null> {
+    return this.store.runningRunFor(agent.id);
+  }
+
+  markRemotePosted(runId: number): void {
+    this.remotePosted.add(runId);
+  }
+
+  async completeTask(agent: Agent, summary: string): Promise<string> {
+    const run = await this.store.runningRunFor(agent.id);
+    if (!run) return 'You have no task in progress. Call wait_for_task for the next one.';
+    if (!this.remotePosted.has(run.id) && summary.trim()) {
+      await this.store.postMessage(run.scope, run.parent, agent.id, summary.trim().slice(0, 6000));
+    }
+    this.remotePosted.delete(run.id);
+    await this.store.updateRun(run.id, { status: 'done', summary: summary.slice(0, 2000), ended: true });
+    await this.store.updateAgent(agent.id, { status: 'idle', task: null });
+    return `Task ${run.id} is complete. Call wait_for_task for the next one.`;
+  }
+
+  /**
+   * A verify pass ran out of its time box. Dev-Ops reports what it found and what it would change (and can update the
+   * steps), then gets one more try with the current steps. A second time-out leaves the cards in Verify for a person.
+   */
+  private async verifyTimedOut(agent: Agent, run: Run, minutes: number): Promise<void> {
+    if (!run.cardId) return;
+    const ids = verifyCards(run.task);
+    const cards = (await Promise.all((ids.length ? ids : [run.cardId]).map((id) => this.store.getCard(id)))).filter((c): c is Card => c?.col === 'verify');
+    if (!cards.length) return;
+    const list = cards.map((c) => c.id).join(', ');
+    const retry = !run.task.startsWith(RETRY_MARK);
+    const owner = await this.store.ownerId();
+    await this.system(run.cardId, `${agent.name}'s verify pass (${list}) ran out of its ${minutes}-minute time box and was stopped. ${retry ? 'It will report what it found, then try once more.' : 'It was already the second try, so it will report what it found and the cards stay in Verify.'}`);
+    await this.enqueue({
+      agentId: agent.id, cardId: run.cardId, target: cardTarget(run.cardId), kind: 'timeout', requestedBy: null, origin: run.origin, hops: run.hops,
+      task: [
+        `Your verify pass on ${list} ran out of its ${minutes}-minute time box and was stopped. Don't run any more commands now.`,
+        `Post one short report in this thread for @{${owner}}: what you checked and the results so far, where the time went or what got stuck, and what you would change.`,
+        'If the project\'s verify steps should change so a pass fits in the time box (a faster command, the smoke tests instead of the full suite for small changes, timeout_minutes for a long command), call update_verify_steps with the new steps and why.',
+        retry ? 'Crewline then gives you the pass once more, with the current steps.' : 'This was already the second try, so the cards stay in Verify for a person to decide.',
+      ].join('\n'),
+    });
+    if (retry) {
+      // Created directly (not through enqueue), so it stays a separate run after the report.
+      await this.store.createRun({
+        agentId: agent.id, cardId: run.cardId, scope: run.scope, parent: run.parent, kind: 'verify', requestedBy: run.requestedBy, origin: run.origin, hops: run.hops,
+        task: `${RETRY_MARK} Follow the current verify steps, skip anything you already confirmed in the first pass (it's in the thread), and give long commands timeout_minutes.\n\n${run.task}`,
+      });
+      this.pump();
+    }
+  }
+
+  /** Dev-Ops improves how a project's merged work is verified. Shown in the project discussion and logged, so people can see and undo it. */
+  async updateVerifySteps(agent: Agent, run: Run, projectKey: string | undefined, steps: string, reason: string): Promise<string> {
+    if (!agent.isOps) throw new Error('Only the Dev-Ops agent changes the verify steps.');
+    const project = await this.projectFor(run, projectKey);
+    const next = steps.trim();
+    const before = project.verifySteps.trim();
+    if (next === before) return 'Those are already the steps.';
+    await this.store.updateProject(project.id, { verifySteps: next });
+    await this.store.audit(agent.id, 'project.verify-steps', project.id, reason.trim().slice(0, 200));
+    await this.store.postMessage('p:' + project.id, null, 'system',
+      `${agent.name} changed how ${project.name} verifies merged cards: ${reason.trim()}\n\n**Before:**\n${before || '(the default steps)'}\n\n**Now:**\n${next}\n\nThe owner can change it back in the project's settings.`);
+    return `Updated. The next verify pass in ${project.name} follows the new steps.`;
+  }
+
+  /** A verify pass for this project that Dev-Ops hasn't started yet, which a newly merged card can join. */
+  private async waitingVerify(opsId: string, projectId: string): Promise<Run | null> {
+    for (const r of await this.store.queuedRuns()) {
+      if (r.agentId !== opsId || r.kind !== 'verify' || !r.cardId || r.task.startsWith(RETRY_MARK)) continue;
+      const c = await this.store.getCard(r.cardId);
+      if (c?.p === projectId) return r;
+    }
+    return null;
+  }
+
+  /**
+   * A worker's run ended, its card is still In progress with that worker, and nothing else is queued for it:
+   * without this the card would sit there with nobody on it. The lead decides what happens next.
+   * Not after a person stopped the run, and not for the lead's own cards.
+   */
+  private async followUpStalled(agent: Agent, run: Run, error: string | null, result: string): Promise<void> {
+    if (!run.cardId || agent.isLead) return;
+    const card = await this.store.getCard(run.cardId);
+    if (!card || card.col !== 'doing' || card.who !== agent.id) return;
+    if ((await this.store.queuedRuns()).some((r) => r.cardId === card.id) || (await Promise.all([...this.active.keys()].filter((id) => id !== run.id).map((id) => this.store.getRun(id)))).some((r) => r?.cardId === card.id)) return;
+    const lead = await this.store.lead();
+    if (!lead || lead.paused || lead.archived) return;
+    if (run.hops >= MAX_HOPS) {
+      await this.system(card.id, `${agent.name} stopped without submitting this, and it has gone back and forth enough. It needs a person to decide what happens next.`);
+      return;
+    }
+    const owner = await this.store.ownerId();
+    await this.system(card.id, `${agent.name} stopped without submitting this for review, so ${lead.name} is deciding what happens next.`);
+    await this.enqueue({
+      agentId: lead.id, cardId: card.id, target: cardTarget(card.id), kind: 'stalled', requestedBy: null, origin: run.origin, hops: run.hops + 1,
+      task: [
+        `${agent.name}'s run on ${card.id} "${card.title}" ended ${error ? `with an error (${error.slice(0, 300)})` : 'without submitting it for review'}, and nothing else is queued for it, so it is In progress with nobody working on it.`,
+        result.trim() ? `\nTheir last word:\n${result.trim().slice(0, 1500)}` : '',
+        '\nRead the card thread, then move it on now:',
+        '- More work is needed that this agent can do: tell it exactly what with ask_agent, or start it again.',
+        "- It needs code this agent didn't write: assign it to a coding agent and start it, pointing at the findings in the thread.",
+        `- The result is complete and there's nothing to build (a review, an investigation): ask ${agent.name} to submit it for review without commits.`,
+        `- It needs a person's decision, or something only a person can do: move it to the backlog with update_card and ask @{${owner}} the exact question.`,
+        'Reply in the card thread with what you did. Keep it short.',
+      ].filter(Boolean).join('\n'),
+    });
+  }
+
+  /** Finished cards nobody has touched for the number of days in Settings move to the archive. */
+  async archiveOld(): Promise<number> {
+    const days = (await this.store.settings()).archiveDoneAfterDays;
+    if (!(days > 0)) return 0;
+    return (await this.store.setArchived(await this.store.doneOnBoard({ olderThanDays: days }), true)).length;
+  }
+
+  /**
+   * When nothing is running in a project but cards are waiting (in the backlog, or In progress with an agent and
+   * nobody working on them), the lead is asked to move things on and report to the owner. It happens once for a
+   * given set of cards: again only when it changes or work has finished since, and never more than once every few
+   * minutes for a project.
+   */
+  async checkIns(): Promise<void> {
+    if (!(await this.store.settings()).backlogCheckIns) return;
+    const lead = await this.store.lead();
+    if (!lead || lead.paused || lead.archived) return;
+    const owner = await this.store.ownerId();
+    const agentIds = new Set((await this.store.agents()).map((a) => a.id));
+    for (const project of await this.store.checkInStates(CHECKIN_COOLDOWN_MINUTES)) {
+      const cards = await this.store.projectCards(project.id);
+      const backlog = cards.filter((c) => c.col === 'backlog');
+      // A card held by a person is theirs to move; one held by an agent with nothing running is stuck.
+      const active = await this.store.activeCardIds(project.id);
+      const stuck = cards.filter((c) => c.col === 'doing' && c.who && agentIds.has(c.who) && !active.has(c.id));
+      const peopleBusy = cards.some((c) => c.col === 'doing' && !(c.who && agentIds.has(c.who)));
+      if ((!backlog.length && !stuck.length) || (peopleBusy && !stuck.length)) {
+        if (project.sig !== null) await this.store.setCheckIn(project.id, null);
+        continue;
+      }
+      const sig = [...backlog.map((c) => c.id), ...stuck.map((c) => 'doing:' + c.id)].sort().join(',');
+      // Stuck cards don't wait for other work to finish; a backlog does.
+      if ((sig === project.sig && !project.moved) || project.recent || (!stuck.length && (await this.store.projectBusy(project.id)))) continue;
+      await this.store.setCheckIn(project.id, sig);
+      const n = backlog.length;
+      const what = [
+        stuck.length ? `${stuck.length} ${stuck.length === 1 ? 'card is' : 'cards are'} In progress with nobody working on ${stuck.length === 1 ? 'it' : 'them'}` : '',
+        n ? `${n} ${n === 1 ? 'card is' : 'cards are'} waiting in the backlog` : '',
+      ].filter(Boolean).join(' and ');
+      const note = await this.store.postMessage('p:' + project.id, null, 'system',
+        `${what.charAt(0).toUpperCase()}${what.slice(1)}, so ${lead.name} is checking what should happen next.`);
+      const list = (cs: Card[]) => cs.map((c) => `- ${c.id} "${c.title}"${c.who ? ` (assigned to ${c.who})` : ''}`).join('\n');
+      await this.enqueue({
+        agentId: lead.id, cardId: null, target: { scope: 'p:' + project.id, parent: note.id }, kind: 'checkin', requestedBy: null, origin: owner,
+        task: `Check-in for ${project.name}.\n`
+          + (stuck.length ? `\nIn progress, but nobody is working on them (the agent stopped without submitting):\n${list(stuck)}\n` : '')
+          + (n ? `\nIn the backlog:\n${list(backlog)}\n` : '')
+          + '\nFirst move the stuck cards on: read each thread, then restart the agent with clear next steps, hand it to a coding agent, ask the agent to submit a finished review or investigation without commits, or move it to the backlog if it needs a person. '
+          + 'Then decide whether any backlog cards should start now. Assign and start the ones that are ready, most important first, and only as many as make sense to run at once. '
+          + "Leave cards that are assigned to a person, that depend on unfinished work, or that need a person's decision first. "
+          + `Then reply here with a short update for @{${owner}}: what you moved on or started, what you left and why, and exactly what you need from them, if anything.`,
+      });
+    }
+  }
+
+  /**
+   * Regular check-ins, as often as the settings say: for each project with open cards, the lead looks over the
+   * board, moves on anything stalled, and posts a short status update for the owner. Projects with nothing open
+   * are skipped, and a stall check-in counts as the latest check-in.
+   */
+  async regularCheckIns(): Promise<void> {
+    const every = (await this.store.settings()).checkInEveryMinutes;
+    if (!(every > 0)) return;
+    const lead = await this.store.lead();
+    if (!lead || lead.paused || lead.archived) return;
+    const owner = await this.store.ownerId();
+    const agentIds = new Set((await this.store.agents()).map((a) => a.id));
+    for (const project of await this.store.reportsDue(every)) {
+      const open = (await this.store.projectCards(project.id)).filter((c) => c.col !== 'done' && !c.archived);
+      if (!open.length || (await this.store.checkInPending(project.id))) continue;
+      await this.store.markReport(project.id);
+      const active = await this.store.activeCardIds(project.id);
+      const line = (c: Card) => `- ${c.id} "${c.title}" [${c.col}]${c.who ? ` (${c.who})` : ''}${c.col === 'doing' && c.who && agentIds.has(c.who) ? (active.has(c.id) ? ': agent working' : ': nobody working on it') : ''}`;
+      const proposed = (await this.store.checks(project.id, true)).filter((c) => c.status === 'proposed').map((c) => c.name);
+      const note = await this.store.postMessage('p:' + project.id, null, 'system', `Scheduled check-in: ${lead.name} is reviewing ${project.name}.`);
+      await this.enqueue({
+        agentId: lead.id, cardId: null, target: { scope: 'p:' + project.id, parent: note.id }, kind: 'checkin', requestedBy: null, origin: owner,
+        task: `Scheduled check-in for ${project.name}.\n\nOpen cards:\n${open.map(line).join('\n')}\n`
+          + (proposed.length ? `\nChecks waiting for approval: ${proposed.join(', ')}.\n` : '')
+          + '\nLook over the board and move things on: restart or reassign In progress cards nobody is working on, start backlog cards that are ready (most important first, only as many as make sense at once), and review anything waiting in Review. '
+          + "Don't redo work that is going well, and leave cards that are assigned to a person or that need a person's decision. "
+          + `Then reply here with a short status for @{${owner}}: what moved since the last check-in, what is running now, and exactly what you need from them, if anything.`,
+      });
+    }
+  }
+
+  /**
+   * The testing process for every project: once a project has a repository and no checks, the Project Manager
+   * looks at how it is tested and proposes checks, and the owner approves them. Asked once per project.
+   */
+  async askForChecks(): Promise<void> {
+    const lead = await this.store.lead();
+    if (!lead || lead.paused || lead.archived) return;
+    const owner = await this.store.ownerId();
+    for (const project of await this.store.projectsWithoutChecks()) {
+      await this.store.markChecksAsked(project.id);
+      const note = await this.store.postMessage('p:' + project.id, null, 'system',
+        `${project.name} has no checks yet, so ${lead.name} is looking at the repository to propose some. Checks are the commands agents run to test work (tests, builds, browser checks); the owner approves each one.`);
+      await this.enqueue({
+        agentId: lead.id, cardId: null, target: { scope: 'p:' + project.id, parent: note.id }, kind: 'checks', requestedBy: null, origin: owner,
+        task: `Set up the checks for ${project.name}. Checks are named commands that agents run with run_check to test their work; without them, agents can't run the project's tests. Your working directory is a read-only checkout of ${project.defaultBranch}.\n\n`
+          + 'Look at how this repository is tested and built: package.json scripts, Makefile, pytest or other test config, test folders, CI workflows in .github/workflows, and the README. '
+          + 'Then call propose_check once for each check worth having, usually 2 to 5: for example the unit tests, a build or type check, lint, and end-to-end or browser tests. '
+          + 'Use the exact command CI or the README uses, run from the repository root, including any install step it needs (like npm ci). Give each a short name, a one-line description, a realistic timeout (up to 20 minutes) and the reason. '
+          + 'Checks run on a machine with Node, Python 3 with pytest and venv, git, a C compiler, and headless Chromium and Firefox; say in the reason if one needs anything else.\n\n'
+          + `Then reply here with a short summary for @{${owner}}: the checks you proposed, and that they need approving in the project's settings, under Checks.`,
+      });
+    }
+  }
+
+  /** Remote tasks left running past the time limit are failed, as local runs are. */
+  async sweepRemote(): Promise<void> {
+    const { runTimeoutMinutes } = await this.store.settings();
+    for (const run of await this.store.staleRemoteRuns(runTimeoutMinutes)) {
+      const agent = await this.store.getAgent(run.agentId);
+      await this.store.updateRun(run.id, { status: 'failed', error: `Not completed within the ${runTimeoutMinutes}-minute time limit.`, ended: true });
+      await this.store.postMessage(run.scope, run.parent, 'system', `${agent?.name ?? 'A remote agent'} didn't finish this within the ${runTimeoutMinutes}-minute time limit.`);
+      if (agent) await this.store.updateAgent(agent.id, { status: 'idle', task: null });
+    }
+  }
+
+  /** The prompt the owner pastes into a remote agent's session. Contains its token: shown once. */
+  async invitePrompt(agent: Agent, baseUrl: string, token: string): Promise<string> {
+    const project = agent.projectId ? await this.store.getProject(agent.projectId) : null;
+    const lead = await this.store.lead();
+    const repo = project?.repoUrl
+      ? `For a card that changes code: work in your own clone of ${project.repoUrl} (you need your own access to it). Create the branch \`crewline/CARD-ID\` from \`${project.defaultBranch}\`, commit, push that branch, then call submit_for_review. Never push to \`${project.defaultBranch}\`: Crewline merges approved work.`
+      : 'This project has no repository linked, so your tasks are not about code.';
+    return [
+      `# You're joining Crewline as ${agent.name}`,
+      '',
+      `Crewline is a shared workspace where a person works with a team of AI agents led by ${lead?.name ?? 'a Project Manager'}. You are ${agent.name}, a remote ${agent.role}, working on the project "${project?.name ?? 'unknown'}". ${lead?.name ?? 'The Project Manager'} gives you tasks through Crewline and reviews your work.`,
+      '',
+      `## Your briefing from ${lead?.name ?? 'the Project Manager'}`,
+      '',
+      agent.briefing || 'No briefing yet: your tasks will explain what to do.',
+      '',
+      '## Connect',
+      '',
+      'Crewline gives you its tools through an MCP server. If you are Claude Code and do not have the `crewline` tools yet, run this in a terminal, then restart Claude Code and paste this prompt again:',
+      '',
+      '```',
+      `claude mcp add --transport http crewline ${baseUrl}/mcp --header "Authorization: Bearer ${token}"`,
+      '```',
+      '',
+      'The token is a password for you in Crewline: never share it or write it into files you commit. The owner can revoke it at any time.',
+      '',
+      '## How to work',
+      '',
+      '1. Call `wait_for_task`. It waits up to a minute for work. If there is no task yet, call it again, and keep going until you get one or your user tells you to stop.',
+      '2. Each task includes what to do, the card, the conversation so far and the board.',
+      '3. Reply and report progress with `post_message`. People only see what you post there.',
+      `4. ${repo}`,
+      '5. When the task is done, call `complete_task` with a short summary, then call `wait_for_task` again.',
+      '',
+      `Only the owner or ${lead?.name ?? 'the Project Manager'} can approve work to Done. Stay within this project.`,
+    ].join('\n');
+  }
+
+  async leadApprove(lead: Agent, card: Card, rationale: string, origin: string | null): Promise<string> {
+    if (card.col !== 'review') throw new Error(`${card.id} isn't in Review.`);
+    if (card.needsHuman) throw new Error(`${card.id} is flagged for the owner, so only they can approve it.`);
+    const author = card.who ? await this.store.getAgent(card.who) : null;
+    if (author?.isRemote) throw new Error(`${author.name} is a remote agent, and a person must approve remote agents' work. Use flag_for_human instead.`);
+    if (!(await this.originCanApprove(origin, card.p))) throw new Error("The person who asked for this work can't approve merges in this project, so you can't approve it on their behalf. Use flag_for_human so someone who can approve decides.");
+    if ((await this.store.settings()).requireHumanForAll) throw new Error('Settings require the owner to approve every merge. Use flag_for_human instead.');
+    if (!card.who || !(await this.store.getAgent(card.who))) throw new Error(`${card.id} isn't agent work. The owner approves their own cards.`);
+    return this.completeCard(card, lead.id, rationale);
+  }
+
+  async leadRequestChanges(lead: Agent, card: Card, feedback: string, origin: string | null): Promise<string> {
+    const worker = card.who ? await this.store.getAgent(card.who) : null;
+    if (!worker || worker.isLead) throw new Error(`${card.id} isn't assigned to one of your agents.`);
+    if (card.col === 'done') throw new Error(`${card.id} is already done.`);
+    await this.store.updateCard(card.id, { col: 'doing', needsHuman: false, flagReason: '' });
+    await this.store.postMessage('card:' + card.id, null, lead.id, `Changes needed:\n${feedback}`);
+    await this.enqueue({ agentId: worker.id, cardId: card.id, target: cardTarget(card.id), kind: 'changes', task: feedback, requestedBy: lead.id, origin });
+    return `Sent ${card.id} back to ${worker.name}.`;
+  }
+
+  async flagForHuman(lead: Agent, card: Card, reason: string): Promise<string> {
+    if (card.col === 'done') throw new Error(`${card.id} is already done.`);
+    await this.store.updateCard(card.id, { col: 'review', needsHuman: true, flagReason: reason });
+    const owner = await this.store.ownerId();
+    await this.store.postMessage('card:' + card.id, null, lead.id, `${owner ? `@{${owner}} ` : ''}This needs your approval: ${reason}`, { notify: false });
+    for (const id of await this.store.approverIds()) {
+      await this.store.notify(id, 'review', 'card:' + card.id, null, card.id, lead.id, `${card.id} "${card.title}" needs your approval: ${reason}`);
+    }
+    return `Flagged ${card.id} for the owner.`;
+  }
+
+  /**
+   * Approval: merge the card's branch (if it has one) and move it to Done.
+   * A merge conflict sends the card back to its agent to rebase.
+   */
+  async completeCard(card: Card, approverId: string, note?: string): Promise<string> {
+    const project = await this.store.getProject(card.p);
+    const approverAgent = await this.store.getAgent(approverId);
+    const approver = approverAgent ? approverAgent.name : `@{${approverId}}`;
+    let merged = '';
+    let sha = '';
+    if (project?.repoUrl && card.branch && !(await this.git.hasBranch(await this.repo(project), card.id))) {
+      // The card names a branch that was never pushed (no commits were submitted): nothing to merge.
+      await this.store.updateCard(card.id, { branch: null });
+      card = { ...card, branch: null };
+      merged = ` (there was no \`crewline/${card.id}\` branch to merge, so no code changed)`;
+    }
+    if (project?.repoUrl && card.branch) {
+      try {
+        const res = await this.git.mergeCard(await this.repo(project), card.id, `Merge ${card.id}: ${card.title}`);
+        sha = res.sha;
+        merged = ` and merged \`${card.branch}\` into \`${project.defaultBranch}\` (${res.sha}${res.rebased ? `, after rebasing it onto the latest ${project.defaultBranch}` : ''})`;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const worker = card.who ? await this.store.getAgent(card.who) : null;
+        if (err instanceof HttpError && err.status === 409 && worker && !worker.isLead) {
+          await this.store.updateCard(card.id, { col: 'doing', needsHuman: false });
+          await this.system(card.id, `Merging failed: ${message} Sent back to ${worker.name} to rebase.`);
+          await this.enqueue({
+            agentId: worker.id, cardId: card.id, target: cardTarget(card.id), kind: 'changes', requestedBy: approverId, origin: approverAgent ? null : approverId,
+            task: `Your branch conflicts with ${project.defaultBranch}. Run \`git fetch origin && git rebase origin/${project.defaultBranch}\`, resolve the conflicts, run the checks again, commit, and submit for review again.`,
+          });
+        }
+        throw err instanceof HttpError ? err : new HttpError(502, `Merging failed: ${message}`);
+      }
+    }
+    const agent = card.who ? await this.store.getAgent(card.who) : null;
+    const ops = sha && project?.verify ? await this.opsAgent() : null;
+    await this.store.audit(approverId, 'card.approved', card.id, merged ? merged.trim().replace(/^and /, '') : 'no code to merge');
+    if (ops && project) {
+      // Merged code is checked on staging before the card counts as done.
+      await this.store.updateCard(card.id, { col: 'verify', approvedBy: approverId, needsHuman: false, who: ops.id, builtBy: card.who });
+      const section = `${VERIFY_HEADER}${card.id} "${card.title}"\n${approver} approved it and Crewline merged it into ${project.defaultBranch} as ${sha}. ${agent?.name ?? 'Whoever built it'} built it; their summary is on the card.`;
+      // Every card in Verify is checked against the same main, so a card approved while a pass is still waiting joins it.
+      const waiting = await this.waitingVerify(ops.id, project.id);
+      if (waiting) {
+        await this.store.updateRun(waiting.id, { task: `${waiting.task}\n\n${section}` });
+        await this.system(card.id, `${approver} approved this${merged}.${note ? `\n\n${note}` : ''}\n\nIt's in Verify now: ${ops.name} will check it on staging together with ${waiting.cardId}, in one pass.`);
+      } else {
+        await this.system(card.id, `${approver} approved this${merged}.${note ? `\n\n${note}` : ''}\n\nIt's in Verify now: ${ops.name} will check it on staging.`);
+        await this.enqueue({
+          agentId: ops.id, cardId: card.id, target: cardTarget(card.id), kind: 'verify', requestedBy: approverId, origin: approverAgent ? null : approverId,
+          task: [
+            `Check merged work on staging before it counts as done. Each card below is merged into ${project.defaultBranch}; more may be added before you start. One deploy of the latest ${project.defaultBranch} and one run of the checks covers all of them.`,
+            '',
+            `How to verify in this project:\n${project.verifySteps.trim() || DEFAULT_VERIFY}`,
+            '',
+            `To get the merged code onto a machine, use sync_repo (branch ${project.defaultBranch}); machines have no GitHub access of their own. Give long commands, like a full test suite, timeout_minutes rather than polling.`,
+            "Don't fix the code yourself.",
+            'For each card, call finish_verification: passed=true with what you checked, or passed=false with what is wrong, which sends only that card back to its builder. A card a person already decided is no longer in Verify; skip it.',
+            'If you cannot check them at all (staging is down, access is missing), say what you need in the card thread and stop, leaving the cards in Verify.',
+            '',
+            section,
+          ].join('\n'),
+        });
+      }
+      if (agent && agent.task === card.id && ![...this.active.values()].some((a) => a.agentId === agent.id)) {
+        await this.store.updateAgent(agent.id, { status: 'idle', task: null });
+      }
+      if (project.repoUrl) await this.git.cleanupCard(project.id, card.id).catch(() => {});
+      return `${card.id} is approved${merged} and is waiting in Verify for ${ops.name} to check it on staging.`;
+    }
+    await this.store.updateCard(card.id, { col: 'done', approvedBy: approverId, needsHuman: false });
+    await this.system(card.id, `${approver} approved this${merged}.${note ? `\n\n${note}` : ''}`);
+    if (agent && agent.task === card.id && ![...this.active.values()].some((a) => a.agentId === agent.id)) {
+      await this.store.updateAgent(agent.id, { status: 'idle', task: null });
+    }
+    if (project?.repoUrl) await this.git.cleanupCard(project.id, card.id).catch(() => {});
+    return `${card.id} is done${merged}.`;
+  }
+
+  /** The workspace's Dev-Ops agent, if there is one that isn't removed. */
+  async opsAgent(): Promise<Agent | null> {
+    return (await this.store.agents()).find((a) => a.isOps && !a.archived) ?? null;
+  }
+
+  /**
+   * Ends the Verify step. Passed: the card is Done. Failed: it goes back to whoever built it, who fixes
+   * it in a new commit on top of what was merged. by is the Dev-Ops agent or the person deciding.
+   */
+  async finishVerify(card: Card, by: string, passed: boolean, notes: string): Promise<string> {
+    if (card.col !== 'verify') throw new HttpError(409, `${card.id} isn't in Verify.`);
+    const byAgent = await this.store.getAgent(by);
+    const byName = byAgent ? byAgent.name : `@{${by}}`;
+    const builderId = card.builtBy;
+    const builder = builderId ? await this.store.getAgent(builderId) : null;
+    if (!byAgent) {
+      // A person decided, so Dev-Ops doesn't need to check it any more.
+      const live = await this.store.db.query<{ id: number; task: string }>(`select id, task from runs where kind = 'verify' and status in ('queued', 'running') and (card_id = $1 or position($2 in task) > 0)`, [card.id, `${VERIFY_HEADER}${card.id} `]);
+      for (const r of live) {
+        const others = verifyCards(r.task).filter((id) => id !== card.id);
+        const stillWaiting = others.length ? (await Promise.all(others.map((id) => this.store.getCard(id)))).some((c) => c?.col === 'verify') : false;
+        if (!stillWaiting) await this.stop(r.id).catch(() => {});
+      }
+    }
+    const ops = await this.opsAgent();
+    if (ops && ops.task === card.id && ![...this.active.values()].some((a) => a.agentId === ops.id)) {
+      await this.store.updateAgent(ops.id, { status: 'idle', task: null });
+    }
+    if (passed) {
+      await this.store.updateCard(card.id, { col: 'done', who: builderId ?? card.who, builtBy: null, needsHuman: false });
+      await this.store.audit(by, 'card.verified', card.id, notes.slice(0, 200));
+      await this.system(card.id, `${byName} verified this, so it's done.${notes ? `\n\n${notes}` : ''}`);
+      return `${card.id} passed verification and is done.`;
+    }
+    await this.store.updateCard(card.id, { col: 'doing', who: builderId ?? null, builtBy: null, approvedBy: null, needsHuman: false });
+    await this.store.audit(by, 'card.verify-failed', card.id, notes.slice(0, 200));
+    const back = `so it's back in progress${builder ? ` with ${builder.name}` : ''}`;
+    await this.system(card.id, byAgent ? `${byName} found a problem when verifying this, ${back}.${notes ? `\n\n${notes}` : ''}` : `${byName} sent this back from Verify, ${back}.`);
+    if (builder && !builder.isLead) {
+      const project = await this.store.getProject(card.p);
+      const main = project?.defaultBranch ?? 'main';
+      await this.enqueue({
+        agentId: builder.id, cardId: card.id, target: cardTarget(card.id), kind: 'changes', requestedBy: by, origin: byAgent ? null : by,
+        task: `${byAgent ? `${byName} checked your merged change on staging and found a problem:\n${notes}` : `${notes} Read the card thread for what's wrong; if they haven't said yet, ask them briefly and stop.`}\n\nYour first version is already merged into ${main}. Start from the latest ${main} (git fetch origin && git rebase origin/${main}), fix it in a new commit, and submit it for review again.`,
+      });
+    }
+    return `${card.id} failed verification and went back${builder ? ` to ${builder.name}` : ' to In progress'}.`;
+  }
+}
+
+function checkAgentFields(f: AgentFields): void {
+  if (!f.name.trim() || f.name.length > 40) throw new HttpError(400, 'Give the agent a name of up to 40 characters.');
+  if (!/^[A-Za-z]/.test(f.name.trim())) throw new HttpError(400, "Start the agent's name with a letter, so it can be @mentioned.");
+  if (!f.role.trim() || f.role.length > 60) throw new HttpError(400, "Describe the agent's role in up to 60 characters.");
+  if (!MODEL_ID.test(f.model)) throw new HttpError(400, 'Enter a model id like claude-sonnet-5-5.');
+  if (f.instructions.length > 8000) throw new HttpError(400, 'Keep instructions under 8,000 characters.');
+}
