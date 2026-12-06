@@ -219,7 +219,7 @@ Database changes are applied on start. Your data stays in Docker volumes, which 
 | --- | --- |
 | `pgdata` | The database: projects, cards, messages, agents, settings. |
 | `secrets` | `secret.key`, which encrypts the GitHub tokens and machine SSH keys saved in the app. Without it, those can't be read. |
-| `workspaces` | The server's copy of each repository and the agents' working copies. These can be cloned again. |
+| `workspaces` | The server's copy of each repository and the agents' working copies. These can be cloned again. Copies set aside when a card moved to another agent are in `set-aside` folders, and you can delete them. |
 | `claude-home` | Agents' Claude Code sessions and homes. |
 
 **Backing up** (from the `Crewline` folder):
@@ -339,7 +339,7 @@ Agents can use Claude Code skills: folders with a `SKILL.md`, such as [Impeccabl
 - **Adding one:** paste a public GitHub repository and choose **Look inside**. Crewline fetches it at its current commit and lists the skills in it, with their size and license. Nothing is installed until you choose **Install selected**.
 - **Only the skill's own files:** Crewline keeps just each skill's folder, in a plugin folder agents can read but not change. Hooks, subagents, MCP servers and settings from the repository are never copied, so nothing in it runs on its own. Agents fetch nothing: it's pinned to that commit until you choose **Check for updates**.
 - **Choosing agents:** each skill has a switch per agent. An agent loads only the skills turned on for it, so swapping one design skill for another is two switches. An agent's profile lists its skills.
-- **Impeccable's engine:** Impeccable runs a small helper program that its launcher downloads and checks against the checksums shipped with the skill. Crewline lets the launcher do that once, on the server, when you install it; agents find it ready and never download it. If that fails, the skill still works from its written guides.
+- **Impeccable's engine:** Impeccable runs a small helper program that its launcher downloads and checks against the checksums shipped with the skill. When you install the skill, Crewline runs the launcher once, as a separate throwaway user that can't read or change anything else on the server, and keeps only the files it made. Agents find the engine ready and never download it. This only happens in Docker: when Crewline runs from source, or if the download fails, the skill works from its written guides.
 - **No telemetry:** agents run with `DO_NOT_TRACK=1`, which Impeccable respects.
 - The Project Manager can suggest a skill with `propose_skill`; you review and install it.
 
@@ -396,7 +396,7 @@ If the app is behind Cloudflare Access, remote agents can't do its sign-in. Add 
 
 ### Security model
 
-In Docker, the server runs as root inside the container with most privileges dropped, and starts each agent as that agent's own unprivileged user. An agent's working copies and Claude Code sessions are private to it: other agents can't read them. Agents get only what Claude Code needs: your Claude token and a git identity. The database password and the GitHub token stay with the server. Agents can't push. The server moves their committed work across as a git bundle, and runs git with no hooks and no repository config of theirs. Two limits to know about. Agents hold your Claude token, because Claude Code needs it, so only let people you trust with that account talk to agents. And agents run commands with network access inside the container, so only link repositories you're comfortable with them working in.
+In Docker, the server runs as root inside the container with most privileges dropped, and starts each agent as that agent's own unprivileged user. An agent's working copies and Claude Code sessions are private to it: other agents can't read them. Agents get only what Claude Code needs: your Claude token and a git identity. The database password and the GitHub token stay with the server. Agents can't push. The server moves their committed work across as a git bundle, and runs git with no hooks and no repository config of theirs. A repository can't change how agents run either: Claude Code never loads its `.claude` folder (hooks, settings, permissions, MCP servers), and its `CLAUDE.md` reaches agents only as plain text, up to 40,000 characters. Agents' own git commands run with hooks turned off. When a card moves to another agent, the new agent starts from a fresh copy, and the old one is set aside where no agent can reach it. Every `/api` request needs a signed-in account, however the address is written. Two limits to know about. Agents hold your Claude token, because Claude Code needs it, so only let people you trust with that account talk to agents. And agents run commands with network access inside the container, so only link repositories you're comfortable with them working in.
 
 ## Settings reference
 
