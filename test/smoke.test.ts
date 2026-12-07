@@ -274,7 +274,10 @@ test('agents work in a real repo: branch, push, merge, and conflicts go back to 
   assert.equal(done.branch, 'crewline/APP-1');
   assert.match(git(work, '--git-dir', origin, 'log', '--oneline', 'main'), /Merge APP-1/);
   assert.match(git(work, '--git-dir', origin, 'show', 'main:crewline-notes/APP-1.md'), /APP-1/);
-  assert.ok(git(work, '--git-dir', origin, 'branch', '--list', 'crewline/APP-1'), 'the branch was pushed');
+  assert.match(done.mergedSha, /^[0-9a-f]{40}$/, 'the card records its merge commit');
+  // Done, so its branch is deleted; the merge commit brings it back, as the README says.
+  await waitFor('the merged branch to be deleted', async () => !git(work, '--git-dir', origin, 'branch', '--list', 'crewline/APP-1'));
+  git(work, '--git-dir', origin, 'branch', 'crewline/APP-1', `${done.mergedSha}^2`);
 
   // A reviewer gets a read-only checkout of the submitted branch, with the card's files in it.
   const rt = server.runtime as any;
@@ -310,6 +313,9 @@ test('agents work in a real repo: branch, push, merge, and conflicts go back to 
   const s = await state();
   assert.equal(s.cards.find((c: any) => c.id === 'APP-2').col, 'doing');
   assert.ok(s.runs.some((r: any) => r.cardId === 'APP-2' && r.kind === 'changes' && r.status === 'queued'), 'the agent is asked to rebase');
+  // A branch with work that isn't in main is never deleted.
+  assert.equal(await rt.git.retireBranch(repo, 'APP-2'), false);
+  assert.ok(git(work, '--git-dir', origin, 'branch', '--list', 'crewline/APP-2'), 'unmerged work stays on GitHub');
 
   // 3. A queued run can be stopped.
   const queued = s.runs.find((r: any) => r.cardId === 'APP-2' && r.status === 'queued');
@@ -345,6 +351,14 @@ test('approved cards are rebased onto the latest main, merged, and verified by D
   const done = await waitFor('APP-3 to pass verification', async () => (await state()).cards.find((c: any) => c.id === 'APP-3' && c.col === 'done'));
   assert.equal(done.who, builder, 'the builder is back on the card');
   assert.equal(done.approvedBy, ownerId);
+  // The card records its merge commit, and once it's Done its branch is deleted, on "GitHub" too.
+  assert.match(done.mergedSha, /^[0-9a-f]{40}$/);
+  assert.match(git(work, '--git-dir', origin, 'log', '-1', '--format=%P|%s', done.mergedSha), /^\w+ \w+\|Merge APP-3: /, 'a merge commit for the card');
+  assert.equal(git(work, '--git-dir', origin, 'merge-base', '--is-ancestor', done.mergedSha, 'main'), '', 'and it is in main');
+  await waitFor('the merged branch to be deleted', async () => !git(work, '--git-dir', origin, 'branch', '--list', 'crewline/APP-3'));
+  const changes = await call(owner, 'GET', '/api/cards/APP-3/diff');
+  assert.match(changes.data.diff, new RegExp(`^Merged into main as ${done.mergedSha.slice(0, 7)}`), 'its changes still show without the branch');
+  assert.match(changes.data.diff, /APP-3/);
   const s = await state();
   const thread = s.messages.filter((m: any) => m.scope === 'card:APP-3').map((m: any) => m.text).join('\n');
   assert.match(thread, /after rebasing it onto the latest main/);

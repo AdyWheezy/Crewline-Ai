@@ -402,6 +402,12 @@ Verifying is done in batches. Every card in Verify is checked against the same m
 
 Each verify pass has a 20-minute time box, or the workspace's run limit if that is shorter. A pass that runs out of time is stopped. Dev-Ops then posts a short report for the owner: what it checked, where the time went, and what it would change. It gets one more try, following the current steps. If the second try also runs out, the cards stay in Verify for a person. Dev-Ops can also improve the verify steps itself with `update_verify_steps`, for example running the smoke tests instead of the full e2e suite for small UI changes. Each change is posted in the project discussion with the old and new steps and logged, and you can change it back in the project's settings.
 
+### Finished branches, and undoing a card
+
+Each card merges as one merge commit named after it, such as `Merge SEN-28: …`, and the card shows it as **Merged as** with a link to the commit on GitHub. When the card reaches Done, Crewline deletes its `crewline/<card>` branch, on GitHub too, so branches don't pile up. It only deletes a branch whose work is all in the project's branch; anything else stays. **View changes** keeps working on finished cards, because it shows what the merge commit changed.
+
+To undo a card, revert its merge commit: `git revert -m 1 <merge commit>`. To bring its branch back, for example to keep working on it, push the card's side of the merge: `git push origin <merge commit>^2:refs/heads/crewline/<card>`.
+
 ### Notifications
 
 The bell at the top of the sidebar counts what's waiting for you: mentions, work flagged for your approval, and commands to approve. Projects and channels show their own counts, and the browser tab shows the total.

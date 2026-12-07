@@ -805,6 +805,14 @@ function runsHTML(runs, showCard) {
     return `<div class="run-row s-${r.status}"><span class="run-status">${RUN_STATUS[r.status] || r.status}</span><span class="run-what">${esc(a ? a.name : r.agentId)} · ${RUN_KIND[r.kind] || r.kind}${showCard && r.cardId ? ` · <button class="ref" data-open-card="${esc(r.cardId)}">${esc(r.cardId)}</button>` : ''}${r.model ? ` <span class="muted mono">${esc(r.model)}</span>` : ''}</span><span class="run-meta"><time datetime="${new Date(r.started || r.created).toISOString()}" title="${esc(new Date(r.started || r.created).toLocaleString())}">${esc(fmtStamp(r.started || r.created))}</time>${dur ? ' · ' + dur : ''}${r.turns ? ` · ${r.turns} turns` : ''}</span>${canStop ? `<button class="btn sm" data-stop-run="${r.id}">Stop</button>` : ''}${r.error && r.status !== 'done' ? `<div class="run-err">${esc(r.error)}</div>` : ''}</div>`;
   }).join('')}</div>`;
 }
+/** Where a card landed: its merge commit, linked on GitHub. Reverting that one commit undoes the card. */
+function mergedRow(c, p) {
+  const short = esc(c.mergedSha.slice(0, 7));
+  const gh = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(p.repoUrl || '') ? p.repoUrl.replace(/\.git$/, '') + '/commit/' + encodeURIComponent(c.mergedSha) : '';
+  const sha = gh ? `<a href="${esc(gh)}" target="_blank" rel="noopener"><code>${short}</code></a>` : `<code>${short}</code>`;
+  return `<p class="branch-row" title="To undo this card: git revert -m 1 ${esc(c.mergedSha)}"><span class="muted">Merged as</span> ${sha} <span class="muted">into ${esc(p.defaultBranch || 'main')}</span></p>`;
+}
+
 function drawerCard(d) {
   const c = D.cards[d.id]; if (!c) return null;
   const p = D.projects[c.p] || { name: 'Unknown project' }, a = c.who ? person(c.who) : null, scope = 'card:' + c.id;
@@ -837,6 +845,7 @@ function drawerCard(d) {
       ${c.desc ? `<p class="desc">${fmt(c.desc)}</p>` : ''}
       ${c.reviewNote ? `<div class="sec-h">Latest submission</div><p class="desc" style="margin-top:0">${fmt(c.reviewNote)}</p>` : ''}
       ${c.branch ? `<p class="branch-row"><span class="muted">Branch</span> <code>${esc(c.branch)}</code> <button class="link" data-act="toggle-diff" data-card="${esc(c.id)}">${diffOpen ? 'Hide changes' : 'View changes'}</button></p>` : ''}
+      ${c.mergedSha ? mergedRow(c, p) : ''}
       ${diffOpen ? `<pre class="diff">${ui.diff.loading ? 'Loading…' : esc(ui.diff.text)}</pre>` : ''}
     </div>
     <div class="sec-h">Agent runs</div>

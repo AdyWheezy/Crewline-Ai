@@ -271,11 +271,22 @@ export class Git {
     return !!(await this.server(['-C', this.paths(project.id).bare, 'branch', '--list', BRANCH_PREFIX + cardId])).trim();
   }
 
-  /** The submitted change: the submitted commit (`sha`) when known, otherwise the server's copy of the branch. */
-  async diff(project: RepoProject, cardId: string, maxChars = 30000, sha?: string | null): Promise<string> {
+  /**
+   * The card's change. Once merged (`merged`, the merge commit), what that merge changed in the project's branch, which
+   * still works after the card's branch is deleted. Before that, the submitted commit (`sha`) when known, otherwise the
+   * server's copy of the branch.
+   */
+  async diff(project: RepoProject, cardId: string, maxChars = 30000, sha?: string | null, merged?: string | null): Promise<string> {
     const p = this.paths(project.id);
     const branch = BRANCH_PREFIX + cardId;
     if (!existsSync(p.bare)) return 'No repository has been set up for this project yet.';
+    if (merged && (await this.hasCommit(p.bare, merged))) {
+      const range = [`${merged}^1`, merged];
+      const stat = await this.server(['-C', p.bare, 'diff', '--stat', ...range]);
+      let diff = await this.server(['-C', p.bare, 'diff', ...range]);
+      if (diff.length > maxChars) diff = diff.slice(0, maxChars) + `\n… diff truncated at ${maxChars} characters.`;
+      return `Merged into ${project.defaultBranch} as ${merged.slice(0, 7)}.\n${stat.trim()}\n\n${diff}`;
+    }
     const exists = (await this.server(['-C', p.bare, 'branch', '--list', branch])).trim();
     if (!exists) return `No work has been submitted on ${branch} yet.`;
     const target = sha && (await this.hasCommit(p.bare, sha)) ? sha : branch;
@@ -293,7 +304,7 @@ export class Git {
    * Only the commit that was submitted and reviewed (`submitted`) is merged. Anyone who can push to GitHub could move
    * the branch after review, so if it no longer points there this throws a 412 and merges nothing.
    */
-  async mergeCard(project: RepoProject, cardId: string, message: string, submitted: string | null): Promise<{ sha: string; rebased: boolean }> {
+  async mergeCard(project: RepoProject, cardId: string, message: string, submitted: string | null): Promise<{ sha: string; full: string; rebased: boolean }> {
     const p = this.paths(project.id);
     const branch = BRANCH_PREFIX + cardId;
     await this.sync(project);
@@ -318,8 +329,9 @@ export class Git {
       }
       await this.server(['-C', tmp, 'push', '--quiet', 'origin', `HEAD:refs/heads/${project.defaultBranch}`], { token: project.token });
       const sha = (await this.server(['-C', tmp, 'rev-parse', '--short', 'HEAD'])).trim();
+      const full = (await this.server(['-C', tmp, 'rev-parse', 'HEAD'])).trim();
       await this.server(['-C', p.bare, 'fetch', '--quiet', 'origin', `+refs/heads/${project.defaultBranch}:refs/heads/${project.defaultBranch}`], { token: project.token });
-      return { sha, rebased };
+      return { sha, full, rebased };
     } finally {
       await this.server(['-C', p.bare, 'worktree', 'remove', '--force', tmp]).catch(() => rm(tmp, { recursive: true, force: true }));
     }
@@ -367,6 +379,22 @@ export class Git {
     if (!sha) throw new Error(`There is no branch "${branch}" in the repository.`);
     await this.server(['-C', bare, 'push', '--quiet', '--force', '--no-verify', url, `${sha}:${targetRef}`], { sshCommand });
     return sha;
+  }
+
+  /**
+   * Deletes crewline/<card> on GitHub and in the server's copy, but only when everything on it is already in the
+   * project's branch: a finished card's branch has nothing left that isn't merged. Returns whether it deleted it.
+   */
+  async retireBranch(project: RepoProject, cardId: string): Promise<boolean> {
+    const p = this.paths(project.id);
+    const branch = BRANCH_PREFIX + cardId;
+    await this.sync(project);
+    if (!(await this.server(['-C', p.bare, 'branch', '--list', branch])).trim()) return false;
+    const merged = await this.server(['-C', p.bare, 'merge-base', '--is-ancestor', `refs/heads/${branch}`, `refs/heads/${project.defaultBranch}`]).then(() => true, () => false);
+    if (!merged) return false;
+    await this.server(['-C', p.bare, 'push', '--quiet', 'origin', '--delete', `refs/heads/${branch}`], { token: project.token });
+    await this.server(['-C', p.bare, 'branch', '-D', branch]).catch(() => {});
+    return true;
   }
 
   async cleanupCard(projectId: string, cardId: string): Promise<void> {

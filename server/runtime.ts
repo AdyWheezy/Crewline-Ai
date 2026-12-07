@@ -213,8 +213,23 @@ export class Runtime {
     const live = (await this.store.db.query<{ id: number }>(`select id from runs where card_id = $1 and status in ('queued', 'running')`, [card.id])).map((r) => r.id);
     for (const id of live) await this.stop(id).catch(() => {});
     for (let i = 0; i < 50 && live.some((id) => this.active.has(id)); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    await this.retireBranch(card);
     await this.store.deleteCard(card.id);
     await this.git.cleanupCard(card.p, card.id).catch(() => {});
+  }
+
+  /**
+   * A finished card's branch is deleted, on GitHub too, so branches don't pile up. Only a branch whose work is all in
+   * the project's branch goes; its merge commit (on the card) is how to revert it or bring the branch back.
+   */
+  private async retireBranch(card: Card): Promise<void> {
+    try {
+      const project = await this.store.getProject(card.p);
+      if (project?.repoUrl) await this.git.retireBranch(await this.repo(project), card.id);
+    } catch (err) {
+      // Never fatal: the branch just stays, and its work is already in the project's branch.
+      console.error(`couldn't delete the branch of ${card.id}:`, err instanceof Error ? err.message : err);
+    }
   }
 
   /** Stops an agent's runs. `andRequested`: also the runs it asked other agents for that haven't started yet. */
@@ -538,7 +553,7 @@ export class Runtime {
   async cardDiff(card: Card): Promise<string> {
     const project = await this.store.getProject(card.p);
     if (!project?.repoUrl) return `This project has no repository, so there is no code diff. Submission summary:\n${card.reviewNote || '(none)'}`;
-    return this.git.diff(project, card.id, undefined, card.submittedSha);
+    return this.git.diff(project, card.id, undefined, card.submittedSha, card.mergedSha);
   }
 
   async system(cardId: string, text: string): Promise<void> {
@@ -1143,6 +1158,8 @@ export class Runtime {
       try {
         const res = await this.git.mergeCard(await this.repo(project), card.id, `Merge ${card.id}: ${card.title}`, card.submittedSha);
         sha = res.sha;
+        await this.store.updateCard(card.id, { mergedSha: res.full });
+        card = { ...card, mergedSha: res.full };
         merged = ` and merged \`${card.branch}\` into \`${project.defaultBranch}\` (${res.sha}${res.rebased ? `, after rebasing it onto the latest ${project.defaultBranch}` : ''})`;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -1206,6 +1223,8 @@ export class Runtime {
     }
     await this.store.updateCard(card.id, { col: 'done', approvedBy: approverId, needsHuman: false });
     await this.system(card.id, `${approver} approved this${merged}.${note ? `\n\n${note}` : ''}`);
+    // In the background: deleting it on GitHub shouldn't hold up whoever approved it.
+    if (sha) void this.retireBranch(card);
     if (agent && agent.task === card.id && ![...this.active.values()].some((a) => a.agentId === agent.id)) {
       await this.store.updateAgent(agent.id, { status: 'idle', task: null });
     }
@@ -1245,6 +1264,8 @@ export class Runtime {
       await this.store.updateCard(card.id, { col: 'done', who: builderId ?? card.who, builtBy: null, needsHuman: false });
       await this.store.audit(by, 'card.verified', card.id, notes.slice(0, 200));
       await this.system(card.id, `${byName} verified this, so it's done.${notes ? `\n\n${notes}` : ''}`);
+      // In the background, so the Dev-Ops run that verified it isn't held up (and its time box isn't spent) on GitHub.
+      void this.retireBranch(card);
       return `${card.id} passed verification and is done.`;
     }
     await this.store.updateCard(card.id, { col: 'doing', who: builderId ?? null, builtBy: null, approvedBy: null, needsHuman: false });

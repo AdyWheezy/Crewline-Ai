@@ -441,6 +441,10 @@ const MIGRATIONS: string[] = [
   delete from users where role <> 'owner';
   alter table cards add column if not exists submitted_sha text;
   `,
+  // 26: merged_sha: the merge commit a card landed in its project's branch as. Reverting it undoes the card.
+  `
+  alter table cards add column if not exists merged_sha text;
+  `,
 ];
 
 export async function migrate(db: Db): Promise<void> {
