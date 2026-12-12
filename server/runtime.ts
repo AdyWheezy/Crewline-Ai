@@ -2,10 +2,10 @@ import type { Config } from './config.ts';
 import { toolsFor } from './agentTools.ts';
 import type { ToolCtx } from './agentTools.ts';
 import type { Git, RepoProject } from './git.ts';
-import type { AgentRunner } from './runners.ts';
+import type { AgentRunner, RunOutput, StepInput } from './runners.ts';
 import type { Secrets } from './secrets.ts';
 import type { Ops } from './ops.ts';
-import type { Agent, Card, Project, Run, Settings, Store } from './store.ts';
+import type { Agent, Card, Project, Run, Settings, Store, Usage } from './store.ts';
 import { HttpError, agentByHandle, handleOf } from './store.ts';
 import { can } from './rbac.ts';
 import { Checks } from './checks.ts';
@@ -114,6 +114,7 @@ export class Runtime {
       this.checkIns().catch((err) => console.error('check-in error:', err));
       this.regularCheckIns().catch((err) => console.error('regular check-in error:', err));
       this.archiveOld().catch((err) => console.error('archive error:', err));
+      this.pruneSteps().catch((err) => console.error('step clean-up error:', err));
       if (this.autoChecks) this.askForChecks().catch((err) => console.error('checks setup error:', err));
     }, 60_000);
     this.sweeper.unref();
@@ -345,12 +346,20 @@ export class Runtime {
         agent, kind: run.kind, task: run.task, prompt, systemAppend, model, cwd: workspace.cwd, canWrite: workspace.canWrite, identity: this.git.sandbox.identityFor(agent),
         cardId: run.cardId, team, tools, call, maxTurns: agent.maxTurns, signal: active.controller.signal, skills,
       };
+      const steps = this.stepRecorder(run);
       const resume = await this.store.lastSession(agent.id, run.cardId, run.scope, run.parent);
-      let out = await this.runner.run({ ...base, resume });
+      let resumed = resume;
+      const onLimit = (l: { type: string; status: string; used: number | null; resets: number | null }) => {
+        this.store.noteLimit({ ...l, at: Date.now() }).catch((err) => console.error('limit error:', err));
+      };
+      let out = await this.runner.run({ ...base, resume, onStep: steps.add, onLimit });
       if (out.error && resume && !active.controller.signal.aborted && /session|resume|conversation/i.test(out.error)) {
         // The saved session is gone (for example, a wiped volume). Start fresh.
-        out = await this.runner.run({ ...base, resume: null });
+        resumed = null;
+        out = await this.runner.run({ ...base, resume: null, onStep: steps.add, onLimit });
       }
+      await steps.done();
+      await this.saveUsage(run, out, resumed).catch((err) => console.error('usage error:', err));
       const stopped = active.stopReason !== null;
       const error = stopped ? active.stopReason : out.error;
       if (!error && !posted.value && out.result.trim()) {
@@ -371,6 +380,64 @@ export class Runtime {
       if (!this.stopped) await this.store.postMessage(target.scope, target.parent, 'system', `${agent.name} couldn't start: ${message}`).catch(() => {});
     } finally {
       if (workspace?.disposable) await this.git.removeCheckout(workspace.cwd).catch(() => {});
+    }
+  }
+
+  /**
+   * Keeps what a run does, in order, and shows it live. Saving never holds the agent up: steps queue behind each
+   * other. A run that takes a huge number of steps stops being recorded, with a note saying so.
+   */
+  private stepRecorder(run: Run): { add: (step: StepInput) => void; done: () => Promise<void> } {
+    const MAX = 3000;
+    let seq = 0;
+    let touched = 0;
+    let chain: Promise<void> = Promise.resolve();
+    const add = (step: StepInput) => {
+      if (seq >= MAX) return;
+      const n = ++seq;
+      const s = n === MAX ? { kind: 'note' as const, text: 'This run has taken a great many steps, so the rest are not recorded.' } : step;
+      chain = chain.then(async () => {
+        await this.store.addRunStep(run, n, s);
+        if (Date.now() - touched > 20_000) {
+          touched = Date.now();
+          await this.store.touchRun(run.id, n);
+        }
+      }).catch((err) => console.error('step error:', err));
+    };
+    const done = async () => {
+      await chain;
+      if (seq) await this.store.touchRun(run.id, seq).catch(() => {});
+    };
+    return { add, done };
+  }
+
+  /**
+   * Saves what a run used, per model. Claude Code's own figures at the end of a run are the accurate ones, but for
+   * a resumed session they may or may not include the session's earlier runs. So both readings are tried (as
+   * reported, and minus what was reported last time for that session), and the one closer to what was counted
+   * from this run's replies is kept.
+   */
+  private async saveUsage(run: Run, out: RunOutput, resumed: string | null): Promise<void> {
+    const counted = out.usage?.counted ?? [], reported = out.usage?.reported ?? [];
+    if (!counted.length && !reported.length) return;
+    const project = await this.projectFor(run).catch(() => null);
+    for (const model of new Set([...reported, ...counted].map((u) => u.model))) {
+      const seen = counted.find((u) => u.model === model), said = reported.find((u) => u.model === model);
+      let used: Usage = seen ?? said!;
+      if (said) {
+        used = { ...said, requests: seen?.requests ?? 0 };
+        const before = resumed ? await this.store.lastUsageRaw(resumed, model) : null;
+        if (before && seen) {
+          const rest: Usage = {
+            model, input: said.input - before.input, output: said.output - before.output, cacheRead: said.cacheRead - before.cacheRead,
+            cacheWrite: said.cacheWrite - before.cacheWrite, requests: seen.requests, cost: said.cost - before.cost,
+          };
+          const valid = rest.input >= 0 && rest.output >= 0 && rest.cacheRead >= 0 && rest.cacheWrite >= 0 && rest.cost >= -1e-9;
+          if (valid && Math.abs(rest.output - seen.output) < Math.abs(said.output - seen.output)) used = { ...rest, cost: Math.max(0, rest.cost) };
+        }
+      }
+      if (used.input + used.output + used.cacheRead + used.cacheWrite + used.requests <= 0) continue;
+      await this.store.addUsage(run, project?.id ?? null, out.sessionId, used, said ?? null);
     }
   }
 
@@ -428,7 +495,7 @@ export class Runtime {
         : `You report to ${lead?.name ?? 'the Project Manager'}.`,
       '',
       'Rules:',
-      '- People only see what you post with Crewline tools. Use post_message to reply; your other output is not shown to anyone.',
+      '- People read what you post with Crewline tools. Use post_message to reply; anything else you say is only kept in the run\'s activity log.',
       '- Be brief and concrete. Never claim to have done something you did not do.',
       `- To talk to another agent, use ask_agent. It posts where people can see it: in the project's discussion by default, or in a channel you are both in${channels.length ? ` (yours: ${channels.map((c) => '#' + c).join(', ')})` : ''}.`,
       '- Cards move Backlog → In progress → Review → Done. Only the owner or the Project Manager can approve a card. In projects that check merged work, an approved card is merged and goes to Verify, where Dev-Ops checks it on staging before it counts as Done; if the check fails, it comes back to the agent who built it.',
@@ -438,6 +505,7 @@ export class Runtime {
         : coding
         ? '- Work only inside your working directory. Commit your work with clear messages. Do not push: Crewline pushes your branch when you call submit_for_review. Run the project\'s tests or checks if it has them. If you are blocked or the card is unclear, say so in the card thread and stop.\n'
           + '- Change files with the Edit and Write tools, not with scripts that rewrite them. Keep shell commands simple: one command, or a short chain with &&.\n'
+          + '- When you start a card, call set_progress with your plan as 3 to 8 short steps, and call it again as you finish each one (the whole list each time). People follow the card on the board from it.\n'
           + (agent.shellAccess === 'full'
             ? '- You have full shell access inside your sandbox: any command you need, apart from git push and git remote.'
             : '- If a shell command is refused, only that command is refused, not the shell. Do it another way (the Edit tool, a simpler command), then carry on: commit, and run the tests. If you truly need commands that keep being refused, say so; the Project Manager can ask the owner for full shell access for you.')
@@ -945,6 +1013,23 @@ export class Runtime {
         'Reply in the card thread with what you did. Keep it short.',
       ].filter(Boolean).join('\n'),
     });
+  }
+
+  /** A run's steps are kept for 30 days. Checked about once an hour. */
+  private prunedAt = 0;
+  async pruneSteps(): Promise<number> {
+    if (Date.now() - this.prunedAt < 3600_000) return 0;
+    this.prunedAt = Date.now();
+    return this.store.pruneSteps(30);
+  }
+
+  /** The checklist an agent keeps for a card it is working on. Only the card's agent, or the lead, sets it. */
+  async setProgress(agent: Agent, card: Card, steps: { title: string; done: boolean }[]): Promise<string> {
+    if (!agent.isLead && card.who !== agent.id) throw new Error(`${card.id} isn't assigned to you, so its checklist isn't yours to change.`);
+    const subtasks = steps.map((s) => ({ t: String(s.title).replace(/\s+/g, ' ').trim().slice(0, 120), done: !!s.done })).filter((s) => s.t);
+    await this.store.updateCard(card.id, { subtasks });
+    const done = subtasks.filter((s) => s.done).length;
+    return `Saved: ${done} of ${subtasks.length} steps done.`;
   }
 
   /** Finished cards nobody has touched for the number of days in Settings move to the archive. */

@@ -133,6 +133,16 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'set_progress',
+    description: 'Keep the checklist for a card you are working on: your plan as short steps, each marked done or not. Call it when you start, and again as steps finish, always with the whole list. People see it as the card\'s progress.',
+    shape: {
+      card_id: cardId,
+      steps: z.array(z.object({ title: z.string().min(1).max(120).describe('One short step, like "Add the migration"'), done: z.boolean() })).min(1).max(12),
+    },
+    who: 'all',
+    handler: async (ctx, a) => ctx.runtime.setProgress(ctx.agent, await mustCard(ctx, a.card_id), a.steps),
+  },
+  {
     name: 'submit_for_review',
     description: 'Submit your finished, committed work on a card. Crewline pushes your branch and moves the card to Review for the Project Manager.',
     shape: {

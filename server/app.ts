@@ -639,6 +639,23 @@ export async function buildApp(cfg: Config): Promise<App> {
     return { run: await runtime.stop(id) };
   });
 
+  // What a run did, step by step.
+  app.get<{ Params: { id: string }; Querystring: { after?: string } }>('/api/runs/:id/steps', async (req) => {
+    const id = Number(req.params.id);
+    const run = Number.isInteger(id) && id > 0 ? await store.getRun(id) : null;
+    if (!run) throw new HttpError(404, "That run doesn't exist.");
+    const after = Number(req.query.after ?? 0);
+    return { steps: await store.runSteps(run.id, Number.isInteger(after) && after > 0 ? after : 0) };
+  });
+
+  // How the agents did: tokens, requests, runs and card flow.
+  app.get<{ Querystring: { days?: string; tz?: string } }>('/api/usage', async (req) => {
+    await need(req, 'settings.manage', 'see usage and analytics');
+    const days = [1, 7, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 7;
+    const tz = Number(req.query.tz ?? 0);
+    return { ...(await store.analytics(days, Number.isFinite(tz) ? Math.max(-840, Math.min(840, Math.round(tz))) : 0)), limits: await store.limits() };
+  });
+
   // ---------- live updates ----------
 
   app.get('/ws', { websocket: true }, async (socket, req) => {

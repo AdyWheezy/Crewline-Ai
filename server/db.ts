@@ -445,6 +445,58 @@ const MIGRATIONS: string[] = [
   `
   alter table cards add column if not exists merged_sha text;
   `,
+  // 27: what agents do, as it happens, and what it uses.
+  //   run_steps: each step of a run (what the agent said, each tool call and its result), for the live Agents view.
+  //   run_usage: tokens and requests per run and model. raw is the usage as Claude Code reported it for the session.
+  //   card_moves: every change of column, for how long cards wait and how often they come back from review.
+  //   cards.subtasks: the checklist the agent working a card keeps, shown as progress on the board.
+  `
+  create table run_steps (
+    id bigint generated always as identity primary key,
+    run_id integer not null,
+    seq integer not null,
+    kind text not null,
+    tool text,
+    body text not null default '',
+    ok boolean,
+    created_at timestamptz not null default now()
+  );
+  create index run_steps_run_idx on run_steps (run_id, id);
+  alter table runs add column last_step_at timestamptz;
+  alter table runs add column steps integer not null default 0;
+  create table run_usage (
+    id integer generated always as identity primary key,
+    run_id integer not null,
+    agent_id text not null,
+    project_id text,
+    card_id text,
+    session_id text,
+    model text not null,
+    input bigint not null default 0,
+    output bigint not null default 0,
+    cache_read bigint not null default 0,
+    cache_write bigint not null default 0,
+    requests integer not null default 0,
+    cost_usd double precision not null default 0,
+    raw jsonb,
+    created_at timestamptz not null default now()
+  );
+  create index run_usage_at_idx on run_usage (created_at);
+  create index run_usage_session_idx on run_usage (session_id, id);
+  create table card_moves (
+    id integer generated always as identity primary key,
+    card_id text not null,
+    project_id text not null,
+    from_col text,
+    to_col text not null,
+    at timestamptz not null default now()
+  );
+  create index card_moves_card_idx on card_moves (card_id, id);
+  create index card_moves_at_idx on card_moves (at);
+  insert into card_moves (card_id, project_id, from_col, to_col, at) select id, project_id, null, 'backlog', created_at from cards;
+  insert into card_moves (card_id, project_id, from_col, to_col, at) select id, project_id, 'backlog', col, updated_at from cards where col <> 'backlog';
+  alter table cards add column subtasks jsonb not null default '[]';
+  `,
 ];
 
 export async function migrate(db: Db): Promise<void> {

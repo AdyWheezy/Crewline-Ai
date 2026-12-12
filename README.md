@@ -26,13 +26,25 @@ A self-hosted workspace where you work with a team of AI agents. It's for one pe
 
 ![The card's diff, shown in the app](docs/screenshots/changes.png)
 
+**Watch the agents work.** Every agent has a live log of the commands it runs, the files it changes and what it says. Open one full size, or stop it.
+
+![The Agents view: a grid of live logs, one per agent](docs/screenshots/agents.png)
+
+**Go back over how a card was done.** Each card keeps its checklist and the steps of every run on it.
+
+![A card's Activity tab: the runs on the card and the steps of the one selected](docs/screenshots/activity.png)
+
+**See what it all used.** Tokens by model, agent and project, how runs ended, how long cards wait in each column, and your Claude plan's limits.
+
+![Analytics: tokens and runs per day, with totals and plan limits](docs/screenshots/analytics.png)
+
 **Shape your agents.** Each agent has its own model, instructions, skills and limits. Watch its runs, and stop one at any time.
 
-![An agent's profile: model, instructions, recent runs and open cards](docs/screenshots/agent.png)
+![An agent's profile: model, its last 7 days, instructions and recent runs](docs/screenshots/agent.png)
 
-**Light or dark,** following your system setting.
+**Dark or light.** Dark to start with; the sun at the top of the sidebar switches.
 
-![The board in dark mode](docs/screenshots/board-dark.png)
+![The board in the light look](docs/screenshots/board-light.png)
 
 **Contents**
 
@@ -356,6 +368,25 @@ Coding agents run Claude Code in "don't ask" mode: it refuses shell commands it 
 ### A browser for agents
 
 The Docker image includes Chromium, and every agent run gets a headless browser through [Playwright MCP](https://github.com/microsoft/playwright-mcp) (the `browser_*` tools). Agents use it to open pages or local files (a mockup in their card folder, through `file://`), click, type, read the console and take screenshots, which they see as images. It runs as the agent's own system user, so it can open only what that agent could already read. The browser profile is kept in memory, and screenshots go to the agent's home, not into the clone. Each agent has its own temp folder (`TMPDIR`), so no agent's browser files get in another's way. An agent that reviews a card without working on it, such as the Project Manager, gets a read-only checkout of the card's branch, so it can open the submitted work itself. To use a different browser, set `CREWLINE_BROWSER` to its path; set it to `off` to turn the browser off. Outside Docker, the browser is turned on when Chromium or Chrome is found in `/usr/bin`.
+
+### Watching agents work
+
+**Agents** (press `A`) shows every agent side by side, each with a live log of what it is doing: the commands it runs, the files it reads and edits, the tools it calls and what it says. Open one full size to follow it closely, and stop a run from its header. The logs are read-only, and a run's steps are kept for 30 days, so you can open a card's **Activity** tab later and see how the work was done. A run that shows nothing new for five minutes is marked *Quiet*: it may be on a long command, or stuck.
+
+Agents that write code keep a short checklist on their card. The board shows it as a progress bar, next to what the card is doing right now (Planning, Building, Reviewing, Needs you). A card opens in tabs: **Overview**, **Checklist**, **Activity** and, once it has a branch, **Changes** with the files changed and a coloured diff.
+
+### Analytics
+
+**Analytics** (press `U`) adds up what the agents used and got done over a day, a week, a month or 90 days:
+
+- tokens by kind (input, output, cache), requests, runs and how they ended, and cards finished
+- the same by model, by agent and by project
+- how long cards stay in each column, and how often work is sent back from review
+- your Claude plan's limits, as Claude Code last reported them
+
+Figures start from when this version is installed. Simulated agents use no tokens. The cost shown is what the same tokens would cost at API prices; on a Claude subscription you aren't billed that.
+
+Other keys: `B` or `K` board, `D` discussion, `N` new card. The sun or moon at the top of the sidebar switches between the dark and light look.
 
 ### Skills: design and other know-how for agents
 

@@ -91,6 +91,6 @@ function homeRun(agent: Agent): Run {
   return {
     id: 0, agentId: agent.id, cardId: null, scope: 'p:' + (agent.projectId ?? ''), parent: null, kind: 'chat', task: '',
     status: 'running', sessionId: null, model: 'remote', requestedBy: null, turns: null, error: null, summary: null,
-    created: Date.now(), started: Date.now(), ended: null, origin: null, hops: 0,
+    created: Date.now(), started: Date.now(), ended: null, origin: null, hops: 0, lastStep: null, steps: 0,
   };
 }

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Config } from './config.ts';
 import type { ToolDef } from './agentTools.ts';
-import type { Agent } from './store.ts';
+import type { Agent, Usage } from './store.ts';
 import type { Identity } from './sandbox.ts';
 import type { RunSkill } from './skills.ts';
 
@@ -36,14 +36,71 @@ export type RunInput = {
   signal: AbortSignal;
   /** Skills turned on for this agent: skills-only plugin folders, and any environment their scripts read. */
   skills?: RunSkill[];
+  /** Told about each thing the agent does, as it happens. */
+  onStep?: (step: StepInput) => void;
+  /** Told where the Claude plan's limits stand, when Claude Code says. */
+  onLimit?: (limit: { type: string; status: string; used: number | null; resets: number | null }) => void;
 };
+
+/** One thing an agent did: something it said, a tool it called (text is the call, in short), or the tool's answer. */
+export type StepInput = { kind: 'text' | 'tool' | 'result' | 'note'; tool?: string; text: string; ok?: boolean };
 
 export type RunOutput = {
   sessionId: string | null;
   result: string;
   turns: number;
   error: string | null;
+  /**
+   * What the run used, per model: counted from the replies as they arrived, and (reported) what Claude Code said
+   * at the end, which for a resumed session may cover the session's earlier runs too.
+   */
+  usage?: { counted: Usage[]; reported: Usage[] };
 };
+
+const STEP_TEXT = 4000;
+const STEP_CALL = 1200;
+const STEP_RESULT = 2400;
+const clip = (s: string, max: number) => (s.length > max ? s.slice(0, max) + `\n… (${s.length - max} more characters)` : s);
+
+/** A tool call in one or two lines: the command, the file, the pattern, or the arguments that matter. */
+export function describeCall(name: string, input: Record<string, unknown>, cwd = ''): { tool: string; text: string } {
+  const rel = (p: unknown) => { const v = String(p ?? ''); return cwd && v.startsWith(cwd) ? v.slice(cwd.length).replace(/^[\\/]+/, '') || '.' : v; };
+  const tool = name.replace(/^mcp__crewline__/, '').replace(/^mcp__browser__/, '');
+  const one = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
+  let text: string;
+  switch (name) {
+    case 'Bash': text = String(input.command ?? ''); break;
+    case 'Read': text = rel(input.file_path) + (input.offset ? ` (from line ${input.offset})` : ''); break;
+    case 'Write': text = rel(input.file_path) + (typeof input.content === 'string' ? ` (${input.content.split('\n').length} lines)` : ''); break;
+    case 'Edit': text = rel(input.file_path); break;
+    case 'Glob': text = one(input.pattern) + (input.path ? ` in ${rel(input.path)}` : ''); break;
+    case 'Grep': text = one(input.pattern) + (input.path ? ` in ${rel(input.path)}` : '') + (input.glob ? ` (${one(input.glob)})` : ''); break;
+    case 'WebSearch': text = one(input.query); break;
+    case 'WebFetch': text = one(input.url); break;
+    case 'Skill': text = one(input.skill) + (input.args ? ' ' + one(input.args) : ''); break;
+    case 'TodoWrite': {
+      const todos = Array.isArray(input.todos) ? (input.todos as { content?: string; status?: string }[]) : [];
+      text = todos.map((t) => `${t.status === 'completed' ? '[x]' : t.status === 'in_progress' ? '[>]' : '[ ]'} ${one(t.content)}`).join('\n');
+      break;
+    }
+    default: {
+      // Crewline's own tools, the browser's, and anything else: the arguments, shortest first.
+      const parts = Object.entries(input ?? {}).filter(([, v]) => v !== undefined && v !== null && v !== '')
+        .map(([k, v]) => `${k}: ${typeof v === 'string' ? one(v) : JSON.stringify(v)}`).sort((a, b) => a.length - b.length);
+      text = parts.join('\n');
+    }
+  }
+  return { tool, text: clip(text, STEP_CALL) };
+}
+
+/** A tool's answer as text: images and other blocks are named, not kept. */
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map((b: { type?: string; text?: string }) => (b?.type === 'text' ? String(b.text ?? '') : b?.type ? `[${b.type}]` : '')).filter(Boolean).join('\n');
+}
+
+const usageOf = (model: string): Usage => ({ model, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, requests: 0, cost: 0 });
 
 export interface AgentRunner {
   readonly name: string;
@@ -164,6 +221,10 @@ export class ClaudeRunner implements AgentRunner {
     let result = '';
     let turns = 0;
     let error: string | null = null;
+    const step = (s: StepInput) => { try { input.onStep?.(s); } catch { /* watching never stops the work */ } };
+    // Each reply from the model arrives as one message per block, all with the reply's id and usage: counted once.
+    const replies = new Map<string, { model: string; input: number; output: number; cacheRead: number; cacheWrite: number }>();
+    let reported: Usage[] = [];
     const q = query({
       prompt: input.prompt,
       options: {
@@ -191,7 +252,40 @@ export class ClaudeRunner implements AgentRunner {
     try {
       for await (const message of q) {
         if (message.type === 'system' && message.subtype === 'init') sessionId = message.session_id;
+        if (message.type === 'assistant') {
+          const m = message.message as unknown as { id?: string; model?: string; usage?: Record<string, number | null | undefined>; content?: unknown };
+          if (m.id && m.usage && m.model && m.model !== '<synthetic>') {
+            const seen = replies.get(m.id);
+            const n = (k: string) => Number(m.usage![k] ?? 0) || 0;
+            replies.set(m.id, {
+              model: m.model, input: Math.max(seen?.input ?? 0, n('input_tokens')), output: Math.max(seen?.output ?? 0, n('output_tokens')),
+              cacheRead: Math.max(seen?.cacheRead ?? 0, n('cache_read_input_tokens')), cacheWrite: Math.max(seen?.cacheWrite ?? 0, n('cache_creation_input_tokens')),
+            });
+          }
+          for (const b of (Array.isArray(m.content) ? m.content : []) as { type?: string; text?: string; name?: string; input?: Record<string, unknown> }[]) {
+            if (b.type === 'text' && b.text?.trim()) step({ kind: 'text', text: clip(b.text.trim(), STEP_TEXT) });
+            else if (b.type === 'tool_use' && b.name) step({ kind: 'tool', ...describeCall(b.name, b.input ?? {}, input.cwd) });
+          }
+        }
+        if ((message as { type: string }).type === 'rate_limit_event') {
+          const info = (message as unknown as { rate_limit_info?: { status?: string; resetsAt?: number; rateLimitType?: string; utilization?: number } }).rate_limit_info;
+          if (info?.rateLimitType) {
+            // Claude Code gives the reset time in seconds, and how much is used as a fraction or a percentage.
+            const used = typeof info.utilization === 'number' ? (info.utilization > 1 ? info.utilization / 100 : info.utilization) : null;
+            try { input.onLimit?.({ type: info.rateLimitType, status: info.status ?? 'allowed', used, resets: info.resetsAt ? (info.resetsAt < 1e12 ? info.resetsAt * 1000 : info.resetsAt) : null }); } catch { /* a reading, never a reason to stop */ }
+          }
+        }
+        if (message.type === 'user') {
+          const content = (message.message as { content?: unknown }).content;
+          for (const b of (Array.isArray(content) ? content : []) as { type?: string; content?: unknown; is_error?: boolean }[]) {
+            if (b.type === 'tool_result') step({ kind: 'result', text: clip(resultText(b.content).trim(), STEP_RESULT), ok: !b.is_error });
+          }
+        }
         if (message.type === 'result') {
+          const perModel = (message as { modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number; cacheReadInputTokens?: number; cacheCreationInputTokens?: number; costUSD?: number }> }).modelUsage ?? {};
+          reported = Object.entries(perModel).map(([model, u]) => ({
+            model, input: u.inputTokens ?? 0, output: u.outputTokens ?? 0, cacheRead: u.cacheReadInputTokens ?? 0, cacheWrite: u.cacheCreationInputTokens ?? 0, requests: 0, cost: u.costUSD ?? 0,
+          }));
           sessionId = message.session_id;
           turns = message.num_turns;
           if (message.subtype === 'success' && !message.is_error) result = message.result;
@@ -201,7 +295,13 @@ export class ClaudeRunner implements AgentRunner {
     } catch (err) {
       error = input.signal.aborted ? 'Stopped.' : err instanceof Error ? err.message : String(err);
     }
-    return { sessionId, result, turns, error };
+    const counted = new Map<string, Usage>();
+    for (const r of replies.values()) {
+      const u = counted.get(r.model) ?? usageOf(r.model);
+      u.input += r.input; u.output += r.output; u.cacheRead += r.cacheRead; u.cacheWrite += r.cacheWrite; u.requests += 1;
+      counted.set(r.model, u);
+    }
+    return { sessionId, result, turns, error, usage: { counted: [...counted.values()], reported } };
   }
 
   /** Only what Claude Code needs. The server's own secrets (database, GitHub) are not passed on. */
@@ -305,6 +405,20 @@ export class SimulatedRunner implements AgentRunner {
       const t = setTimeout(resolve, ms * this.speed);
       input.signal.addEventListener('abort', () => { clearTimeout(t); reject(new Error('Stopped.')); }, { once: true });
     });
+    // The same trail a real agent leaves: each Crewline tool it calls, and what came back.
+    const call = input.call;
+    input = { ...input, call: async (name, args) => {
+      input.onStep?.({ kind: 'tool', ...describeCall('mcp__crewline__' + name, args) });
+      try {
+        const out = await call(name, args);
+        input.onStep?.({ kind: 'result', text: clip(out, STEP_RESULT), ok: true });
+        return out;
+      } catch (err) {
+        input.onStep?.({ kind: 'result', text: err instanceof Error ? err.message : String(err), ok: false });
+        throw err;
+      }
+    } };
+    input.onStep?.({ kind: 'text', text: 'Reading the task. (simulated)' });
     try {
       await wait(1200);
       const text = input.task;
@@ -372,13 +486,17 @@ export class SimulatedRunner implements AgentRunner {
         return done('');
       }
       if (input.cardId && (input.kind === 'work' || input.kind === 'changes')) {
+        const PLAN = ['Read the card and the code around it', 'Make the change', 'Check it over', 'Submit for review'];
+        await input.call('set_progress', { card_id: input.cardId, steps: PLAN.map((title, i) => ({ title, done: i < 1 })) }).catch(() => {});
         if (input.canWrite && existsSync(path.join(input.cwd, '.git'))) {
           const note = `# ${input.cardId}\n\n${text}\n\nWorked on by ${input.agent.name} (simulated) at ${new Date().toISOString()}.\n`;
           await simulatedCommit(input.cwd, input.identity, `${input.cardId}.md`, note, `${input.cardId}: ${titleFrom(text)}`);
         }
         await wait(800);
+        await input.call('set_progress', { card_id: input.cardId, steps: PLAN.map((title, i) => ({ title, done: i < 2 })) }).catch(() => {});
         await input.call('post_message', { card_id: input.cardId, text: 'First pass is done. Checking it over before I submit.' });
         await wait(800);
+        await input.call('set_progress', { card_id: input.cardId, steps: PLAN.map((title) => ({ title, done: true })) }).catch(() => {});
         await input.call('submit_for_review', { card_id: input.cardId, summary: `Simulated work for ${input.cardId}: ${titleFrom(text)}.` });
         return done('');
       }

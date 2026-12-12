@@ -16,7 +16,18 @@ export type Card = {
   archived: number | null;
   /** While a merged card is in Verify, the agent or person who built it (the card is with Dev-Ops then). */
   builtBy: string | null;
+  /** When the card last changed. */
+  updated: number;
+  /** The checklist the agent working the card keeps: its plan, ticked off as it goes. */
+  subtasks: Subtask[];
 };
+export type Subtask = { t: string; done: boolean };
+/** One of the Claude plan's limits: how much of it is used (0 to 1, when known), and when it starts over. */
+export type Limit = { type: string; status: string; used: number | null; resets: number | null; at: number };
+/** One thing an agent did in a run: something it said, a tool it called, or what the tool answered. */
+export type RunStep = { id: number; runId: number; seq: number; kind: 'text' | 'tool' | 'result' | 'note'; tool: string | null; text: string; ok: boolean | null; ts: number };
+/** What one run used of one model. */
+export type Usage = { model: string; input: number; output: number; cacheRead: number; cacheWrite: number; requests: number; cost: number };
 export type Agent = {
   id: string; name: string; ini: string; role: string; model: string; status: string; task: string | null;
   paused: boolean; instructions: string; reportsTo: string | null; isLead: boolean; canCode: boolean;
@@ -61,6 +72,8 @@ export type Run = {
   origin: string | null;
   /** How many agent-to-agent messages deep this run is. */
   hops: number;
+  /** When the agent last did something in this run, and how many steps it has taken. */
+  lastStep: number | null; steps: number;
 };
 export type Settings = typeof DEFAULT_SETTINGS;
 
@@ -96,7 +109,9 @@ const toCard = (r: Row): Card => ({
   tags: r.tags ?? [], approvedBy: r.approved_by ?? null, created: ms(r.created_at),
   branch: r.branch ?? null, needsHuman: !!r.needs_human, reviewNote: r.review_note ?? '', flagReason: r.flag_reason ?? '',
   submittedSha: r.submitted_sha ?? null, mergedSha: r.merged_sha ?? null, archived: msOrNull(r.archived_at), builtBy: r.built_by ?? null,
+  updated: ms(r.updated_at ?? r.created_at), subtasks: Array.isArray(r.subtasks) ? r.subtasks : [],
 });
+const toStep = (r: Row): RunStep => ({ id: Number(r.id), runId: r.run_id, seq: r.seq, kind: r.kind, tool: r.tool ?? null, text: r.body, ok: r.ok ?? null, ts: ms(r.created_at) });
 const toAgent = (r: Row): Agent => ({
   id: r.id, name: r.name, ini: r.initials, role: r.role, model: r.model, status: r.status, task: r.task ?? null,
   paused: r.paused, instructions: r.instructions ?? '', reportsTo: r.reports_to ?? null, isLead: !!r.is_lead,
@@ -133,7 +148,7 @@ const toRun = (r: Row): Run => ({
   task: r.task, status: r.status, sessionId: r.session_id ?? null, model: r.model ?? null, requestedBy: r.requested_by ?? null,
   turns: r.turns ?? null, error: r.error ?? null, summary: r.summary ?? null,
   created: ms(r.created_at), started: msOrNull(r.started_at), ended: msOrNull(r.ended_at),
-  origin: r.origin ?? null, hops: r.hops ?? 0,
+  origin: r.origin ?? null, hops: r.hops ?? 0, lastStep: msOrNull(r.last_step_at), steps: r.steps ?? 0,
 });
 
 /** Builds "a = $2, b = $3" from a patch whose keys are column names. */
@@ -547,22 +562,28 @@ export class Store {
       [id, input.projectId, input.title, input.desc ?? '', input.col, input.who, JSON.stringify(input.tags ?? []), input.createdBy],
     );
     const card = toCard(rows[0]);
+    await this.db.query('insert into card_moves (card_id, project_id, from_col, to_col) values ($1, $2, null, $3)', [card.id, card.p, card.col]);
     this.hub.broadcast({ type: 'card', card });
     return card;
   }
 
   async updateCard(
     id: string,
-    patch: Partial<{ col: string; who: string | null; title: string; desc: string; approvedBy: string | null; branch: string | null; needsHuman: boolean; reviewNote: string; flagReason: string; builtBy: string | null; submittedSha: string | null; mergedSha: string | null }>,
+    patch: Partial<{ col: string; who: string | null; title: string; desc: string; approvedBy: string | null; branch: string | null; needsHuman: boolean; reviewNote: string; flagReason: string; builtBy: string | null; submittedSha: string | null; mergedSha: string | null; subtasks: Subtask[] }>,
   ): Promise<Card | null> {
     const { sql, values } = setClause({
       col: patch.col, who: patch.who, title: patch.title, description: patch.desc, approved_by: patch.approvedBy,
       branch: patch.branch, needs_human: patch.needsHuman, review_note: patch.reviewNote, flag_reason: patch.flagReason, built_by: patch.builtBy,
       submitted_sha: patch.submittedSha, merged_sha: patch.mergedSha,
+      subtasks: patch.subtasks === undefined ? undefined : JSON.stringify(patch.subtasks),
     });
     if (!sql) return this.getCard(id);
-    let rows = await this.db.query(`update cards set ${sql}, updated_at = now() where id = $1 returning *`, [id, ...values]);
+    // The subquery reads the row as it was before this update: the column the card is leaving.
+    let rows = await this.db.query(`update cards set ${sql}, updated_at = now() where id = $1 returning *, (select col from cards where id = $1) as old_col`, [id, ...values]);
     if (!rows[0]) return null;
+    if (rows[0].old_col !== rows[0].col) {
+      await this.db.query('insert into card_moves (card_id, project_id, from_col, to_col) values ($1, $2, $3, $4)', [id, rows[0].project_id, rows[0].old_col, rows[0].col]);
+    }
     // A card that is reopened comes back out of the archive.
     if (rows[0].archived_at && rows[0].col !== 'done') rows = await this.db.query('update cards set archived_at = null where id = $1 returning *', [id]);
     const card = toCard(rows[0]);
@@ -605,7 +626,9 @@ export class Store {
     const ids = (await this.db.query<{ id: number }>('select id from messages where scope = $1', ['card:' + cardId])).map((r) => r.id);
     await this.db.query('delete from notifications where card_id = $1', [cardId]);
     await this.db.query('delete from messages where scope = $1', ['card:' + cardId]);
+    await this.db.query('delete from run_steps where run_id in (select id from runs where card_id = $1)', [cardId]);
     await this.db.query('delete from runs where card_id = $1', [cardId]);
+    await this.db.query('delete from card_moves where card_id = $1', [cardId]);
     await this.db.query('update ssh_requests set card_id = null where card_id = $1', [cardId]);
     await this.db.query('delete from cards where id = $1', [cardId]);
     this.hub.broadcast({ type: 'card-removed', id: cardId, messages: ids });
@@ -758,6 +781,145 @@ export class Store {
     const run = toRun(rows[0]);
     this.hub.broadcast({ type: 'run', run });
     return run;
+  }
+
+  // ---- what a run did, and what it used ----
+
+  /** Saves one step of a run and shows it to the people watching. */
+  async addRunStep(run: { id: number; scope: string }, seq: number, step: { kind: RunStep['kind']; tool?: string | null; text: string; ok?: boolean | null }): Promise<RunStep> {
+    const rows = await this.db.query(
+      'insert into run_steps (run_id, seq, kind, tool, body, ok) values ($1, $2, $3, $4, $5, $6) returning *',
+      [run.id, seq, step.kind, step.tool ?? null, step.text, step.ok ?? null],
+    );
+    const saved = toStep(rows[0]);
+    this.hub.broadcast({ type: 'run-step', step: saved });
+    return saved;
+  }
+
+  /** Notes on the run how far it has come, so a run that has gone quiet can be told from one that is busy. */
+  async touchRun(id: number, steps: number): Promise<void> {
+    const rows = await this.db.query('update runs set last_step_at = now(), steps = $2 where id = $1 returning *', [id, steps]);
+    if (!rows[0]) return;
+    const run = toRun(rows[0]);
+    this.hub.broadcast({ type: 'run', run });
+  }
+
+  async runSteps(runId: number, after = 0, limit = 2000): Promise<RunStep[]> {
+    // The newest steps, oldest first.
+    const rows = await this.db.query('select * from (select * from run_steps where run_id = $1 and id > $2 order by id desc limit $3) s order by id', [runId, after, limit]);
+    return rows.map(toStep);
+  }
+
+  /** Steps are for watching work and looking back at recent runs: older ones are dropped. Returns how many. */
+  async pruneSteps(olderThanDays: number): Promise<number> {
+    const rows = await this.db.query<{ n: number }>(
+      `with gone as (delete from run_steps where created_at < now() - make_interval(days => $1) returning 1) select count(*)::int as n from gone`,
+      [olderThanDays],
+    );
+    return rows[0]?.n ?? 0;
+  }
+
+  /**
+   * Where the Claude plan's limits stand, as Claude Code last reported them: one entry per limit (the 5-hour one,
+   * the weekly ones). Kept beside the settings; it is a reading, not something anyone sets.
+   */
+  async limits(): Promise<Limit[]> {
+    const rows = await this.db.query<{ value: Limit[] }>(`select value from settings where key = 'claudeLimits'`);
+    return Array.isArray(rows[0]?.value) ? rows[0].value : [];
+  }
+
+  async noteLimit(limit: Limit): Promise<void> {
+    const all = (await this.limits()).filter((l) => l.type !== limit.type);
+    all.push(limit);
+    await this.db.query(`insert into settings (key, value) values ('claudeLimits', $1::jsonb) on conflict (key) do update set value = excluded.value`, [JSON.stringify(all)]);
+  }
+
+  /** What Claude Code last reported for a session and model, to tell a resumed session's totals from one run's. */
+  async lastUsageRaw(sessionId: string, model: string): Promise<Usage | null> {
+    const rows = await this.db.query<{ raw: Usage | null }>('select raw from run_usage where session_id = $1 and model = $2 and raw is not null order by id desc limit 1', [sessionId, model]);
+    return rows[0]?.raw ?? null;
+  }
+
+  async addUsage(run: Run, projectId: string | null, sessionId: string | null, usage: Usage, raw: Usage | null): Promise<void> {
+    await this.db.query(
+      `insert into run_usage (run_id, agent_id, project_id, card_id, session_id, model, input, output, cache_read, cache_write, requests, cost_usd, raw)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)`,
+      [run.id, run.agentId, projectId, run.cardId, sessionId, usage.model, Math.round(usage.input), Math.round(usage.output), Math.round(usage.cacheRead), Math.round(usage.cacheWrite), Math.round(usage.requests), usage.cost, raw ? JSON.stringify(raw) : null],
+    );
+  }
+
+  /**
+   * How the agents did over the last days: tokens and requests by day, model, agent and project, how runs ended,
+   * and how cards moved across the board. tzMinutes is the viewer's offset from UTC (as Date.getTimezoneOffset gives it),
+   * so days start at their midnight.
+   */
+  async analytics(days: number, tzMinutes = 0) {
+    const since = new Date(Date.now() - days * 86400_000);
+    const day = (col: string) => `to_char((${col} at time zone 'UTC') - make_interval(mins => $2), 'YYYY-MM-DD')`;
+    const sums = `coalesce(sum(input), 0)::float8 as input, coalesce(sum(output), 0)::float8 as output, coalesce(sum(cache_read), 0)::float8 as cache_read,
+      coalesce(sum(cache_write), 0)::float8 as cache_write, coalesce(sum(requests), 0)::float8 as requests, coalesce(sum(cost_usd), 0)::float8 as cost`;
+    const ended = `count(*) filter (where status = 'done')::int as done, count(*) filter (where status = 'failed')::int as failed, count(*) filter (where status = 'stopped')::int as stopped`;
+    // A run's project: its card's, or the project it was asked in.
+    const runProject = `coalesce((select c.project_id from cards c where c.id = r.card_id), case when r.scope like 'p:%' then substr(r.scope, 3) end)`;
+    const finished = `r.status in ('done', 'failed', 'stopped') and r.ended_at >= $1`;
+    const avgMs = `coalesce(avg(extract(epoch from (r.ended_at - r.started_at))) filter (where r.started_at is not null), 0)::float8 * 1000 as avg_ms`;
+    const [usageDay, usageModel, usageAgent, usageProject, runsDay, runsAgent, runsProject, doneCards, flow, rework] = await Promise.all([
+      this.db.query<Row>(`select ${day('created_at')} as day, ${sums} from run_usage where created_at >= $1 group by 1 order by 1`, [since, tzMinutes]),
+      this.db.query<Row>(`select model, ${sums}, count(distinct run_id)::int as runs from run_usage where created_at >= $1 group by model order by sum(input + output + cache_read + cache_write) desc`, [since]),
+      this.db.query<Row>(`select agent_id, ${sums} from run_usage where created_at >= $1 group by agent_id`, [since]),
+      this.db.query<Row>(`select project_id, ${sums} from run_usage where created_at >= $1 group by project_id`, [since]),
+      this.db.query<Row>(`select ${day('r.ended_at')} as day, ${ended} from runs r where ${finished} group by 1 order by 1`, [since, tzMinutes]),
+      this.db.query<Row>(`select r.agent_id, count(*)::int as runs, ${ended}, ${avgMs} from runs r where ${finished} group by r.agent_id`, [since]),
+      this.db.query<Row>(`select ${runProject} as project_id, count(*)::int as runs, ${ended} from runs r where ${finished} group by 1`, [since]),
+      // Each card that reached Done in the period, once: who built it and how long it took from being created.
+      this.db.query<Row>(
+        `select c.id, c.project_id, coalesce(c.built_by, c.who) as who, extract(epoch from (d.at - c.created_at))::float8 * 1000 as ms
+           from (select card_id, min(at) as at from card_moves where to_col = 'done' and at >= $1 group by card_id) d
+           join cards c on c.id = d.card_id`, [since]),
+      this.db.query<Row>(
+        `select from_col as col, avg(extract(epoch from (at - prev_at)))::float8 * 1000 as avg_ms, count(*)::int as n
+           from (select *, lag(at) over (partition by card_id order by id) as prev_at from card_moves) m
+          where from_col is not null and prev_at is not null and at >= $1 group by from_col`, [since]),
+      this.db.query<{ reviewed: number; rework: number }>(
+        `select count(*) filter (where to_col = 'review')::int as reviewed,
+                count(*) filter (where from_col in ('review', 'verify') and to_col = 'doing')::int as rework
+           from card_moves where at >= $1`, [since]),
+    ]);
+    const tokens = (r: Row) => ({ input: r.input, output: r.output, cacheRead: r.cache_read, cacheWrite: r.cache_write, total: r.input + r.output + r.cache_read + r.cache_write, requests: r.requests, cost: r.cost });
+    const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, requests: 0, cost: 0 };
+    const add = (a: typeof none, b: typeof none) => ({ input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite, total: a.total + b.total, requests: a.requests + b.requests, cost: a.cost + b.cost });
+    const byKey = <T>(rows: Row[], key: string, value: (r: Row) => T) => new Map<string, T>(rows.map((r) => [String(r[key] ?? ''), value(r)]));
+    const count = (r?: Row) => ({ runs: r?.runs ?? 0, done: r?.done ?? 0, failed: r?.failed ?? 0, stopped: r?.stopped ?? 0 });
+
+    const dayKeys = [...new Set([...usageDay.map((r) => r.day as string), ...runsDay.map((r) => r.day as string)])].sort();
+    const uDay = byKey(usageDay, 'day', tokens), rDay = byKey(runsDay, 'day', (r) => r);
+    const uAgent = byKey(usageAgent, 'agent_id', tokens), rAgent = byKey(runsAgent, 'agent_id', (r) => r);
+    const uProject = byKey(usageProject, 'project_id', tokens), rProject = byKey(runsProject, 'project_id', (r) => r);
+    const doneBy = (key: 'who' | 'project_id') => { const m = new Map<string, number>(); for (const c of doneCards) m.set(String(c[key] ?? ''), (m.get(String(c[key] ?? '')) ?? 0) + 1); return m; };
+    const doneAgent = doneBy('who'), doneProject = doneBy('project_id');
+    const totalRuns = runsAgent.reduce((a, r) => ({ runs: a.runs + r.runs, done: a.done + r.done, failed: a.failed + r.failed, stopped: a.stopped + r.stopped, ms: a.ms + r.avg_ms * r.runs }), { runs: 0, done: 0, failed: 0, stopped: 0, ms: 0 });
+    return {
+      days, since: since.getTime(),
+      totals: {
+        ...[...uAgent.values()].reduce(add, none),
+        runs: totalRuns.runs, done: totalRuns.done, failed: totalRuns.failed, stopped: totalRuns.stopped,
+        avgRunMs: totalRuns.runs ? totalRuns.ms / totalRuns.runs : 0,
+        cardsDone: doneCards.length,
+        avgCardMs: doneCards.length ? doneCards.reduce((a, c) => a + Math.max(0, c.ms), 0) / doneCards.length : 0,
+      },
+      daily: dayKeys.map((d) => ({ day: d, ...(uDay.get(d) ?? none), done: rDay.get(d)?.done ?? 0, failed: rDay.get(d)?.failed ?? 0, stopped: rDay.get(d)?.stopped ?? 0 })),
+      byModel: usageModel.map((r) => ({ model: r.model as string, ...tokens(r), runs: r.runs as number })),
+      byAgent: [...new Set([...uAgent.keys(), ...rAgent.keys()])].map((id) => ({
+        agentId: id, ...count(rAgent.get(id)), avgMs: rAgent.get(id)?.avg_ms ?? 0, ...(uAgent.get(id) ?? none), cardsDone: doneAgent.get(id) ?? 0,
+      })).sort((a, b) => b.total - a.total || b.runs - a.runs),
+      byProject: [...new Set([...uProject.keys(), ...rProject.keys()])].map((id) => ({
+        projectId: id || null, ...count(rProject.get(id)), ...(uProject.get(id) ?? none), cardsDone: doneProject.get(id) ?? 0,
+      })).sort((a, b) => b.total - a.total || b.runs - a.runs),
+      flow: {
+        columns: COLUMNS.filter((c) => c !== 'done').map((c) => { const r = flow.find((f) => f.col === c); return { col: c, avgMs: r?.avg_ms ?? 0, n: r?.n ?? 0 }; }),
+        reviewed: rework[0]?.reviewed ?? 0, rework: rework[0]?.rework ?? 0,
+      },
+    };
   }
 
   /** Runs that were in flight when the server stopped can't be continued. Remote agents' runs carry on. */

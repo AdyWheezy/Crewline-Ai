@@ -25,6 +25,15 @@ const I = {
   chat: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>',
   gear: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
 };
+Object.assign(I, {
+  expand: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6"/></svg>',
+  shrink: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10h-6V4M4 14h6v6M14 10l6-6M10 14l-6 6"/></svg>',
+  term: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8l4 4-4 4M12 16h7"/></svg>',
+  chart: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>',
+  sun: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  moon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>',
+  clock: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+});
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const later = (ms, fn) => setTimeout(fn, ms);
@@ -58,9 +67,14 @@ let mode = 'loading';          // loading | auth | live
 let online = new Set();
 let connected = false;
 const auth = { view: 'login', setup: false, reset: '', err: '', busy: false, vals: {} };
-const ui = { opsMsg: {}, pickAgents: new Set(), checksMsg: null, activity: { data: null, err: '' }, drawer: null, drafts: {}, pick: {}, sideOpen: false, adding: false, dragging: null, pending: false, keyTouched: false, formErr: '', armed: null, diff: null, repoMsg: null };
+const ui = { opsMsg: {}, pickAgents: new Set(), checksMsg: null, activity: { data: null, err: '' }, drawer: null, drafts: {}, pick: {}, sideOpen: false, adding: false, dragging: null, pending: false, keyTouched: false, formErr: '', armed: null, diff: null, repoMsg: null, onlyWorking: false, usage: { days: 7, data: null, err: '', loading: false, at: 0 }, week: { data: null, loading: false, at: 0 }, chartTable: {} };
 let view = { kind: 'auto' };
 try { const v = JSON.parse(localStorage.getItem('crewline-view') || 'null'); if (v && v.kind) view = v; } catch (e) {}
+/** Dark unless this browser was switched to light. */
+let theme = 'dark';
+try { if (localStorage.getItem('crewline-theme') === 'light') theme = 'light'; } catch (e) {}
+function applyTheme() { document.documentElement.dataset.theme = theme; }
+applyTheme();
 function saveView() { try { localStorage.setItem('crewline-view', JSON.stringify(view)); } catch (e) {} }
 const isOwner = () => ME && ME === D.ownerId;
 /** What the signed-in person may do. The server enforces the same rules; this only decides what to show. */
@@ -112,7 +126,7 @@ function connect() {
   ws.onopen = () => {
     const again = retry > 0;
     connected = true; retry = 0;
-    if (again) loadState().catch(() => {});   // catch up on anything missed while offline
+    if (again) { for (const e of STEPS.values()) { e.loaded = false; e.failed = false; } loadState().catch(() => {}); }   // catch up on anything missed while offline
     scheduleRender();
   };
   ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch (err) {} };
@@ -148,6 +162,7 @@ function onEvent(ev) {
       break;
     case 'channel': D.channels[ev.channel.id] = ev.channel; break;
     case 'agent': D.agents[ev.agent.id] = ev.agent; break;
+    case 'run-step': stepArrived(ev.step); return;
     case 'run': D.runs.set(ev.run.id, ev.run); break;
     case 'settings': D.settings = ev.settings; loadState().catch(() => {}); break;
     case 'presence': online = new Set(ev.online); break;
@@ -363,7 +378,8 @@ function agentLine(a) {
 function renderSide() {
   const ags = agentList(), lead = leadAgent();
   const running = [...D.runs.values()].filter((r) => r.status === 'running').length;
-  let h = `<div class="ws"><div class="ws-mark" aria-hidden="true"></div><div><div class="ws-name">Crewline</div><div class="ws-sub">${ags.length} agents${running ? ` · ${running} running` : ''}</div></div>${bellHTML()}</div><div class="side-scroll" data-scroll="side">`;
+  let h = `<div class="ws"><div class="ws-mark" aria-hidden="true"></div><div><div class="ws-name">Crewline</div><div class="ws-sub">${ags.length} agents${running ? ` · ${running} running` : ''}</div></div><button class="bell theme-btn" data-act="theme" aria-label="Switch to the ${theme === 'dark' ? 'light' : 'dark'} theme" title="${theme === 'dark' ? 'Light' : 'Dark'} theme">${theme === 'dark' ? I.sun : I.moon}</button>${bellHTML()}</div><div class="side-scroll" data-scroll="side">`;
+  h += `<div class="nav-h"><span>Workspace</span></div><button class="nav${view.kind === 'agents' ? ' active' : ''}" data-nav="agents"><span class="nav-ico">${I.term}</span><span class="nav-label">Agents</span>${running ? `<span class="nav-live" title="${running} running">${running}</span>` : ''}<kbd class="nav-kbd">A</kbd></button>${canDo('settings.manage') ? `<button class="nav${view.kind === 'usage' ? ' active' : ''}" data-nav="usage"><span class="nav-ico">${I.chart}</span><span class="nav-label">Analytics</span><kbd class="nav-kbd">U</kbd></button>` : ''}`;
   if (D.agentMode !== 'claude') h += `<div class="mode-note">Agents are simulated. ${canDo('settings.manage') ? 'Add your Claude Code token to run them for real.' : ''}</div>`;
   h += `<div class="nav-h"><span>Projects</span>${canDo('workspace.write') ? '<button class="nav-add" data-nav="new-project" aria-label="New project" title="New project">+</button>' : ''}</div>`;
   const pl = projectList();
@@ -385,7 +401,7 @@ function renderSide() {
   ags.forEach((a) => branch(a, 0)); // anything left by a loop in who reports to whom
   if (canDo('agents.manage')) h += `<button class="nav nav-invite" data-act="new-remote"><span class="nav-plus" aria-hidden="true">+</span><span class="nav-label">Invite remote agent</span></button>`;
   const me = person(ME);
-  h += `</div><div class="side-foot"><div class="me-row">${avatar(me, 'sm')}<span class="me-name">${esc(me.full)}</span><span class="role-chip r-${esc(D.myRole)}">${esc(me.role)}</span></div>
+  h += `</div>${canDo('workspace.write') && pl.length ? `<div class="side-cta"><button class="cta" data-act="new-card"><span aria-hidden="true">+</span> New card<kbd>N</kbd></button></div>` : ''}<div class="side-foot"><div class="me-row">${avatar(me, 'sm')}<span class="me-name">${esc(me.full)}</span><span class="role-chip r-${esc(D.myRole)}">${esc(me.role)}</span></div>
     <div class="foot-actions">${canDo('settings.manage') ? `<button class="ghost${view.kind === 'settings' ? ' on' : ''}" data-nav="settings">Settings</button><button class="ghost${view.kind === 'skills' ? ' on' : ''}" data-nav="skills">Skills</button>` : ''}${canDo('settings.manage') ? `<button class="ghost${view.kind === 'activity' ? ' on' : ''}" data-nav="activity">Activity</button>` : ''}${canDo('ops.manage') ? `<button class="ghost${view.kind === 'ops' ? ' on' : ''}" data-nav="ops">Machines${pendingRequests().length ? ` <span class="ping">${pendingRequests().length}</span>` : ''}</button>` : ''}<button class="ghost" data-act="logout">Sign out</button></div>
     <div class="sync${connected ? '' : ' off'}">${connected ? 'Live' : 'Reconnecting…'}</div></div>`;
   $('#side').innerHTML = h;
@@ -404,7 +420,8 @@ function cardHTML(c) {
   const agentOwned = a && a.kind === 'agent';
   const tc = cardMsgs(c.id).length;
   const run = (IX.runsByCard.get(c.id) || []).filter((r) => r.status === 'running' || r.status === 'queued').pop();
-  const live = run ? `<span class="live${run.status === 'queued' ? ' queued' : ''}">${run.status === 'running' ? esc(D.agents[run.agentId] ? D.agents[run.agentId].name : '') + ' working' : 'Queued'}</span>` : '';
+  const ph = cardPhase(c), quiet = quietFor(run);
+  const live = ph ? `<span class="phase p-${ph[1]}"${ph[2] && D.agents[ph[2].agentId] ? ` title="${esc(D.agents[ph[2].agentId].name)} is on it"` : ''}>${esc(ph[0])}</span>` : '';
   let foot = '';
   const cmds = pendingForCard(c.id);
   if (cmds.length) foot = `<div class="approve-row"><span class="pill warn">${cmds.length === 1 ? 'Command to approve' : cmds.length + ' commands to approve'}</span><button class="btn sm" data-act="review-ssh" data-card="${esc(c.id)}">Review</button></div>`;
@@ -415,7 +432,9 @@ function cardHTML(c) {
     <div class="card-top"><span class="card-id">${esc(c.id)}</span>${live}</div>
     <div class="card-title">${esc(c.title)}</div>
     ${c.tags && c.tags.length ? `<div class="tags">${c.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}
-    <div class="card-foot">${a ? avatar(a, 'sm') + `<span>${esc(a.kind === 'agent' ? a.name : a.full)}</span>` : '<span class="unassigned">Unassigned</span>'}<span class="card-thread" title="${tc} messages">${I.chat}${tc}</span></div>
+    ${progressHTML(c)}
+    ${quiet ? `<div><span class="pill warn" title="No new step from the agent for ${fmtDuration(quiet)}. It may be on a long command, or stuck.">Quiet for ${fmtDuration(quiet)}</span></div>` : ''}
+    <div class="card-foot">${a ? avatar(a, 'sm') + `<span class="card-who">${esc(a.kind === 'agent' ? a.name : a.full)}</span>` : '<span class="unassigned">Unassigned</span>'}<span class="card-meta"><span class="card-ago" title="Last changed ${esc(fmtStamp(c.updated || c.created))}">${I.clock}${esc(fmtAgo(c.updated || c.created))}</span><span class="card-thread" title="${tc} messages">${I.chat}${tc}</span></span></div>
     ${foot}
     ${(c.col === 'done' || c.col === 'verify') && c.approvedBy ? `<div class="approved">Approved by ${esc(nameOf(c.approvedBy))}${c.col === 'verify' && c.builtBy ? ` · built by ${esc(nameOf(c.builtBy))}` : ''}</div>` : ''}
   </article>`;
@@ -445,6 +464,7 @@ async function archiveDone() {
     toast(r.archived ? `${r.archived} ${r.archived === 1 ? 'card' : 'cards'} moved to the archive` : 'Nothing to archive');
   } catch (e) { toast(e.message); }
 }
+const COL_EMPTY = { backlog: 'Nothing waiting', doing: 'Nothing running', review: 'Nothing to review', verify: 'Nothing being checked', done: 'Nothing finished yet' };
 function boardHTML(pid) {
   const all = byCreated(D.cards).filter((c) => c.p === pid && !c.archived);
   const proj = D.projects[pid] || {};
@@ -453,7 +473,7 @@ function boardHTML(pid) {
     const cards = all.filter((c) => c.col === col.id);
     let extra = '';
     if (col.id === 'backlog' && canDo('workspace.write')) extra = ui.adding ? `<form class="add-form" data-p="${esc(pid)}"><input id="add-card-input" data-draft="add:${esc(pid)}" value="${esc(ui.drafts['add:' + pid] || '')}" placeholder="Card title, then Enter" autocomplete="off" maxlength="120" aria-label="New card title"></form>` : `<button class="add-card" data-act="add-card">+ Add card</button>`;
-    return `<section class="col" data-col="${col.id}"><header class="col-head"><h3>${col.name}</h3><span class="col-tools">${col.id === 'done' && cards.length && canDo('workspace.write') ? `<button class="link" data-act="archive-done" title="Move these cards to the Archive tab">Archive all</button>` : ''}<span class="col-count">${cards.length}</span></span></header>${col.id === 'review' ? '<div class="col-note">The PM reviews agent work; important changes wait for you</div>' : col.id === 'verify' ? '<div class="col-note">Merged; Dev-Ops checks it on staging before it is Done</div>' : ''}${cards.map(cardHTML).join('')}${extra}</section>`;
+    return `<section class="col" data-col="${col.id}"><header class="col-head"><h3>${col.name}</h3><span class="col-tools">${col.id === 'done' && cards.length && canDo('workspace.write') ? `<button class="link" data-act="archive-done" title="Move these cards to the Archive tab">Archive all</button>` : ''}<span class="col-count">${cards.length}</span></span></header>${col.id === 'review' ? '<div class="col-note">The PM reviews agent work; important changes wait for you</div>' : col.id === 'verify' ? '<div class="col-note">Merged; Dev-Ops checks it on staging before it is Done</div>' : ''}${cards.map(cardHTML).join('')}${cards.length ? '' : `<div class="col-empty">${COL_EMPTY[col.id]}</div>`}${extra}</section>`;
   }).join('')}</div>`;
 }
 function setupProjectHTML(first) {
@@ -485,17 +505,20 @@ function resolveView() {
   if (view.kind === 'channel' && !D.channels[view.id]) view = { kind: 'auto' };
   if (view.kind === 'activity' && !canDo('settings.manage')) view = { kind: 'auto' };
   if (view.kind === 'ops' && !canDo('ops.manage')) view = { kind: 'auto' };
-  if ((view.kind === 'settings' || view.kind === 'skills') && !canDo('settings.manage')) view = { kind: 'auto' };
+  if ((view.kind === 'settings' || view.kind === 'skills' || view.kind === 'usage') && !canDo('settings.manage')) view = { kind: 'auto' };
   if (view.kind === 'auto') view = pl.length ? { kind: 'project', id: pl[0].id, tab: 'discussion' } : { kind: 'new-project' };
   return pl;
 }
 function renderMain() {
+  if (view.kind !== 'usage') hideTip();
   const pl = resolveView();
   let h = '';
   if (view.kind === 'activity') h = activityHTML();
   else if (view.kind === 'ops') h = opsHTML();
   else if (view.kind === 'settings') h = settingsHTML();
   else if (view.kind === 'skills') h = skillsHTML();
+  else if (view.kind === 'agents') h = agentsHTML();
+  else if (view.kind === 'usage') { loadUsage(false); h = usageHTML(); }
   else if (view.kind === 'new-project') h = setupProjectHTML(!pl.length);
   else if (view.kind === 'new-channel') h = setupChannelHTML();
   else if (view.kind === 'project') {
@@ -529,6 +552,336 @@ function renderMain() {
     h += `<div class="main-body">${feedHTML(scope, members.length ? 'Nothing here yet. Say hello, or @mention one of the agents in this channel.' : 'Nothing here yet. No agents are in this channel, so mentions of agents will not be answered here.')}${composerHTML({ scope, parent: null }, 'Message #' + c.name)}</div>`;
   }
   $('#main').innerHTML = h;
+}
+
+/* ---------- what agents are doing: steps of a run, live ---------- */
+/** Steps per run, as far as this tab has them: loaded once when a run is first shown, then kept up to date live. */
+const STEPS = new Map();
+const QUIET_MS = 5 * 60_000;
+const stepsOf = (runId) => (STEPS.get(runId) || {}).steps || [];
+function ensureSteps(run) {
+  let e = STEPS.get(run.id);
+  if (!e) { e = { steps: [], loaded: false, loading: false, failed: false }; STEPS.set(run.id, e); }
+  if (e.loaded || e.loading || e.failed) return e;
+  // Nothing to fetch for a run that hasn't started, or one that finished without recording any.
+  if (run.status === 'queued' || (run.status !== 'running' && !run.steps)) { e.loaded = true; return e; }
+  e.loading = true;
+  api('GET', '/api/runs/' + run.id + '/steps').then((r) => {
+    const have = new Set(r.steps.map((s) => s.id));
+    e.steps = r.steps.concat(e.steps.filter((s) => !have.has(s.id))).sort((a, b) => a.id - b.id);
+    e.loaded = true; e.loading = false; scheduleRender();
+  }, () => { e.loading = false; e.failed = true; scheduleRender(); });
+  return e;
+}
+function clipLines(text, n) {
+  const lines = String(text).split('\n');
+  return lines.length <= n ? [String(text), 0] : [lines.slice(0, n).join('\n'), lines.length - n];
+}
+/** One step as a line in the log. Long output is cut short in the grid and shown at length in the full view. */
+function stepHTML(s, full) {
+  const body = (text, n) => { const [t, more] = clipLines(text, full ? n * 8 : n); return esc(t) + (more ? `\n<span class="t-more">… ${more} more ${more === 1 ? 'line' : 'lines'}</span>` : ''); };
+  if (s.kind === 'text') return `<div class="tl t-say">${body(s.text, 8)}</div>`;
+  if (s.kind === 'note') return `<div class="tl t-note">${esc(s.text)}</div>`;
+  if (s.kind === 'result') {
+    if (!s.text) return s.ok === false ? '<div class="tl t-res bad">Failed.</div>' : '';
+    return `<div class="tl t-res${s.ok === false ? ' bad' : ''}">${body(s.text, 5)}</div>`;
+  }
+  const tool = s.tool || 'tool';
+  if (tool === 'Bash') return `<div class="tl t-cmd"><span class="tg" aria-hidden="true">$</span><span class="tx">${body(s.text, 6)}</span></div>`;
+  // Crewline's own tools (post_message, submit_for_review…) are how the agent talks to the team.
+  const own = /^[a-z_]+$/.test(tool) && !tool.startsWith('browser_');
+  return `<div class="tl t-tool${own ? ' own' : ''}"><span class="tn">${esc(tool)}</span><span class="tx">${body(s.text, own ? 4 : 3)}</span></div>`;
+}
+function termHTML(run, full) {
+  const e = ensureSteps(run), max = full ? 1500 : 250;
+  let inner = e.steps.slice(-max).map((s) => stepHTML(s, full)).join('');
+  if (!e.steps.length) {
+    inner = `<div class="t-wait">${run.status === 'queued' ? 'Waiting for its turn.' : e.failed ? "Couldn't load this run's steps." : !e.loaded ? 'Loading…' : run.status === 'running' ? 'Starting…' : 'No steps were recorded for this run.'}</div>`;
+  }
+  if (run.status === 'running') inner += '<div class="t-cursor" aria-hidden="true"></div>';
+  else if (run.status === 'failed' || run.status === 'stopped') inner += `<div class="tl t-end bad">${esc(RUN_STATUS[run.status])}${run.error ? ': ' + esc(run.error) : '.'}</div>`;
+  else if (run.status === 'done') inner += `<div class="tl t-end">Finished${run.started && run.ended ? ' in ' + fmtDuration(run.ended - run.started) : ''}.</div>`;
+  return `<div class="term${full ? ' full' : ''}" data-term="${run.id}"${full ? ' data-full="1"' : ''} data-scroll="term:${run.id}${full ? ':full' : ''}" data-stick role="log" aria-label="What the agent did in this run" tabindex="0">${inner}</div>`;
+}
+/** A step arrived over the live connection: it goes straight into any log on screen, without redrawing the page. */
+function stepArrived(s) {
+  let e = STEPS.get(s.runId);
+  if (!e) { e = { steps: [], loaded: s.seq === 1, loading: false, failed: false }; STEPS.set(s.runId, e); }
+  if (e.steps.length && e.steps[e.steps.length - 1].id >= s.id) return;
+  e.steps.push(s);
+  const r = D.runs.get(s.runId); if (r) { r.lastStep = s.ts; r.steps = Math.max(r.steps || 0, s.seq); }
+  document.querySelectorAll(`.term[data-term="${s.runId}"]`).forEach((el) => {
+    const full = el.dataset.full === '1', stick = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    const wait = el.querySelector('.t-wait'); if (wait) wait.remove();
+    const cursor = el.querySelector('.t-cursor'), html = stepHTML(s, full);
+    if (cursor) cursor.insertAdjacentHTML('beforebegin', html); else el.insertAdjacentHTML('beforeend', html);
+    const max = full ? 1500 : 250; while (el.children.length > max + 1) el.firstElementChild.remove();
+    if (stick) el.scrollTop = el.scrollHeight;
+  });
+}
+function fmtAgo(ts) {
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  if (s < 86400 * 30) return Math.floor(s / 86400) + 'd ago';
+  return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+/** A run that is going but has shown nothing new for a while. It may be on a long command, or stuck. */
+const quietFor = (run) => (run && run.status === 'running' && run.lastStep && Date.now() - run.lastStep > QUIET_MS ? Date.now() - run.lastStep : 0);
+const firstLine = (t, n) => { const l = String(t || '').replace(/@\{[^}]*\}/g, '').split('\n').find((x) => x.trim()) || ''; return l.length > n ? l.slice(0, n - 1).trimEnd() + '…' : l; };
+
+/* ---------- the Agents view: every agent's work, side by side ---------- */
+function paneHTML(a, full) {
+  const run = activeRun(a.id), q = queuedRuns(a.id);
+  const last = run || (IX.runsByAgent.get(a.id) || []).filter((r) => r.status !== 'queued').pop();
+  const state = a.paused ? 'paused' : run ? 'working' : q.length ? 'waiting' : 'idle';
+  const label = a.paused ? 'Paused' : run ? (RUN_KIND[run.kind] || 'Working') : q.length ? `${q.length} queued` : 'Free';
+  const quiet = quietFor(run);
+  const model = run && run.model ? modelName(run.model) : modelName(a.model || D.settings.defaultModel || '');
+  const head = `<header class="pane-h"><span class="pane-dot" aria-hidden="true"></span>${avatar(person(a.id), 'sm')}<button class="pane-name" data-member="${esc(a.id)}">${esc(a.name)}</button><span class="pane-state">${esc(label)}</span>${run && run.cardId ? `<button class="ref" data-open-card="${esc(run.cardId)}">${esc(run.cardId)}</button>` : ''}<span class="pane-gap"></span>${a.isRemote ? '' : `<span class="pane-model" title="Model">${esc(model)}</span>`}${run && run.started ? `<span class="pane-time" data-since="${run.started}" title="Time this run has taken">${fmtDuration(Date.now() - run.started)}</span>` : ''}${run && canDo('agents.manage') ? `<button class="btn sm" data-stop-run="${run.id}">Stop</button>` : ''}<button class="icon-btn pane-x" data-act="${full ? 'unfocus-pane' : 'focus-pane'}" data-agent="${esc(a.id)}" aria-label="${full ? 'Back to all agents' : 'Open ' + esc(a.name) + ' full size'}" title="${full ? 'Back to all agents' : 'Full size'}">${full ? I.shrink : I.expand}</button></header>`;
+  let body;
+  if (a.isRemote) body = `<div class="pane-empty"><strong>Runs on its own machine.</strong><span>${esc(agentLine(a)[1])}. Its steps stay there; what it posts shows in the threads.</span></div>`;
+  else if (last) body = termHTML(last, full);
+  else body = `<div class="pane-empty"><strong>Nothing yet.</strong><span>${canDo('agents.talk') ? `Mention <code>@${esc(handleOf(a))}</code> in a thread${a.isLead ? ', or post in a project' : ' or assign it a card'}.` : 'It has not run since it joined.'}</span></div>`;
+  const what = run ? firstLine(run.task, 110) : last && !a.isRemote ? `Last ran ${fmtAgo(last.ended || last.started || last.created)} · ${RUN_KIND[last.kind] || last.kind}${last.cardId ? ' · ' + last.cardId : ''}` : a.role || '';
+  const foot = `<footer class="pane-f"><span class="pane-task">${esc(what)}</span>${quiet ? `<span class="pill warn" title="No new step for ${fmtDuration(quiet)}. It may be on a long command, or stuck.">Quiet for ${fmtDuration(quiet)}</span>` : ''}${last && last.steps ? `<span class="pane-n">${last.steps} ${last.steps === 1 ? 'step' : 'steps'}</span>` : ''}</footer>`;
+  return `<section class="pane s-${state}${full ? ' full' : ''}" aria-label="${esc(a.name)}">${head}${body}${foot}</section>`;
+}
+function agentsHTML() {
+  const ags = agentList();
+  const order = (a) => (activeRun(a.id) ? 0 : queuedRuns(a.id).length ? 1 : a.paused ? 3 : 2);
+  const sorted = ags.slice().sort((a, b) => order(a) - order(b) || a.order - b.order);
+  const working = ags.filter((a) => activeRun(a.id)).length, waiting = [...D.runs.values()].filter((r) => r.status === 'queued').length;
+  const sum = `${working} working${waiting ? ` · ${waiting} queued` : ''} · ${ags.length - working} free`;
+  if (view.focus && D.agents[view.focus] && !D.agents[view.focus].archived) {
+    const a = agentList().find((x) => x.id === view.focus);
+    const q = queuedRuns(a.id);
+    return headHTML(`<h1>${esc(a.name)}</h1><span class="head-key">${esc(a.role || '')}</span>`, '', { tools: `<button class="btn sm head-btn" data-act="unfocus-pane">All agents</button>` })
+      + `<div class="main-body agents-body one">${paneHTML(a, true)}${q.length ? `<div class="pane-queue"><span class="muted">Up next:</span> ${q.slice(0, 4).map((r) => `<span class="pill info">${esc(RUN_KIND[r.kind] || r.kind)}${r.cardId ? ' · ' + esc(r.cardId) : ''}</span>`).join(' ')}${q.length > 4 ? ` <span class="muted">and ${q.length - 4} more</span>` : ''}</div>` : ''}</div>`;
+  }
+  const shown = ui.onlyWorking ? sorted.filter((a) => order(a) < 2) : sorted;
+  const tools = `<label class="head-toggle"><input type="checkbox" id="only-working" data-only-working${ui.onlyWorking ? ' checked' : ''}><span>Only working</span></label>`;
+  return headHTML('<h1>Agents</h1>', `What each agent is doing, as it happens. ${esc(sum)}.`, { tools })
+    + `<div class="main-body agents-body" data-scroll="agents">${shown.length ? `<div class="panes">${shown.map((a) => paneHTML(a, false)).join('')}</div>` : `<div class="center-state"><h2>Nobody is working</h2><p>Agents show up here the moment they start. Post a request in a project to get them going.</p></div>`}</div>`;
+}
+
+/* ---------- analytics: tokens, runs and card flow ---------- */
+const PERIODS = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [90, '90 days']];
+function loadUsage(force) {
+  const u = ui.usage;
+  if (!canDo('settings.manage') || u.loading) return;
+  if (!force && u.data && u.data.days === u.days && Date.now() - u.at < 60_000) return;
+  u.loading = true;
+  api('GET', `/api/usage?days=${u.days}&tz=${new Date().getTimezoneOffset()}`)
+    .then((d) => { u.data = d; u.err = ''; }, (e) => { u.err = e.message; })
+    .then(() => { u.loading = false; u.at = Date.now(); scheduleRender(); });
+}
+/** The last 7 days, for agent profiles. */
+function loadWeek() {
+  const w = ui.week;
+  if (!canDo('settings.manage') || w.loading || (w.data && Date.now() - w.at < 120_000)) return;
+  w.loading = true;
+  api('GET', `/api/usage?days=7&tz=${new Date().getTimezoneOffset()}`).then((d) => { w.data = d; }, () => {}).then(() => { w.loading = false; w.at = Date.now(); scheduleRender(); });
+}
+function fmtNum(n) {
+  n = Number(n) || 0;
+  const a = Math.abs(n);
+  const cut = (v, unit) => String(Number(v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2))) + unit;
+  if (a >= 1e9) return cut(n / 1e9, 'B');
+  if (a >= 1e6) return cut(n / 1e6, 'M');
+  if (a >= 1e4) return cut(n / 1e3, 'K');
+  return Math.round(n).toLocaleString();
+}
+const fmtFull = (n) => Math.round(Number(n) || 0).toLocaleString();
+const pct = (a, b) => (b ? Math.round((a / b) * 100) + '%' : '–');
+function modelLabel(id) {
+  const m = modelList().find((x) => id === x.id || String(id).startsWith(x.id));
+  return m ? m.name : id;
+}
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = 10 ** Math.floor(Math.log10(v)), f = v / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+/** The local days a period covers, oldest first, as the server's day keys. */
+function dayKeys(days) {
+  const out = [], now = new Date();
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    out.push({ key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, date: d });
+  }
+  return out;
+}
+const CHARTS = {};
+/**
+ * Stacked columns, one per day. series: [{ key, name, color }], in stacking order from the baseline up.
+ * Hovering or focusing a day shows every series' value; the same numbers are in the table view.
+ */
+function columnsHTML(id, title, sub, series, rows, days, whole) {
+  const keys = dayKeys(days);
+  const byDay = Object.fromEntries(rows.map((r) => [r.day, r]));
+  const data = keys.map(({ key, date }) => ({ date, vals: series.map((s) => Number((byDay[key] || {})[s.key]) || 0) }));
+  const tops = data.map((d) => d.vals.reduce((a, b) => a + b, 0));
+  const max = whole ? Math.max(4, niceMax(Math.max(...tops))) : niceMax(Math.max(...tops));
+  CHARTS[id] = { series, data, title };
+  const every = Math.ceil(keys.length / 7);
+  const dayLabel = (d) => d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const empty = !tops.some((t) => t > 0);
+  const table = ui.chartTable[id];
+  const legend = series.length > 1 ? `<div class="legend">${series.map((s) => `<span class="lg"><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join('')}</div>` : '';
+  let plot;
+  if (table) {
+    plot = `<div class="table-wrap chart-table"><table class="admin-table num-table"><thead><tr><th>Day</th>${series.map((s) => `<th class="num">${esc(s.name)}</th>`).join('')}</tr></thead><tbody>${data.slice().reverse().map((d) => `<tr><td>${esc(dayLabel(d.date))}</td>${d.vals.map((v) => `<td class="num">${fmtFull(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  } else if (empty) {
+    plot = `<div class="chart-empty">Nothing in this period yet.</div>`;
+  } else {
+    const cols = data.map((d, i) => {
+      const segs = d.vals.map((v, k) => (v > 0 ? `<i style="height:${Math.max(0.6, (v / max) * 100)}%;background:${series[k].color}"></i>` : '')).reverse().join('');
+      return `<div class="ch-col" tabindex="0" data-chart="${id}" data-i="${i}" aria-label="${esc(dayLabel(d.date))}: ${series.map((s, k) => `${s.name} ${fmtFull(d.vals[k])}`).join(', ')}"><div class="ch-stack">${segs}</div><span class="ch-x">${(data.length - 1 - i) % every === 0 ? esc(dayLabel(d.date)) : ''}</span></div>`;
+    }).join('');
+    plot = `<div class="chart"><div class="ch-y"><span>${fmtNum(max)}</span><span>${fmtNum(max / 2)}</span><span>0</span></div><div class="ch-plot" style="--n:${data.length}">${cols}</div></div>`;
+  }
+  return `<section class="set-card viz"><header class="set-card-h viz-h"><div><h2>${esc(title)}</h2><p>${esc(sub)}</p></div><button class="btn sm" data-act="chart-table" data-chart-id="${id}" aria-pressed="${table ? 'true' : 'false'}">${table ? 'Chart' : 'Table'}</button></header><div class="viz-body">${legend}${plot}</div></section>`;
+}
+function showTip(col) {
+  const c = CHARTS[col.dataset.chart], d = c && c.data[Number(col.dataset.i)], tip = $('#tip');
+  if (!d || !tip) return;
+  tip.textContent = '';
+  const h = document.createElement('div'); h.className = 'tip-h'; h.textContent = d.date.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); tip.appendChild(h);
+  c.series.forEach((s, k) => {
+    const row = document.createElement('div'); row.className = 'tip-row';
+    const key = document.createElement('i'); key.style.background = s.color;
+    const v = document.createElement('strong'); v.textContent = fmtFull(d.vals[k]);
+    const n = document.createElement('span'); n.textContent = s.name;
+    row.append(key, v, n); tip.appendChild(row);
+  });
+  if (c.series.length > 1) {
+    const row = document.createElement('div'); row.className = 'tip-row total';
+    const v = document.createElement('strong'); v.textContent = fmtFull(d.vals.reduce((a, b) => a + b, 0));
+    const n = document.createElement('span'); n.textContent = 'Total';
+    row.append(document.createElement('i'), v, n); tip.appendChild(row);
+  }
+  tip.hidden = false;
+  const r = col.getBoundingClientRect(), w = tip.offsetWidth, ht = tip.offsetHeight;
+  let x = r.left + r.width / 2 - w / 2; x = Math.max(8, Math.min(window.innerWidth - w - 8, x));
+  let y = r.top - ht - 8; if (y < 8) y = Math.min(window.innerHeight - ht - 8, r.bottom + 8);
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  document.querySelectorAll('.ch-col.on').forEach((x2) => x2.classList.remove('on')); col.classList.add('on');
+}
+function hideTip() { const tip = $('#tip'); if (tip) tip.hidden = true; document.querySelectorAll('.ch-col.on').forEach((x) => x.classList.remove('on')); }
+const LIMIT_NAMES = { five_hour: '5-hour limit', seven_day: 'Weekly limit', seven_day_opus: 'Weekly limit, Opus', seven_day_sonnet: 'Weekly limit, Sonnet', seven_day_overage_included: 'Weekly limit', overage: 'Extra usage' };
+function limitsHTML(limits) {
+  // A reading is only worth showing while its window is still open.
+  const live = (limits || []).filter((l) => (l.resets ? l.resets > Date.now() : Date.now() - l.at < 6 * 3600_000));
+  if (!live.length) return '';
+  const rows = live.map((l) => {
+    const state = l.status === 'rejected' ? ['bad', 'Reached'] : l.status === 'allowed_warning' ? ['warn', 'Close to the limit'] : ['ok', 'Within the limit'];
+    const used = typeof l.used === 'number' ? Math.round(Math.min(1, Math.max(0, l.used)) * 100) : null;
+    return `<div class="limit"><div class="limit-top"><strong>${esc(LIMIT_NAMES[l.type] || l.type)}</strong><span class="limit-state ${state[0]}">${state[1]}</span></div>
+      ${used !== null ? `<div class="meter ${state[0]}" role="img" aria-label="${used}% used"><i style="width:${used}%"></i></div>` : ''}
+      <div class="t-sub">${used !== null ? used + '% used' : 'Usage not reported'}${l.resets ? ` · starts over ${esc(fmtTime(l.resets))}` : ''} · as of ${esc(fmtAgo(l.at))}</div></div>`;
+  }).join('');
+  return `<section class="set-card"><header class="set-card-h"><h2>Your Claude plan's limits</h2><p>As Claude Code last reported them while an agent was running.</p></header><div class="limits">${rows}</div></section>`;
+}
+function usageHTML() {
+  const u = ui.usage, d = u.data && u.data.days === u.days ? u.data : null;
+  const picker = `<div class="seg" role="group" aria-label="Period">${PERIODS.map(([n, l]) => `<button class="seg-b" data-act="usage-days" data-days="${n}" aria-pressed="${u.days === n}">${l}</button>`).join('')}</div>`;
+  let h = headHTML('<h1>Analytics</h1>', 'What your agents used and got done.', { tools: picker });
+  if (!d) return h + `<div class="center-state"><p>${u.err ? esc(u.err) : 'Loading…'}</p></div>`;
+  const t = d.totals, ended = t.done + t.failed + t.stopped;
+  const tile = (label, value, sub, title) => `<div class="tile"><div class="tile-l">${label}</div><div class="tile-v"${title ? ` title="${esc(title)}"` : ''}>${value}</div><div class="tile-s">${sub}</div></div>`;
+  const tiles = `<div class="tiles">
+    ${tile('Tokens', fmtNum(t.total), t.total ? `${fmtNum(t.output)} output · ${fmtNum(t.input)} input · ${fmtNum(t.cacheRead + t.cacheWrite)} cached` : 'No tokens used yet', fmtFull(t.total) + ' tokens')}
+    ${tile('Requests', fmtNum(t.requests), t.cost > 0 ? `About $${t.cost >= 100 ? Math.round(t.cost).toLocaleString() : t.cost.toFixed(2)} at API prices` : 'Calls to Claude', fmtFull(t.requests) + ' requests')}
+    ${tile('Runs', fmtNum(ended), ended ? `${pct(t.done, ended)} finished · ${t.failed} failed · ${t.stopped} stopped` : 'No runs ended yet')}
+    ${tile('Cards finished', fmtNum(t.cardsDone), t.cardsDone ? `About ${fmtDuration(t.avgCardMs)} each, from created to Done` : 'None reached Done yet')}
+  </div>`;
+  const TOK = [{ key: 'input', name: 'Input', color: 'var(--s1)' }, { key: 'output', name: 'Output', color: 'var(--s2)' }, { key: 'cacheRead', name: 'Cache read', color: 'var(--s3)' }, { key: 'cacheWrite', name: 'Cache write', color: 'var(--s4)' }];
+  const RUNS = [{ key: 'done', name: 'Finished', color: 'var(--st-good)' }, { key: 'stopped', name: 'Stopped', color: 'var(--st-neutral)' }, { key: 'failed', name: 'Failed', color: 'var(--st-bad)' }];
+  const charts = d.days > 1 ? `<div class="viz-grid">${columnsHTML('tokens', 'Tokens per day', 'By kind. Cached tokens are re-read context, and count for much less of your limits.', TOK, d.daily, d.days, false)}${columnsHTML('runs', 'Runs per day', 'By how each run ended.', RUNS, d.daily, d.days, true)}</div>` : '';
+  const num = (v) => `<td class="num" title="${fmtFull(v)}">${fmtNum(v)}</td>`;
+  const table = (title, sub, head, rows, empty) => `<section class="set-card"><header class="set-card-h"><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</header>${rows.length ? `<div class="table-flat"><table class="admin-table num-table"><thead><tr>${head.map((x, i) => `<th${i ? ' class="num"' : ''}>${x}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>` : `<p class="empty viz-none">${empty}</p>`}</section>`;
+  const models = table('By model', '', ['Model', 'Total', 'Output', 'Input', 'Cached', 'Requests', 'Runs'],
+    d.byModel.map((m) => `<tr><td><span class="t-name">${esc(modelLabel(m.model))}</span></td>${num(m.total)}${num(m.output)}${num(m.input)}${num(m.cacheRead + m.cacheWrite)}${num(m.requests)}${num(m.runs)}</tr>`),
+    D.agentMode === 'claude' ? 'No tokens used in this period.' : 'Agents are simulated, so they use no tokens. Runs and card flow below are real.');
+  const agents = table('By agent', 'Runs that ended in this period.', ['Agent', 'Runs', 'Finished', 'Avg. time', 'Tokens', 'Output', 'Cards done'],
+    d.byAgent.filter((a) => D.agents[a.agentId]).map((a) => { const p = person(a.agentId); return `<tr><td><button class="who-cell" data-member="${esc(a.agentId)}">${avatar(p, 'sm')}<span class="t-name">${esc(p.name)}</span></button></td>${num(a.runs)}<td class="num">${pct(a.done, a.runs)}</td><td class="num">${a.runs ? fmtDuration(a.avgMs) : '–'}</td>${num(a.total)}${num(a.output)}${num(a.cardsDone)}</tr>`; }),
+    'No agent has run in this period.');
+  const projects = table('By project', '', ['Project', 'Runs', 'Tokens', 'Output', 'Requests', 'Cards done'],
+    d.byProject.filter((p) => !p.projectId || D.projects[p.projectId]).map((p) => `<tr><td>${p.projectId ? `<button class="who-cell" data-nav="project:${esc(p.projectId)}"><span class="nav-key in-table">${esc(D.projects[p.projectId].key)}</span><span class="t-name">${esc(D.projects[p.projectId].name)}</span></button>` : '<span class="t-sub">Channels and direct requests</span>'}</td>${num(p.runs)}${num(p.total)}${num(p.output)}${num(p.requests)}${num(p.cardsDone)}</tr>`),
+    'Nothing ran in a project in this period.');
+  const longest = Math.max(1, ...d.flow.columns.map((c) => c.avgMs));
+  const flowRows = d.flow.columns.filter((c) => c.n).map((c) => `<div class="flow-row"><span class="flow-l">${esc(colName(c.col))}</span><div class="flow-bar"><i style="width:${Math.max(1.5, (c.avgMs / longest) * 100)}%"></i></div><span class="flow-v">${fmtDuration(c.avgMs)}</span><span class="flow-n">${c.n} ${c.n === 1 ? 'move' : 'moves'}</span></div>`).join('');
+  const flow = `<section class="set-card"><header class="set-card-h"><h2>Card flow</h2><p>How long cards stayed in each column before moving on, on average.</p></header>
+    ${flowRows ? `<div class="flow">${flowRows}</div>` : '<p class="empty viz-none">No cards moved in this period.</p>'}
+    <div class="flow-foot">${d.flow.reviewed ? `<strong>${d.flow.rework}</strong> of <strong>${d.flow.reviewed}</strong> submissions were sent back for changes (${pct(d.flow.rework, d.flow.reviewed)}).` : 'Nothing was submitted for review in this period.'}</div></section>`;
+  return h + `<div class="main-body admin" data-scroll="usage"><div class="usage-inner">
+    ${u.err ? `<div class="status-box warn">${esc(u.err)}</div>` : ''}
+    ${tiles}${limitsHTML(d.limits)}${charts}${models}${agents}${projects}${flow}
+    <p class="hint-line">Figures start from when this version of Crewline was installed. Days follow this device's time zone. A run's steps are kept for 30 days.</p>
+  </div></div>`;
+}
+/** An agent's last 7 days, on its profile. */
+function agentWeekHTML(id) {
+  if (!canDo('settings.manage')) return '';
+  loadWeek();
+  const d = ui.week.data; if (!d) return '';
+  const a = d.byAgent.find((x) => x.agentId === id);
+  if (!a || !a.runs) return `<div class="sec-h">Last 7 days</div><div class="drawer-pad"><div class="empty">No runs in the last 7 days.</div></div>`;
+  return `<div class="sec-h">Last 7 days</div><div class="drawer-pad"><div class="mini-tiles"><div><strong>${fmtNum(a.runs)}</strong><span>runs</span></div><div><strong>${pct(a.done, a.runs)}</strong><span>finished</span></div><div><strong>${fmtDuration(a.avgMs)}</strong><span>avg. time</span></div><div><strong title="${fmtFull(a.total)}">${fmtNum(a.total)}</strong><span>tokens</span></div><div><strong>${fmtNum(a.cardsDone)}</strong><span>done</span></div></div>${canDo('settings.manage') ? '<p class="hint-line"><button class="link" data-nav="usage">Open Analytics</button></p>' : ''}</div>`;
+}
+
+/* ---------- a card's progress, phase and changes ---------- */
+const PHASE = { plan: 'Planning', work: 'Building', changes: 'Reworking', review: 'Reviewing', verify: 'Verifying', stalled: 'Unsticking', chat: 'Replying', agent: 'Talking', checks: 'Checking' };
+/** Where a card is in its life right now: [label, tone]. */
+function cardPhase(c) {
+  const runs = IX.runsByCard.get(c.id) || [];
+  const run = runs.filter((r) => r.status === 'running').pop();
+  if (run) return [PHASE[run.kind] || 'Working', 'live', run];
+  if (runs.some((r) => r.status === 'queued')) return ['Queued', 'queued', null];
+  if (c.col === 'review') return c.needsHuman ? ['Needs you', 'warn', null] : ['In review', 'info', null];
+  if (c.col === 'verify') return ['Verifying', 'info', null];
+  return null;
+}
+function progressHTML(c) {
+  const st = c.subtasks || []; if (!st.length) return '';
+  const done = st.filter((s) => s.done).length;
+  return `<div class="prog" title="${done} of ${st.length} steps done"><div class="prog-top"><span>Progress</span><span class="prog-n">${done}/${st.length}</span></div><div class="prog-bar"><i style="width:${(done / st.length) * 100}%"></i></div><div class="prog-dots" aria-hidden="true">${st.map((s) => `<i class="${s.done ? 'on' : ''}"></i>`).join('')}</div></div>`;
+}
+function subtasksHTML(c) {
+  const st = c.subtasks || [];
+  if (!st.length) return `<div class="empty">No checklist yet. The agent working this card keeps one as it goes.</div>`;
+  const next = st.findIndex((s) => !s.done);
+  return `${progressHTML(c)}<ol class="subtasks">${st.map((s, i) => `<li class="${s.done ? 'done' : i === next ? 'next' : ''}"><span class="st-box" aria-hidden="true">${s.done ? '✓' : ''}</span><span>${esc(s.t)}</span>${s.done ? '<span class="visually-hidden"> (done)</span>' : ''}</li>`).join('')}</ol>`;
+}
+/** A unified diff with the files listed above it; added and removed lines are marked as well as coloured. */
+function diffHTML(text) {
+  const lines = String(text).split('\n'), files = [];
+  let intro = [], out = '', cur = null;
+  for (const line of lines) {
+    const m = /^diff --git a\/(.*?) b\/(.*)$/.exec(line);
+    if (m) { cur = { name: m[2], add: 0, del: 0 }; files.push(cur); out += `<div class="dl d-file" id="df-${files.length - 1}">${esc(m[2])}</div>`; continue; }
+    if (!cur) { intro.push(line); continue; }
+    if (/^(index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode|Binary )/.test(line)) { out += `<div class="dl d-meta">${esc(line)}</div>`; continue; }
+    if (line.startsWith('@@')) { out += `<div class="dl d-hunk">${esc(line)}</div>`; continue; }
+    if (line.startsWith('+')) { cur.add++; out += `<div class="dl d-add">${esc(line)}</div>`; continue; }
+    if (line.startsWith('-')) { cur.del++; out += `<div class="dl d-del">${esc(line)}</div>`; continue; }
+    out += `<div class="dl">${esc(line) || ' '}</div>`;
+  }
+  const head = intro.join('\n').trim();
+  if (!files.length) return `<pre class="diff">${esc(text)}</pre>`;
+  const add = files.reduce((a, f) => a + f.add, 0), del = files.reduce((a, f) => a + f.del, 0);
+  return `${head ? `<p class="desc diff-intro">${esc(head)}</p>` : ''}
+    <div class="diff-files"><div class="diff-sum">${files.length} ${files.length === 1 ? 'file' : 'files'} changed <span class="d-plus">+${add}</span> <span class="d-minus">−${del}</span></div>${files.map((f, i) => `<button class="diff-file" data-act="diff-file" data-i="${i}"><span class="df-name">${esc(f.name)}</span><span class="d-plus">+${f.add}</span><span class="d-minus">−${f.del}</span></button>`).join('')}</div>
+    <div class="diffv" role="region" aria-label="Changes" tabindex="0">${out}</div>`;
+}
+async function loadDiff(cardId) {
+  if (ui.diff && ui.diff.cardId === cardId) return;
+  ui.diff = { cardId, loading: true, text: '' };
+  try { const r = await api('GET', '/api/cards/' + encodeURIComponent(cardId) + '/diff'); if (ui.diff && ui.diff.cardId === cardId) ui.diff = { cardId, loading: false, text: r.diff }; }
+  catch (e) { if (ui.diff && ui.diff.cardId === cardId) ui.diff = { cardId, loading: false, text: e.message, failed: true }; }
+  scheduleRender();
 }
 
 /* ---------- the activity log ---------- */
@@ -831,8 +1184,37 @@ function drawerCard(d) {
   } else if (c.col === 'review' && agentOwned) {
     gate = `<div class="gate info"><p><strong>With the Project Manager for review.</strong> It approves small, safe changes and sends anything important to you.</p>${canApprove(c.p) ? `<div class="gate-actions"><button class="btn" data-approve="${esc(c.id)}">Approve now${c.branch ? ' and merge' : ''}</button><button class="btn" data-changes="${esc(c.id)}">Request changes</button></div>` : ''}</div>`;
   }
-  const diffOpen = ui.diff && ui.diff.cardId === c.id;
-  return `<header class="drawer-head"><div><div class="eyebrow">${esc(c.id)} · ${esc(p.name)}</div><h2>${esc(c.title)}</h2></div>${closeBtn}</header>
+  const runs = IX.runsByCard.get(c.id) || [], st = c.subtasks || [];
+  const hasChanges = !!(c.branch || c.mergedSha);
+  let tab = d.tab || 'overview';
+  if (tab === 'changes' && !hasChanges) tab = 'overview';
+  const tabDefs = [['overview', 'Overview', ''], ['steps', 'Checklist', st.length ? st.filter((x) => x.done).length + '/' + st.length : ''], ['activity', 'Activity', runs.length || ''], ...(hasChanges ? [['changes', 'Changes', '']] : [])];
+  const tabs = `<div class="tabs dtabs" role="tablist">${tabDefs.map(([k, l, n]) => `<button role="tab" class="tab" aria-selected="${tab === k}" data-act="card-tab" data-tab-id="${k}">${l}${n ? ` <span class="tab-n">${n}</span>` : ''}</button>`).join('')}</div>`;
+  const head = `<header class="drawer-head"><div><div class="eyebrow">${esc(c.id)} · ${esc(p.name)}</div><h2>${esc(c.title)}</h2></div>${closeBtn}</header>${tabs}`;
+  if (tab === 'steps') {
+    return `${head}<div class="drawer-scroll" data-scroll="card:${esc(c.id)}:steps"><div class="drawer-pad">${subtasksHTML(c)}</div></div>`;
+  }
+  if (tab === 'activity') {
+    const shown = runs.slice(-8).reverse();
+    const sel = shown.find((r) => r.id === d.run) || shown.find((r) => r.status === 'running') || shown[0];
+    const row = (r) => {
+      const a = D.agents[r.agentId], dur = r.started ? fmtDuration((r.ended || Date.now()) - r.started) : '';
+      return `<div class="run-row pick s-${r.status}${sel && sel.id === r.id ? ' sel' : ''}"><span class="run-status">${RUN_STATUS[r.status] || r.status}</span><button class="run-what run-pick" data-act="pick-run" data-run="${r.id}" aria-pressed="${!!(sel && sel.id === r.id)}">${esc(a ? a.name : r.agentId)} · ${RUN_KIND[r.kind] || r.kind}${r.model ? ` <span class="muted">${esc(modelLabel(r.model))}</span>` : ''}</button><span class="run-meta"><time datetime="${new Date(r.started || r.created).toISOString()}">${esc(fmtStamp(r.started || r.created))}</time>${dur ? ' · ' + dur : ''}</span>${canDo('agents.manage') && (r.status === 'running' || r.status === 'queued') ? `<button class="btn sm" data-stop-run="${r.id}">Stop</button>` : ''}${r.error && r.status !== 'done' ? `<div class="run-err">${esc(r.error)}</div>` : ''}</div>`;
+    };
+    return `${head}<div class="drawer-scroll activity" data-scroll="card:${esc(c.id)}:activity"><div class="drawer-pad">
+      ${shown.length ? `<div class="run-list">${shown.map(row).join('')}</div>` : '<div class="empty">No agent has worked on this card yet.</div>'}
+      </div>${sel ? `<div class="drawer-term">${termHTML(sel, true)}</div>` : ''}</div>`;
+  }
+  if (tab === 'changes') {
+    loadDiff(c.id);
+    const df = ui.diff && ui.diff.cardId === c.id ? ui.diff : { loading: true };
+    return `${head}<div class="drawer-scroll" data-scroll="card:${esc(c.id)}:changes"><div class="drawer-pad">
+      ${c.branch ? `<p class="branch-row" style="margin-top:4px"><span class="muted">Branch</span> <code>${esc(c.branch)}</code></p>` : ''}
+      ${c.mergedSha ? mergedRow(c, p) : ''}
+      ${df.loading ? '<div class="empty">Loading the changes…</div>' : df.failed ? `<div class="status-box warn" style="margin-top:12px">${esc(df.text)}</div>` : diffHTML(df.text)}
+    </div></div>`;
+  }
+  return `${head}
     <div class="drawer-scroll" data-scroll="card:${esc(c.id)}" data-stick><div class="drawer-pad">
       <div class="fields">
         <label class="field">Status<select id="f-col-${esc(c.id)}" data-field="col" data-card="${esc(c.id)}"${canDo('workspace.write') ? '' : ' disabled'}>${COLS.filter((x) => x.id !== 'verify' || c.col === 'verify').map((x) => `<option value="${x.id}"${c.col === x.id ? ' selected' : ''}>${x.name}</option>`).join('')}</select></label>
@@ -840,16 +1222,14 @@ function drawerCard(d) {
       </div>
       ${gate}
       ${c.col === 'done' && c.approvedBy ? `<p class="approved" style="margin:12px 0 0">Approved by ${esc(nameOf(c.approvedBy))}</p>` : ''}
+      ${c.desc ? `<p class="desc">${fmt(c.desc)}</p>` : ''}
+      ${st.length ? `<button class="prog-btn" data-act="card-tab" data-tab-id="steps" title="Open the checklist">${progressHTML(c)}</button>` : ''}
+      ${c.reviewNote ? `<div class="sec-h">Latest submission</div><p class="desc" style="margin-top:0">${fmt(c.reviewNote)}</p>` : ''}
+      ${c.branch ? `<p class="branch-row"><span class="muted">Branch</span> <code>${esc(c.branch)}</code> <button class="link" data-act="card-tab" data-tab-id="changes">View changes</button></p>` : ''}
+      ${c.mergedSha ? mergedRow(c, p) : ''}
       ${canDo('settings.manage') ? `<p class="branch-row"><button class="link${ui.armed === 'delcard:' + c.id ? ' danger-link' : ''}" data-act="del-card" data-id="${esc(c.id)}">${ui.armed === 'delcard:' + c.id ? `Click again to delete ${esc(c.id)}, its thread and its runs for good` : 'Delete card'}</button></p>` : ''}
       ${c.col === 'done' && canDo('workspace.write') ? `<p class="branch-row">${c.archived ? `<span class="muted">In the archive since ${esc(fmtTime(c.archived))}</span> <button class="link" data-act="unarchive" data-id="${esc(c.id)}">Restore to the board</button>` : `<button class="link" data-act="archive-card" data-id="${esc(c.id)}">Move to the archive</button>`}</p>` : ''}
-      ${c.desc ? `<p class="desc">${fmt(c.desc)}</p>` : ''}
-      ${c.reviewNote ? `<div class="sec-h">Latest submission</div><p class="desc" style="margin-top:0">${fmt(c.reviewNote)}</p>` : ''}
-      ${c.branch ? `<p class="branch-row"><span class="muted">Branch</span> <code>${esc(c.branch)}</code> <button class="link" data-act="toggle-diff" data-card="${esc(c.id)}">${diffOpen ? 'Hide changes' : 'View changes'}</button></p>` : ''}
-      ${c.mergedSha ? mergedRow(c, p) : ''}
-      ${diffOpen ? `<pre class="diff">${ui.diff.loading ? 'Loading…' : esc(ui.diff.text)}</pre>` : ''}
     </div>
-    <div class="sec-h">Agent runs</div>
-    <div class="drawer-pad">${runsHTML(IX.runsByCard.get(c.id) || [], false)}</div>
     <div class="sec-h">Card thread</div>
     ${msgs.length ? msgs.map((m) => msgHTML(m, false)).join('') : `<div class="empty">No messages yet.</div>`}
     ${typingHTML(scope)}</div>
@@ -891,7 +1271,7 @@ function drawerMember(d) {
       <dl class="kv"><dt>Model</dt><dd>${esc(modelName(m.model || D.settings.defaultModel || ''))}${modelInfo(m.model || D.settings.defaultModel) ? ` <span class="usage-pill u-${modelInfo(m.model || D.settings.defaultModel).usage}">${USAGE[modelInfo(m.model || D.settings.defaultModel).usage]}</span>` : ''}</dd><dt>Reports to</dt><dd>${m.isLead ? 'You' : m.isOps ? 'You' : esc(boss || 'Nobody')}</dd><dt>Writes code</dt><dd>${m.canCode ? 'Yes, on its own branch' : 'No'}</dd><dt>Reply style</dt><dd>${m.plainEnglish ? 'Plain English' : 'Standard'}</dd>${m.canCode && !m.isLead ? `<dt>Shell</dt><dd>${m.shellAccess === 'full' ? 'Full, inside its sandbox' : m.shellAccess === 'requested' ? 'Standard (full access requested)' : 'Standard'}</dd>` : ''}<dt>Max turns</dt><dd>${m.maxTurns}</dd><dt>Skills</dt><dd>${skillsOf(m.id).length ? skillsOf(m.id).map((k) => `<code>${esc(k.name)}</code>`).join(' ') : 'None'}${canDo('settings.manage') ? ' <button class="link" data-nav="skills">Change</button>' : ''}</dd><dt>Mention as</dt><dd><code>@${esc(handleOf(m))}</code></dd></dl>
       ${canDo('agents.manage') ? `<div class="btn-row"><button class="btn" data-act="edit-agent" data-agent="${esc(m.id)}">Edit</button><button class="btn${m.paused ? ' primary' : ''}" data-pause="${esc(m.id)}">${m.paused ? 'Resume' : 'Pause'}</button>${m.isLead ? '' : `<button class="btn${ui.armed === 'remove:' + m.id ? ' danger' : ''}" data-act="remove-agent" data-agent="${esc(m.id)}">${ui.armed === 'remove:' + m.id ? 'Click again to remove' : 'Remove'}</button>`}</div>` : ''}
       ${shellGateHTML(m)}
-      </div><div class="sec-h">Instructions</div><div class="drawer-pad"><p class="instructions">${esc(m.instructions || 'No instructions yet.')}</p></div>
+      </div>${agentWeekHTML(m.id)}<div class="sec-h">Instructions</div><div class="drawer-pad"><p class="instructions">${esc(m.instructions || 'No instructions yet.')}</p></div>
       <div class="sec-h">Recent runs</div><div class="drawer-pad">${runsHTML(IX.runsByAgent.get(m.id) || [], true)}</div>`;
     }
   } else {
@@ -1272,6 +1652,13 @@ async function send(form) {
   }
   scheduleRender();
 }
+/** Opens the board of the project in view (or the first one) with the new-card box ready to type in. */
+function newCard() {
+  const pl = projectList(); if (!pl.length || !canDo('workspace.write')) return;
+  view = { kind: 'project', id: view.kind === 'project' ? view.id : pl[0].id, tab: 'board' };
+  ui.adding = true; ui.drawer = null; ui.sideOpen = false; saveView(); render();
+  const i = $('#add-card-input'); if (i) i.focus();
+}
 function moveCard(id, col) {
   const c = D.cards[id]; if (!c || c.col === col) return;
   D.cards[id] = { ...c, col };   // show it right away; the server's answer follows
@@ -1419,6 +1806,7 @@ document.addEventListener('click', (e) => {
     if (k === 'ops') { ui.formErr = ''; ui.opsMsg = {}; }
     if (k === 'settings') settingsDrafts();
     if (k === 'skills') { ui.skillMsg = null; ui.skillPreview = null; }
+    if (k === 'usage') loadUsage(true);
     ui.formErr = ''; ui.drawer = null; ui.sideOpen = false; ui.adding = false; closePop(); saveView(); render();
     if (k === 'new-project' || k === 'new-channel') { const f = document.getElementById(k === 'new-project' ? 'np-name' : 'nc-name'); if (f) f.focus(); }
     return;
@@ -1443,6 +1831,15 @@ document.addEventListener('click', (e) => {
   if (actEl) {
     const k = actEl.dataset.act;
     if (k === 'menu') { ui.sideOpen = true; render(); }
+    else if (k === 'theme') { theme = theme === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('crewline-theme', theme); } catch (_) {} applyTheme(); render(); }
+    else if (k === 'new-card') newCard();
+    else if (k === 'focus-pane') { view = { kind: 'agents', focus: actEl.dataset.agent }; ui.drawer = null; ui.sideOpen = false; saveView(); render(); }
+    else if (k === 'unfocus-pane') { view = { kind: 'agents' }; saveView(); render(); }
+    else if (k === 'usage-days') { ui.usage.days = Number(actEl.dataset.days) || 7; hideTip(); loadUsage(true); render(); }
+    else if (k === 'chart-table') { const id = actEl.dataset.chartId; ui.chartTable[id] = !ui.chartTable[id]; hideTip(); render(); }
+    else if (k === 'card-tab' && ui.drawer && ui.drawer.kind === 'card') { ui.drawer = { ...ui.drawer, tab: actEl.dataset.tabId }; render(); }
+    else if (k === 'pick-run' && ui.drawer && ui.drawer.kind === 'card') { ui.drawer = { ...ui.drawer, run: Number(actEl.dataset.run) }; render(); }
+    else if (k === 'diff-file') { const el = document.getElementById('df-' + actEl.dataset.i); if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
     else if (k === 'add-card') { ui.adding = true; render(); const i = $('#add-card-input'); if (i) i.focus(); }
     else if (k === 'logout') { api('POST', '/api/auth/logout').catch(() => {}).then(() => location.reload()); }
     else if (k === 'del-msg') {
@@ -1588,12 +1985,22 @@ document.addEventListener('keydown', (e) => {
   if (ta && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(ta.closest('form')); return; }
   if (e.target.id === 'add-card-input' && e.key === 'Escape') { ui.adding = false; render(); return; }
   if (e.key === 'Enter' && e.target.matches && e.target.matches('.card')) { ui.drawer = { kind: 'card', id: e.target.dataset.card }; render(); return; }
-  if (e.key === 'Escape') { if (ui.drawer) { ui.drawer = null; render(); } else if (ui.sideOpen) { ui.sideOpen = false; render(); } }
+  if (e.key === 'Escape') { if (ui.drawer) { ui.drawer = null; render(); } else if (view.kind === 'agents' && view.focus) { view = { kind: 'agents' }; saveView(); render(); } else if (ui.sideOpen) { ui.sideOpen = false; render(); } return; }
+  const el = e.target, typing = el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+  if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'Enter' && el.matches && el.matches('.ch-col')) { showTip(el); return; }
+  const go = (v) => { view = v; ui.drawer = null; ui.sideOpen = false; ui.adding = false; saveView(); render(); };
+  const k = e.key.toLowerCase();
+  if (k === 'a') { e.preventDefault(); go({ kind: 'agents' }); }
+  else if (k === 'u' && canDo('settings.manage')) { e.preventDefault(); go({ kind: 'usage' }); loadUsage(true); }
+  else if ((k === 'b' || k === 'k' || k === 'd') && projectList().length) { e.preventDefault(); go({ kind: 'project', id: view.kind === 'project' ? view.id : projectList()[0].id, tab: k === 'd' ? 'discussion' : 'board' }); }
+  else if (k === 'n' && canDo('workspace.write') && projectList().length) { e.preventDefault(); newCard(); }
 });
 document.addEventListener('focusout', (e) => {
   if (e.target.id === 'add-card-input') { later(150, () => { if (ui.adding && document.activeElement && document.activeElement.id !== 'add-card-input') { ui.adding = false; render(); } }); }
 });
 document.addEventListener('change', (e) => {
+  const ow = e.target.closest('[data-only-working]'); if (ow) { ui.onlyWorking = ow.checked; render(); return; }
   const pa = e.target.closest('[data-pick-agent]'); if (pa) { if (pa.checked) ui.pickAgents.add(pa.dataset.pickAgent); else ui.pickAgents.delete(pa.dataset.pickAgent); return; }
   const sp = e.target.closest('[data-skill-pick]'); if (sp) { ui.skillPick = ui.skillPick || new Set(); if (sp.checked) ui.skillPick.add(sp.dataset.skillPick); else ui.skillPick.delete(sp.dataset.skillPick); return; }
   const sa = e.target.closest('[data-skill-agent]'); if (sa) {
@@ -1630,6 +2037,18 @@ document.addEventListener('dragend', () => {
   document.querySelectorAll('.card.dragging').forEach((x) => x.classList.remove('dragging'));
   if (ui.pending) { ui.pending = false; render(); }
 });
+document.addEventListener('pointerover', (e) => { const c = e.target.closest && e.target.closest('.ch-col'); if (c) showTip(c); });
+document.addEventListener('pointerout', (e) => { const c = e.target.closest && e.target.closest('.ch-col'); if (c && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('.ch-col'))) hideTip(); });
+document.addEventListener('focusin', (e) => { const c = e.target.closest && e.target.closest('.ch-col'); if (c) showTip(c); });
+document.addEventListener('focusout', (e) => { if (e.target.closest && e.target.closest('.ch-col')) hideTip(); });
+// Running clocks tick on their own; the page isn't redrawn for them.
+setInterval(() => { document.querySelectorAll('[data-since]').forEach((el) => { el.textContent = fmtDuration(Date.now() - Number(el.dataset.since)); }); }, 1000);
+setInterval(() => {
+  if (mode !== 'live') return;
+  const running = [...D.runs.values()].some((r) => r.status === 'running');
+  if (view.kind === 'agents' || (running && view.kind === 'project' && view.tab === 'board')) scheduleRender();
+  if (view.kind === 'usage') loadUsage(false);
+}, 30_000);
 window.addEventListener('resize', () => { if (mp.open) { const ta = document.getElementById(mp.ta); if (ta) updatePop(ta); else closePop(); } });
 setInterval(() => { if (agentList().some((a) => a.isRemote)) scheduleRender(); }, 60_000);
 // Keep run durations ticking while agents work.
