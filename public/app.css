@@ -757,3 +757,4 @@ div.check{display:flex;align-items:center;gap:8px;font-size:13.5px}
   .head-row:has(.seg) .head-text{flex:1 1 60%}
   .head-row .seg{margin:0 0 2px 44px}
 }
+.feed-more{display:flex;align-items:center;gap:10px;justify-content:center;padding:4px 0 14px;font-size:12.5px}

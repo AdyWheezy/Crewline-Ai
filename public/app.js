@@ -67,7 +67,7 @@ let mode = 'loading';          // loading | auth | live
 let online = new Set();
 let connected = false;
 const auth = { view: 'login', setup: false, reset: '', err: '', busy: false, vals: {} };
-const ui = { opsMsg: {}, pickAgents: new Set(), checksMsg: null, activity: { data: null, err: '' }, drawer: null, drafts: {}, pick: {}, sideOpen: false, adding: false, dragging: null, pending: false, keyTouched: false, formErr: '', armed: null, diff: null, repoMsg: null, onlyWorking: false, usage: { days: 7, data: null, err: '', loading: false, at: 0 }, week: { data: null, loading: false, at: 0 }, chartTable: {} };
+const ui = { opsMsg: {}, pickAgents: new Set(), checksMsg: null, activity: { data: null, err: '' }, drawer: null, drafts: {}, pick: {}, sideOpen: false, adding: false, dragging: null, pending: false, keyTouched: false, formErr: '', armed: null, diff: null, repoMsg: null, onlyWorking: false, usage: { days: 7, data: null, err: '', loading: false, at: 0 }, week: { data: null, loading: false, at: 0 }, chartTable: {}, feedShow: {} };
 let view = { kind: 'auto' };
 try { const v = JSON.parse(localStorage.getItem('crewline-view') || 'null'); if (v && v.kind) view = v; } catch (e) {}
 /** Dark unless this browser was switched to light. */
@@ -404,16 +404,20 @@ function renderSide() {
   h += `</div>${canDo('workspace.write') && pl.length ? `<div class="side-cta"><button class="cta" data-act="new-card"><span aria-hidden="true">+</span> New card<kbd>N</kbd></button></div>` : ''}<div class="side-foot"><div class="me-row">${avatar(me, 'sm')}<span class="me-name">${esc(me.full)}</span><span class="role-chip r-${esc(D.myRole)}">${esc(me.role)}</span></div>
     <div class="foot-actions">${canDo('settings.manage') ? `<button class="ghost${view.kind === 'settings' ? ' on' : ''}" data-nav="settings">Settings</button><button class="ghost${view.kind === 'skills' ? ' on' : ''}" data-nav="skills">Skills</button>` : ''}${canDo('settings.manage') ? `<button class="ghost${view.kind === 'activity' ? ' on' : ''}" data-nav="activity">Activity</button>` : ''}${canDo('ops.manage') ? `<button class="ghost${view.kind === 'ops' ? ' on' : ''}" data-nav="ops">Machines${pendingRequests().length ? ` <span class="ping">${pendingRequests().length}</span>` : ''}</button>` : ''}<button class="ghost" data-act="logout">Sign out</button></div>
     <div class="sync${connected ? '' : ' off'}">${connected ? 'Live' : 'Reconnecting…'}</div></div>`;
-  $('#side').innerHTML = h;
+  setHTML('side', h);
 }
 
 /* ---------- main ---------- */
 function headHTML(title, desc, extra) {
   return `<header class="main-head"${extra && extra.tabs ? '' : ' style="padding-bottom:14px"'}><div class="head-row"><button class="icon-btn menu-btn" data-act="menu" aria-label="Open navigation">${I.menu}</button><div class="head-text"><div class="head-title">${title}</div>${desc ? `<p class="head-desc">${desc}</p>` : ''}</div>${extra && extra.stack ? extra.stack : ''}${extra && extra.tools ? extra.tools : ''}</div>${extra && extra.tabs ? extra.tabs : ''}</header>`;
 }
+/** How many threads a discussion shows to start with, and how many more each "Show earlier" adds. */
+const FEED_PAGE = 30;
 function feedHTML(scope, emptyText) {
-  const tops = rootsOf(scope);
-  return `<div class="feed" data-scroll="feed:${esc(scope)}" data-stick><div class="feed-inner">${tops.length ? tops.map((m) => msgHTML(m, true)).join('') : `<div class="feed-empty">${emptyText}</div>`}${typingHTML(scope)}</div></div>`;
+  const all = rootsOf(scope), show = ui.feedShow[scope] || FEED_PAGE;
+  const tops = all.length > show ? all.slice(-show) : all, hidden = all.length - tops.length;
+  const more = hidden ? `<div class="feed-more"><button class="btn sm" data-act="feed-more" data-scope="${esc(scope)}">Show earlier threads</button><span class="muted">${hidden} more</span></div>` : '';
+  return `<div class="feed" data-scroll="feed:${esc(scope)}" data-stick><div class="feed-inner">${more}${tops.length ? tops.map((m) => msgHTML(m, true)).join('') : `<div class="feed-empty">${emptyText}</div>`}${typingHTML(scope)}</div></div>`;
 }
 function cardHTML(c) {
   const a = c.who ? person(c.who) : null;
@@ -551,7 +555,7 @@ function renderMain() {
     });
     h += `<div class="main-body">${feedHTML(scope, members.length ? 'Nothing here yet. Say hello, or @mention one of the agents in this channel.' : 'Nothing here yet. No agents are in this channel, so mentions of agents will not be answered here.')}${composerHTML({ scope, parent: null }, 'Message #' + c.name)}</div>`;
   }
-  $('#main').innerHTML = h;
+  setHTML('main', h);
 }
 
 /* ---------- what agents are doing: steps of a run, live ---------- */
@@ -610,6 +614,7 @@ function stepArrived(s) {
   if (e.steps.length && e.steps[e.steps.length - 1].id >= s.id) return;
   e.steps.push(s);
   const r = D.runs.get(s.runId); if (r) { r.lastStep = s.ts; r.steps = Math.max(r.steps || 0, s.seq); }
+  if (document.hidden) { scheduleRender(); return; }
   document.querySelectorAll(`.term[data-term="${s.runId}"]`).forEach((el) => {
     const full = el.dataset.full === '1', stick = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
     const wait = el.querySelector('.t-wait'); if (wait) wait.remove();
@@ -639,7 +644,7 @@ function paneHTML(a, full) {
   const label = a.paused ? 'Paused' : run ? (RUN_KIND[run.kind] || 'Working') : q.length ? `${q.length} queued` : 'Free';
   const quiet = quietFor(run);
   const model = run && run.model ? modelName(run.model) : modelName(a.model || D.settings.defaultModel || '');
-  const head = `<header class="pane-h"><span class="pane-dot" aria-hidden="true"></span>${avatar(person(a.id), 'sm')}<button class="pane-name" data-member="${esc(a.id)}">${esc(a.name)}</button><span class="pane-state">${esc(label)}</span>${run && run.cardId ? `<button class="ref" data-open-card="${esc(run.cardId)}">${esc(run.cardId)}</button>` : ''}<span class="pane-gap"></span>${a.isRemote ? '' : `<span class="pane-model" title="Model">${esc(model)}</span>`}${run && run.started ? `<span class="pane-time" data-since="${run.started}" title="Time this run has taken">${fmtDuration(Date.now() - run.started)}</span>` : ''}${run && canDo('agents.manage') ? `<button class="btn sm" data-stop-run="${run.id}">Stop</button>` : ''}<button class="icon-btn pane-x" data-act="${full ? 'unfocus-pane' : 'focus-pane'}" data-agent="${esc(a.id)}" aria-label="${full ? 'Back to all agents' : 'Open ' + esc(a.name) + ' full size'}" title="${full ? 'Back to all agents' : 'Full size'}">${full ? I.shrink : I.expand}</button></header>`;
+  const head = `<header class="pane-h"><span class="pane-dot" aria-hidden="true"></span>${avatar(person(a.id), 'sm')}<button class="pane-name" data-member="${esc(a.id)}">${esc(a.name)}</button><span class="pane-state">${esc(label)}</span>${run && run.cardId ? `<button class="ref" data-open-card="${esc(run.cardId)}">${esc(run.cardId)}</button>` : ''}<span class="pane-gap"></span>${a.isRemote ? '' : `<span class="pane-model" title="Model">${esc(model)}</span>`}${run && run.started ? `<span class="pane-time" data-since="${run.started}" title="Time this run has taken"></span>` : ''}${run && canDo('agents.manage') ? `<button class="btn sm" data-stop-run="${run.id}">Stop</button>` : ''}<button class="icon-btn pane-x" data-act="${full ? 'unfocus-pane' : 'focus-pane'}" data-agent="${esc(a.id)}" aria-label="${full ? 'Back to all agents' : 'Open ' + esc(a.name) + ' full size'}" title="${full ? 'Back to all agents' : 'Full size'}">${full ? I.shrink : I.expand}</button></header>`;
   let body;
   if (a.isRemote) body = `<div class="pane-empty"><strong>Runs on its own machine.</strong><span>${esc(agentLine(a)[1])}. Its steps stay there; what it posts shows in the threads.</span></div>`;
   else if (last) body = termHTML(last, full);
@@ -1527,7 +1532,7 @@ async function saveToken(projectId, remove) {
 }
 function renderDrawer() {
   const d = ui.drawer, el = $('#drawer'), app = $('#app');
-  const shut = () => { ui.drawer = null; el.hidden = true; el.innerHTML = ''; app.classList.remove('has-drawer'); };
+  const shut = () => { ui.drawer = null; el.hidden = true; if (drawn.drawer !== '') { el.innerHTML = ''; drawn.drawer = ''; } app.classList.remove('has-drawer'); };
   if (!d) return shut();
   // Opening a card or thread reads the notifications that point at it.
   if (d.kind === 'card') markRead(D.notes.filter((n) => !n.read && n.cardId === d.id).map((n) => n.id));
@@ -1557,7 +1562,7 @@ function renderDrawer() {
     </div></div>`;
   }
   if (!h) return shut();
-  el.innerHTML = h; el.hidden = false; app.classList.add('has-drawer');
+  setHTML('drawer', h); el.hidden = false; app.classList.add('has-drawer');
 }
 function openForm(kind, id) {
   ui.formErr = ''; ui.repoMsg = null; ui.tokenErr = null;
@@ -1581,8 +1586,18 @@ function openForm(kind, id) {
 /* ---------- render, keeping focus and scroll ---------- */
 function autosize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; }
 let raf = 0;
-function scheduleRender() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; render(); }); }
-function render() {
+function scheduleRender() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; render(true); }); }
+let softRender = false;
+const drawn = { side: null, main: null, drawer: null };
+/** Puts a region's HTML on the page, unless this is a soft redraw and nothing in it changed. */
+function setHTML(id, h) {
+  if (softRender && drawn[id] === h) return;
+  drawn[id] = h;
+  $('#' + id).innerHTML = h;
+}
+function tickClocks() { document.querySelectorAll('[data-since]').forEach((el) => { el.textContent = fmtDuration(Date.now() - Number(el.dataset.since)); }); }
+function render(soft) {
+  softRender = soft === true;
   $('#auth').hidden = mode !== 'auth';
   $('#app').hidden = mode !== 'live';
   if (mode === 'auth') {
@@ -1602,6 +1617,7 @@ function render() {
   const ds = drawerScroll ? drawerScroll.scrollTop : 0;
   buildIndex();
   renderSide(); renderMain(); renderDrawer();
+  tickClocks();
   document.querySelectorAll('[data-scroll]').forEach((el) => {
     const s = sc[el.dataset.scroll], stick = el.hasAttribute('data-stick');
     if (!s) { if (stick) el.scrollTop = el.scrollHeight; }
@@ -1833,6 +1849,13 @@ document.addEventListener('click', (e) => {
     if (k === 'menu') { ui.sideOpen = true; render(); }
     else if (k === 'theme') { theme = theme === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('crewline-theme', theme); } catch (_) {} applyTheme(); render(); }
     else if (k === 'new-card') newCard();
+    else if (k === 'feed-more') {
+      // Earlier threads go in above; what was on screen stays where it was.
+      const scope = actEl.dataset.scope, feed = actEl.closest('.feed'), before = feed ? feed.scrollHeight - feed.scrollTop : 0;
+      ui.feedShow[scope] = (ui.feedShow[scope] || FEED_PAGE) + FEED_PAGE * 2;
+      render();
+      const now = document.querySelector('.feed'); if (now) now.scrollTop = now.scrollHeight - before;
+    }
     else if (k === 'focus-pane') { view = { kind: 'agents', focus: actEl.dataset.agent }; ui.drawer = null; ui.sideOpen = false; saveView(); render(); }
     else if (k === 'unfocus-pane') { view = { kind: 'agents' }; saveView(); render(); }
     else if (k === 'usage-days') { ui.usage.days = Number(actEl.dataset.days) || 7; hideTip(); loadUsage(true); render(); }
@@ -2042,7 +2065,7 @@ document.addEventListener('pointerout', (e) => { const c = e.target.closest && e
 document.addEventListener('focusin', (e) => { const c = e.target.closest && e.target.closest('.ch-col'); if (c) showTip(c); });
 document.addEventListener('focusout', (e) => { if (e.target.closest && e.target.closest('.ch-col')) hideTip(); });
 // Running clocks tick on their own; the page isn't redrawn for them.
-setInterval(() => { document.querySelectorAll('[data-since]').forEach((el) => { el.textContent = fmtDuration(Date.now() - Number(el.dataset.since)); }); }, 1000);
+setInterval(() => { if (!document.hidden) tickClocks(); }, 1000);
 setInterval(() => {
   if (mode !== 'live') return;
   const running = [...D.runs.values()].some((r) => r.status === 'running');
