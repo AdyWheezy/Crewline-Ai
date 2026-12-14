@@ -479,10 +479,21 @@ export class Git {
   }
 }
 
-function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, secret: string): Promise<string> {
+/** How often a command is tried again when another git process holds the repository's lock, and the first wait in ms (it doubles). */
+const LOCK_RETRIES = 6, LOCK_WAIT = 80;
+/**
+ * Runs a command. Two runs can use one repository at the same moment (a card being verified while
+ * another is being changed), and git gives up at once if the other holds its lock file. Nothing has
+ * been done at that point, so the command is simply tried again shortly after.
+ */
+function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, secret: string, attempt = 0): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(cmd, args, { env, maxBuffer: 32 * 1024 * 1024, timeout: 5 * 60_000 }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
+      if (attempt < LOCK_RETRIES && /Unable to create '[^']*\.lock': File exists/.test(stderr || '')) {
+        setTimeout(() => run(cmd, args, env, secret, attempt + 1).then(resolve, reject), LOCK_WAIT * 2 ** attempt);
+        return;
+      }
       let detail = (stderr || err.message).trim();
       if (secret) detail = detail.split(secret).join('***');
       const failure = new Error(`git ${args.find((a) => !a.startsWith('-') && !a.includes(path.sep)) ?? ''} failed: ${detail.slice(-600)}`);

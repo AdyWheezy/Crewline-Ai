@@ -89,6 +89,11 @@ export function agentByHandle(agents: Agent[], handle: string): Agent | undefine
     ?? agents.find((a) => handleOf(a.name.split(/\s+/)[0]).toLowerCase() === h);
 }
 const MESSAGE_LIMIT = 5000;
+/** How many of a discussion's latest threads a browser is sent when it opens; earlier ones are sent a page at a time, when asked for. */
+export const FEED_THREADS = 30;
+const FEED_PAGE = 60;
+/** A discussion's threads, numbered from the newest. */
+const NUMBERED_ROOTS = `select id, scope, row_number() over (partition by scope order by id desc) as n from messages where parent_id is null and scope not like 'card:%'`;
 
 /** An error whose message is safe to show to the person who caused it. */
 export class HttpError extends Error {
@@ -169,16 +174,25 @@ export class Store {
 
   /** Everything a browser needs to draw the workspace. */
   async snapshot() {
-    const [users, agents, projects, channels, cards, messages, runs, checks, skills] = await Promise.all([
+    const [users, agents, projects, channels, cards, messages, runs, checks, skills, deeper] = await Promise.all([
       this.db.query('select id, name, color, role from users order by created_at'),
       this.db.query('select * from agents order by sort'),
       this.db.query(`${PROJECTS} order by created_at`),
       this.db.query(`${CHANNELS} order by c.created_at, c.id`),
       this.db.query('select * from cards order by created_at, id'),
-      this.db.query(`select * from (select * from messages order by id desc limit ${MESSAGE_LIMIT}) recent order by id`),
+      // What a browser can show without being asked: each discussion's latest threads, and the threads of
+      // cards on a board. Earlier threads, and the threads of archived cards, are fetched when someone opens them.
+      this.db.query(`with roots as (${NUMBERED_ROOTS}), shown as (select id from roots where n <= ${FEED_THREADS})
+        select * from (
+          select m.* from messages m
+          where (m.scope like 'card:%' and not exists (select 1 from cards c where c.archived_at is not null and 'card:' || c.id = m.scope))
+             or (m.scope not like 'card:%' and (m.id in (select id from shown) or m.parent_id in (select id from shown)))
+          order by m.id desc limit ${MESSAGE_LIMIT}
+        ) recent order by id`),
       this.db.query('select * from (select * from runs order by id desc limit 300) recent order by id'),
       this.db.query(`select * from project_checks where status in ('active', 'proposed') order by project_id, name, id`),
       this.db.query(`${SKILLS} order by s.name`),
+      this.db.query(`with roots as (${NUMBERED_ROOTS}) select scope from roots where n = ${FEED_THREADS + 1}`),
     ]);
     return {
       users: users.map(toUser),
@@ -190,11 +204,39 @@ export class Store {
       skills: skills.map(toSkill),
       models: MODELS,
       messages: messages.map(toMsg),
+      // Discussions with earlier threads than the ones sent here.
+      more: deeper.map((r) => r.scope as string),
       runs: runs.map(toRun),
       settings: await this.settings(),
       ownerId: await this.ownerId(),
       online: this.hub.online(),
     };
+  }
+
+  /** A card's whole thread, or a page of a discussion's threads from before the given one, with their replies. */
+  async messagesOf(scope: string, before?: number): Promise<{ messages: Msg[]; more: boolean }> {
+    if (scope.startsWith('card:')) {
+      const rows = await this.db.query(`select * from (select * from messages where scope = $1 order by id desc limit ${MESSAGE_LIMIT}) recent order by id`, [scope]);
+      return { messages: rows.map(toMsg), more: false };
+    }
+    const roots = await this.db.query(
+      `select id from messages where scope = $1 and parent_id is null and ($2::int is null or id < $2::int) order by id desc limit ${FEED_PAGE + 1}`,
+      [scope, before ?? null],
+    );
+    const page = roots.slice(0, FEED_PAGE);
+    if (!page.length) return { messages: [], more: false };
+    // The page's threads are next to each other, so they and their replies are the ones whose thread falls in its range.
+    const rows = await this.db.query(
+      'select * from messages where scope = $1 and coalesce(parent_id, id) between $2 and $3 order by id',
+      [scope, page[page.length - 1].id, page[0].id],
+    );
+    return { messages: rows.map(toMsg), more: roots.length > FEED_PAGE };
+  }
+
+  /** One thread: the message that started it and its replies. */
+  async thread(rootId: number): Promise<Msg[]> {
+    const rows = await this.db.query('select * from messages where id = $1 or parent_id = $1 order by id', [rootId]);
+    return rows.map(toMsg);
   }
 
   // ---- checks ----

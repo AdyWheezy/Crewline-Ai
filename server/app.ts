@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import zlib from 'node:zlib';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
@@ -39,8 +41,8 @@ const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..',
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  'font-src https://fonts.gstatic.com',
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'",
   "img-src 'self' data:",
   "connect-src 'self' ws: wss:",
   "frame-ancestors 'none'",
@@ -49,6 +51,29 @@ const CSP = [
 ].join('; ');
 
 type Body = Record<string, unknown>;
+const brotli = promisify(zlib.brotliCompress), gzip = promisify(zlib.gzip);
+/** The compression a browser said it takes: Brotli where it can, gzip otherwise. */
+function encodingFor(req: FastifyRequest): 'br' | 'gzip' | null {
+  const accepts = String(req.headers['accept-encoding'] ?? '');
+  return /\bbr\b/.test(accepts) ? 'br' : /\bgzip\b/.test(accepts) ? 'gzip' : null;
+}
+
+/** One of the page's own files, held in memory with its compressed forms. */
+interface Asset { body: Buffer; version: string; type: string; mtime: number; packed: Partial<Record<'br' | 'gzip', Promise<Buffer>>> }
+const ASSETS: Record<string, string> = { 'app.js': 'text/javascript; charset=utf-8', 'app.css': 'text/css; charset=utf-8' };
+const assets = new Map<string, Asset>();
+/** Reads a file of the page once, and again only if it changed on disk. */
+function asset(file: string): Asset {
+  const full = path.join(PUBLIC_DIR, file), mtime = statSync(full).mtimeMs;
+  let a = assets.get(file);
+  if (!a || a.mtime !== mtime) {
+    const body = readFileSync(full);
+    a = { body, version: createHash('sha256').update(body).digest('hex').slice(0, 12), type: ASSETS[file], mtime, packed: {} };
+    assets.set(file, a);
+  }
+  return a;
+}
+
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const publicUser = (u: User) => ({ id: u.id, name: u.name, color: u.color, role: u.role });
 
@@ -81,19 +106,39 @@ export async function buildApp(cfg: Config): Promise<App> {
   const app = Fastify({ logger: cfg.log, trustProxy: cfg.trustProxy, bodyLimit: 64 * 1024 });
   await app.register(cookie);
   await app.register(websocket, { options: { maxPayload: 16 * 1024 } });
-  // Browsers (and Cloudflare) revalidate the app's files on every load, and the page asks for
-  // them by content hash, so a deploy can never leave an old script running against a new server.
+  // The page asks for its script and styles by content hash, so a deploy can never leave an old script
+  // running against a new server. That also lets a browser keep them for good: a new version has a new
+  // address. Asked for without the current hash, they are checked on every load instead.
+  for (const file of Object.keys(ASSETS)) {
+    app.get('/' + file, async (req, reply) => {
+      const a = asset(file), current = (req.query as { v?: string }).v === a.version, tag = `"${a.version}"`;
+      reply.header('cache-control', current ? 'public, max-age=31536000, immutable' : 'no-cache').header('etag', tag).header('vary', 'accept-encoding');
+      if (req.headers['if-none-match'] === tag) return reply.code(304).send();
+      const enc = encodingFor(req);
+      if (!enc) return reply.type(a.type).send(a.body);
+      a.packed[enc] ??= enc === 'br' ? brotli(a.body) : gzip(a.body, { level: 9 });
+      return reply.type(a.type).header('content-encoding', enc).send(await a.packed[enc]);
+    });
+  }
   await app.register(fastifyStatic, {
     root: PUBLIC_DIR,
     index: false,
-    setHeaders: (reply) => { reply.header('cache-control', 'no-cache'); },
+    // Fonts never change under the same name; anything else is checked on every load.
+    setHeaders: (reply, file) => { reply.header('cache-control', /[\\/]fonts[\\/]/.test(file) ? 'public, max-age=2592000' : 'no-cache'); },
   });
-  const version = (file: string) => createHash('sha256').update(readFileSync(path.join(PUBLIC_DIR, file))).digest('hex').slice(0, 12);
-  const indexHtml = readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
-    .replace('href="/app.css"', `href="/app.css?v=${version('app.css')}"`)
-    .replace('src="/app.js"', `src="/app.js?v=${version('app.js')}"`);
+  // Large answers (the workspace on open, above all) go out compressed.
+  app.addHook('onSend', async (req, reply, payload) => {
+    if (typeof payload !== 'string' || payload.length < 2048 || !req.url.startsWith('/api/') || reply.hasHeader('content-encoding')) return payload;
+    const enc = encodingFor(req);
+    if (!enc) return payload;
+    reply.header('content-encoding', enc).header('vary', 'accept-encoding').removeHeader('content-length');
+    return enc === 'br' ? brotli(payload, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } }) : gzip(payload);
+  });
+  const indexSource = readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
   const sendIndex = async (_req: FastifyRequest, reply: FastifyReply) =>
-    reply.header('cache-control', 'no-store').type('text/html; charset=utf-8').send(indexHtml);
+    reply.header('cache-control', 'no-store').type('text/html; charset=utf-8').send(indexSource
+      .replace('href="/app.css"', `href="/app.css?v=${asset('app.css').version}"`)
+      .replace('src="/app.js"', `src="/app.js?v=${asset('app.js').version}"`));
   app.get('/', sendIndex);
   app.get('/index.html', sendIndex);
 
@@ -239,6 +284,8 @@ export async function buildApp(cfg: Config): Promise<App> {
   };
 
   app.get('/api/state', async (req) => {
+    const after = Number((req.query as { after?: string }).after) || 0;
+    const snapshot = await store.snapshot();
     const github = await githubStatus();
     const opsOwner = permissionsOf(req.user!.role).includes('ops.manage');
     return {
@@ -249,8 +296,24 @@ export async function buildApp(cfg: Config): Promise<App> {
       agentMode: cfg.agentMode,
       github,
       githubReady: github.fromEnv || github.workspace.set,
-      ...(await store.snapshot()),
+      ...snapshot,
+      // A browser that is catching up after losing its connection says which message it saw last. It is sent
+      // the newer ones, and the ids of all it should now hold, so it can tell if it is missing any.
+      ...(after > 0 ? { messages: snapshot.messages.filter((m) => m.id > after), messageIds: snapshot.messages.map((m) => m.id) } : {}),
     };
+  });
+
+  /** Messages a browser asks for when someone opens them: a discussion's earlier threads, an archived card's thread, or one thread. */
+  app.get('/api/messages', async (req) => {
+    const q = req.query as { scope?: string; before?: string; thread?: string };
+    if (q.thread) {
+      const messages = await store.thread(Number(q.thread) || 0);
+      if (!messages.length) throw new HttpError(404, "That conversation doesn't exist.");
+      return { messages, more: false };
+    }
+    const scope = str(q.scope, 80);
+    if (!/^(p|c|card):./.test(scope)) throw new HttpError(400, 'Say which conversation.');
+    return store.messagesOf(scope, Number(q.before) || undefined);
   });
 
   // ---------- Dev-Ops: machines and command approvals ----------

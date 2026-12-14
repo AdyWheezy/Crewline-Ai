@@ -112,13 +112,42 @@ function applyState(s) {
   const index = (list) => Object.fromEntries(list.map((x) => [x.id, x]));
   D.users = index(s.users); D.agents = index(s.agents); D.projects = index(s.projects);
   D.channels = index(s.channels); D.cards = index(s.cards); D.checks = s.checks || []; D.skills = s.skills || []; D.models = s.models || [];
-  D.msgs = new Map(s.messages.map((m) => [m.id, m]));
+  // Catching up after a lost connection brings only the newer messages, and the ids of all that belong here.
+  const had = s.messageIds ? D.msgs : null, fresh = new Map(s.messages.map((m) => [m.id, m]));
+  D.msgs = had ? new Map(s.messageIds.map((id) => [id, fresh.get(id) || had.get(id)])) : fresh;
+  D.more = new Set(s.more || []);
+  CARD_MSGS.clear();
   D.runs = new Map(s.runs.map((r) => [r.id, r]));
   D.notes = s.notifications || []; D.machines = s.machines || []; D.sshRequests = s.sshRequests || [];
   D.settings = s.settings; D.ownerId = s.ownerId; D.agentMode = s.agentMode; D.githubReady = s.githubReady; D.github = s.github;
   online = new Set(s.online || []);
 }
-async function loadState() { applyState(await api('GET', '/api/state')); scheduleRender(); }
+/** Loads the workspace. With catchUp, asks only for the messages newer than the ones already here. */
+async function loadState(catchUp) {
+  let last = 0; if (catchUp && D.msgs) for (const id of D.msgs.keys()) if (id > last && id < PENDING_FROM) last = id;
+  let s = await api('GET', '/api/state' + (last ? '?after=' + last : ''));
+  // If a message that belongs here is missing (a conversation this person has since been let into), load everything.
+  if (s.messageIds && s.messageIds.some((id) => id <= last && !D.msgs.has(id))) s = await api('GET', '/api/state');
+  applyState(s); scheduleRender();
+}
+/** Threads fetched on request: an archived card's, by card id. */
+const CARD_MSGS = new Map();
+const keepMsgs = (list) => list.forEach((m) => D.msgs.set(m.id, m));
+/** An archived card's thread isn't sent with the workspace. Fetches it once; returns 'loading', 'loaded' or 'failed'. */
+function ensureCardMsgs(id) {
+  const st = CARD_MSGS.get(id); if (st) return st;
+  CARD_MSGS.set(id, 'loading');
+  api('GET', '/api/messages?scope=' + encodeURIComponent('card:' + id)).then(
+    (r) => { keepMsgs(r.messages); CARD_MSGS.set(id, 'loaded'); scheduleRender(); },
+    () => { CARD_MSGS.set(id, 'failed'); scheduleRender(); });
+  return 'loading';
+}
+/** Opens a thread, fetching it first if it's an earlier one that isn't here yet. */
+function openThread(id) {
+  const show = () => { ui.drawer = { kind: 'thread', id }; render(); };
+  if (D.msgs.has(id)) return show();
+  api('GET', '/api/messages?thread=' + id).then((r) => { keepMsgs(r.messages); if (D.msgs.has(id)) show(); }, () => {});
+}
 
 let ws = null, retry = 0;
 function connect() {
@@ -126,7 +155,7 @@ function connect() {
   ws.onopen = () => {
     const again = retry > 0;
     connected = true; retry = 0;
-    if (again) { for (const e of STEPS.values()) { e.loaded = false; e.failed = false; } loadState().catch(() => {}); }   // catch up on anything missed while offline
+    if (again) { for (const e of STEPS.values()) { e.loaded = false; e.failed = false; } loadState(true).catch(() => {}); }   // catch up on anything missed while offline
     scheduleRender();
   };
   ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch (err) {} };
@@ -139,7 +168,7 @@ function connect() {
 }
 function onEvent(ev) {
   switch (ev.type) {
-    case 'message': D.msgs.set(ev.message.id, ev.message); break;
+    case 'message': adoptPending(ev.message); D.msgs.set(ev.message.id, ev.message); break;
     case 'messages-removed': ev.ids.forEach((id) => D.msgs.delete(id)); break;
     case 'card-removed':
       delete D.cards[ev.id];
@@ -150,6 +179,7 @@ function onEvent(ev) {
     case 'card': {
       const prev = D.cards[ev.card.id];
       D.cards[ev.card.id] = ev.card;
+      if (prev && prev.archived && !ev.card.archived) ensureCardMsgs(ev.card.id);
       if (ev.card.needsHuman && !(prev && prev.needsHuman) && canApprove(ev.card.p)) {
         toast(`${ev.card.id} needs your approval`, ev.card.id);
       }
@@ -273,7 +303,7 @@ function typingHTML(key) {
 }
 const canDeleteMsg = () => canDo('workspace.write');
 function delMsgBtn(m) {
-  if (!canDeleteMsg(m)) return '';
+  if (m.pending || !canDeleteMsg(m)) return '';
   const armed = ui.armed === 'delmsg:' + m.id;
   const thread = !m.parent && repliesOf(m.id).length;
   return `<button class="msg-act${armed ? ' danger' : ''}" data-act="del-msg" data-id="${m.id}" title="Delete this message${thread ? ' and its replies' : ''}">${armed ? (thread ? 'Delete with replies?' : 'Delete?') : 'Delete'}</button>`;
@@ -294,7 +324,7 @@ async function deleteCard(id) {
   render();
 }
 function msgHTML(m, withThread) {
-  if (m.author === 'system') return `<div class="sys"><span>${fmt(m.text)}</span><span class="time">${esc(fmtTime(m.ts))}</span>${delMsgBtn(m)}</div>`;
+  if (m.author === 'system') return `<div class="sys" data-k="m${m.id}"><span>${fmt(m.text)}</span><span class="time">${esc(fmtTime(m.ts))}</span>${delMsgBtn(m)}</div>`;
   const a = person(m.author);
   let sum = '';
   if (withThread) {
@@ -304,7 +334,7 @@ function msgHTML(m, withThread) {
       sum = `<button class="thread-sum" data-thread="${m.id}"><span class="mini-stack">${who.map((id) => avatar(person(id), 'sm')).join('')}</span><span>${reps.length} ${reps.length === 1 ? 'reply' : 'replies'}</span>${busy.length ? `<span class="agent-busy">${esc(uniq(busy).join(', '))} working…</span>` : (reps.length ? `<span class="muted">Last reply ${esc(fmtTime(reps[reps.length - 1].ts))}</span>` : '')}</button>`;
     }
   }
-  return `<article class="msg ${a.kind}">${avatar(a, '', true)}<div class="msg-body"><div class="msg-head"><button class="who" data-member="${esc(a.id)}">${esc(a.full)}${a.id === ME ? ' (you)' : ''}</button>${a.kind === 'agent' ? `<span class="chip-agent">${a.isLead ? 'Lead' : a.isRemote ? 'Remote' : 'Agent'}</span>` : ''}<span class="time">${esc(fmtTime(m.ts))}</span></div><div class="msg-text">${fmt(m.text)}</div>${sum}</div><div class="msg-acts">${withThread ? `<button class="msg-act" data-thread="${m.id}">Reply</button>` : ''}${delMsgBtn(m)}</div></article>`;
+  return `<article class="msg ${a.kind}${m.pending ? ' pending' : ''}" data-k="m${SENT.get(m.id) || m.id}">${avatar(a, '', true)}<div class="msg-body"><div class="msg-head"><button class="who" data-member="${esc(a.id)}">${esc(a.full)}${a.id === ME ? ' (you)' : ''}</button>${a.kind === 'agent' ? `<span class="chip-agent">${a.isLead ? 'Lead' : a.isRemote ? 'Remote' : 'Agent'}</span>` : ''}<span class="time">${esc(fmtTime(m.ts))}</span></div><div class="msg-text">${fmt(m.text)}</div>${sum}</div><div class="msg-acts">${withThread ? `<button class="msg-act" data-thread="${m.id}">Reply</button>` : ''}${delMsgBtn(m)}</div></article>`;
 }
 const ckey = (tgt) => (tgt.parent ? 't:' + tgt.parent : tgt.scope);
 const cid = (key) => 'cmp-' + key.replace(/[^a-z0-9]/gi, '_');
@@ -415,8 +445,8 @@ function headHTML(title, desc, extra) {
 const FEED_PAGE = 30;
 function feedHTML(scope, emptyText) {
   const all = rootsOf(scope), show = ui.feedShow[scope] || FEED_PAGE;
-  const tops = all.length > show ? all.slice(-show) : all, hidden = all.length - tops.length;
-  const more = hidden ? `<div class="feed-more"><button class="btn sm" data-act="feed-more" data-scope="${esc(scope)}">Show earlier threads</button><span class="muted">${hidden} more</span></div>` : '';
+  const tops = all.length > show ? all.slice(-show) : all, hidden = all.length - tops.length, deeper = D.more.has(scope);
+  const more = hidden || deeper ? `<div class="feed-more"><button class="btn sm" data-act="feed-more" data-scope="${esc(scope)}"${ui.feedLoading === scope ? ' disabled' : ''}>${ui.feedLoading === scope ? 'Loading…' : 'Show earlier threads'}</button>${hidden && !deeper ? `<span class="muted">${hidden} more</span>` : ''}</div>` : '';
   return `<div class="feed" data-scroll="feed:${esc(scope)}" data-stick><div class="feed-inner">${more}${tops.length ? tops.map((m) => msgHTML(m, true)).join('') : `<div class="feed-empty">${emptyText}</div>`}${typingHTML(scope)}</div></div>`;
 }
 function cardHTML(c) {
@@ -458,6 +488,7 @@ async function setArchived(id, archived) {
   try {
     const r = await api('PATCH', '/api/cards/' + encodeURIComponent(id), { archived });
     D.cards[id] = r.card; toast(archived ? id + ' moved to the archive' : id + ' is back on the board');
+    if (!archived) ensureCardMsgs(id);
   } catch (e) { toast(e.message); }
   render();
 }
@@ -537,7 +568,7 @@ function renderMain() {
     h = headHTML(`<h1>${esc(p.name)}</h1><span class="head-key">${esc(p.key)}</span>${repo ? `<span class="head-repo" title="${esc(p.repoUrl)}">${esc(repo)} · ${esc(p.defaultBranch)}</span>` : ''}`, esc(p.desc || ''), {
       stack: `<div class="stack">${people.slice(0, 8).map((id) => avatar(person(id), 'sm', true)).join('')}</div>`,
       tools: canDo('settings.manage') ? `<button class="icon-btn" data-act="project-settings" aria-label="Project settings" title="Project settings">${I.gear}</button>` : '',
-      tabs: `<div class="tabs" role="tablist"><button role="tab" class="tab" aria-selected="${view.tab !== 'board' && view.tab !== 'archive'}" data-tab="discussion">Discussion <span class="tab-n">${tops.length}</span></button><button role="tab" class="tab" aria-selected="${view.tab === 'board'}" data-tab="board">Board <span class="tab-n">${cards.length}</span></button>${archivedN ? `<button role="tab" class="tab" aria-selected="${view.tab === 'archive'}" data-tab="archive">Archive <span class="tab-n">${archivedN}</span></button>` : ''}${waiting ? `<button class="waiting" data-tab="board">${waiting} waiting for your approval</button>` : ''}${pendingForProject(p.id).length ? `<button class="waiting" data-act="review-ssh" data-project="${esc(p.id)}">${pendingForProject(p.id).length === 1 ? '1 command' : pendingForProject(p.id).length + ' commands'} to approve</button>` : ''}</div>`,
+      tabs: `<div class="tabs" role="tablist"><button role="tab" class="tab" aria-selected="${view.tab !== 'board' && view.tab !== 'archive'}" data-tab="discussion">Discussion <span class="tab-n">${tops.length}${D.more.has(scope) ? '+' : ''}</span></button><button role="tab" class="tab" aria-selected="${view.tab === 'board'}" data-tab="board">Board <span class="tab-n">${cards.length}</span></button>${archivedN ? `<button role="tab" class="tab" aria-selected="${view.tab === 'archive'}" data-tab="archive">Archive <span class="tab-n">${archivedN}</span></button>` : ''}${waiting ? `<button class="waiting" data-tab="board">${waiting} waiting for your approval</button>` : ''}${pendingForProject(p.id).length ? `<button class="waiting" data-act="review-ssh" data-project="${esc(p.id)}">${pendingForProject(p.id).length === 1 ? '1 command' : pendingForProject(p.id).length + ' commands'} to approve</button>` : ''}</div>`,
     });
     if (view.tab === 'board') h += `<div class="main-body">${boardHTML(p.id)}</div>`;
     else if (view.tab === 'archive') h += `<div class="main-body">${archiveHTML(p.id)}</div>`;
@@ -582,7 +613,8 @@ function clipLines(text, n) {
   return lines.length <= n ? [String(text), 0] : [lines.slice(0, n).join('\n'), lines.length - n];
 }
 /** One step as a line in the log. Long output is cut short in the grid and shown at length in the full view. */
-function stepHTML(s, full) {
+const stepHTML = (s, full) => stepBody(s, full).replace('<div class="tl', () => `<div data-k="s${s.id}" class="tl`);
+function stepBody(s, full) {
   const body = (text, n) => { const [t, more] = clipLines(text, full ? n * 8 : n); return esc(t) + (more ? `\n<span class="t-more">… ${more} more ${more === 1 ? 'line' : 'lines'}</span>` : ''); };
   if (s.kind === 'text') return `<div class="tl t-say">${body(s.text, 8)}</div>`;
   if (s.kind === 'note') return `<div class="tl t-note">${esc(s.text)}</div>`;
@@ -605,7 +637,7 @@ function termHTML(run, full) {
   if (run.status === 'running') inner += '<div class="t-cursor" aria-hidden="true"></div>';
   else if (run.status === 'failed' || run.status === 'stopped') inner += `<div class="tl t-end bad">${esc(RUN_STATUS[run.status])}${run.error ? ': ' + esc(run.error) : '.'}</div>`;
   else if (run.status === 'done') inner += `<div class="tl t-end">Finished${run.started && run.ended ? ' in ' + fmtDuration(run.ended - run.started) : ''}.</div>`;
-  return `<div class="term${full ? ' full' : ''}" data-term="${run.id}"${full ? ' data-full="1"' : ''} data-scroll="term:${run.id}${full ? ':full' : ''}" data-stick role="log" aria-label="What the agent did in this run" tabindex="0">${inner}</div>`;
+  return `<div class="term${full ? ' full' : ''}" data-term="${run.id}" data-last="${e.steps.length ? e.steps[e.steps.length - 1].id : 0}"${full ? ' data-full="1"' : ''} data-scroll="term:${run.id}${full ? ':full' : ''}" data-stick role="log" aria-label="What the agent did in this run" tabindex="0">${inner}</div>`;
 }
 /** A step arrived over the live connection: it goes straight into any log on screen, without redrawing the page. */
 function stepArrived(s) {
@@ -615,14 +647,27 @@ function stepArrived(s) {
   e.steps.push(s);
   const r = D.runs.get(s.runId); if (r) { r.lastStep = s.ts; r.steps = Math.max(r.steps || 0, s.seq); }
   if (document.hidden) { scheduleRender(); return; }
-  document.querySelectorAll(`.term[data-term="${s.runId}"]`).forEach((el) => {
-    const full = el.dataset.full === '1', stick = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-    const wait = el.querySelector('.t-wait'); if (wait) wait.remove();
-    const cursor = el.querySelector('.t-cursor'), html = stepHTML(s, full);
-    if (cursor) cursor.insertAdjacentHTML('beforebegin', html); else el.insertAdjacentHTML('beforeend', html);
-    const max = full ? 1500 : 250; while (el.children.length > max + 1) el.firstElementChild.remove();
-    if (stick) el.scrollTop = el.scrollHeight;
+  if (!stepsDue) stepsDue = requestAnimationFrame(drawSteps);
+}
+let stepsDue = 0;
+/** Adds the steps that arrived since the last frame to the logs on screen: every log is measured first, then written, so the page is laid out once. */
+function drawSteps() {
+  stepsDue = 0;
+  const logs = [];
+  document.querySelectorAll('.term[data-term]').forEach((el) => {
+    const e = STEPS.get(Number(el.dataset.term)), last = Number(el.dataset.last) || 0;
+    const fresh = e ? e.steps.filter((s) => s.id > last) : [];
+    if (fresh.length) logs.push({ el, fresh, stick: el.scrollHeight - el.scrollTop - el.clientHeight < 60 });
   });
+  for (const { el, fresh } of logs) {
+    const full = el.dataset.full === '1', max = full ? 1500 : 250;
+    const wait = el.querySelector('.t-wait'); if (wait) wait.remove();
+    const cursor = el.querySelector('.t-cursor'), html = fresh.slice(-max).map((s) => stepHTML(s, full)).join('');
+    if (cursor) cursor.insertAdjacentHTML('beforebegin', html); else el.insertAdjacentHTML('beforeend', html);
+    while (el.children.length > max + 1) el.firstElementChild.remove();
+    el.dataset.last = fresh[fresh.length - 1].id;
+  }
+  for (const { el, stick } of logs) if (stick) el.scrollTop = el.scrollHeight;
 }
 function fmtAgo(ts) {
   const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
@@ -651,7 +696,7 @@ function paneHTML(a, full) {
   else body = `<div class="pane-empty"><strong>Nothing yet.</strong><span>${canDo('agents.talk') ? `Mention <code>@${esc(handleOf(a))}</code> in a thread${a.isLead ? ', or post in a project' : ' or assign it a card'}.` : 'It has not run since it joined.'}</span></div>`;
   const what = run ? firstLine(run.task, 110) : last && !a.isRemote ? `Last ran ${fmtAgo(last.ended || last.started || last.created)} · ${RUN_KIND[last.kind] || last.kind}${last.cardId ? ' · ' + last.cardId : ''}` : a.role || '';
   const foot = `<footer class="pane-f"><span class="pane-task">${esc(what)}</span>${quiet ? `<span class="pill warn" title="No new step for ${fmtDuration(quiet)}. It may be on a long command, or stuck.">Quiet for ${fmtDuration(quiet)}</span>` : ''}${last && last.steps ? `<span class="pane-n">${last.steps} ${last.steps === 1 ? 'step' : 'steps'}</span>` : ''}</footer>`;
-  return `<section class="pane s-${state}${full ? ' full' : ''}" aria-label="${esc(a.name)}">${head}${body}${foot}</section>`;
+  return `<section class="pane s-${state}${full ? ' full' : ''}" data-k="pane-${esc(a.id)}" aria-label="${esc(a.name)}">${head}${body}${foot}</section>`;
 }
 function agentsHTML() {
   const ags = agentList();
@@ -1046,10 +1091,10 @@ function openNote(id) {
   else if (home && home.startsWith('c:') && D.channels[home.slice(2)]) view = { kind: 'channel', id: home.slice(2) };
   saveView();
   if (n.cardId && D.cards[n.cardId]) ui.drawer = { kind: 'card', id: n.cardId };
-  else if (n.root && D.msgs.has(n.root)) ui.drawer = { kind: 'thread', id: n.root };
   else ui.drawer = null;
   ui.sideOpen = false;
   render();
+  if (!ui.drawer && n.root) openThread(n.root);
 }
 
 /* ---------- machines and command approvals ---------- */
@@ -1175,7 +1220,7 @@ function drawerCard(d) {
   const c = D.cards[d.id]; if (!c) return null;
   const p = D.projects[c.p] || { name: 'Unknown project' }, a = c.who ? person(c.who) : null, scope = 'card:' + c.id;
   const agentOwned = a && a.kind === 'agent';
-  const msgs = cardMsgs(c.id);
+  const msgs = cardMsgs(c.id), thread = c.archived ? ensureCardMsgs(c.id) : 'loaded';
   const opt = (m) => `<option value="${esc(m.id)}"${c.who === m.id ? ' selected' : ''}>${esc(m.kind === 'agent' ? m.name + (m.isLead ? ' (lead agent)' : ' (agent)') : m.full)}</option>`;
   let gate = '';
   const cmds = pendingForCard(c.id);
@@ -1236,7 +1281,7 @@ function drawerCard(d) {
       ${c.col === 'done' && canDo('workspace.write') ? `<p class="branch-row">${c.archived ? `<span class="muted">In the archive since ${esc(fmtTime(c.archived))}</span> <button class="link" data-act="unarchive" data-id="${esc(c.id)}">Restore to the board</button>` : `<button class="link" data-act="archive-card" data-id="${esc(c.id)}">Move to the archive</button>`}</p>` : ''}
     </div>
     <div class="sec-h">Card thread</div>
-    ${msgs.length ? msgs.map((m) => msgHTML(m, false)).join('') : `<div class="empty">No messages yet.</div>`}
+    ${msgs.length ? msgs.map((m) => msgHTML(m, false)).join('') : `<div class="empty">${thread === 'loading' ? 'Loading the conversation…' : thread === 'failed' ? 'The conversation could not be loaded. Close the card and open it again to retry.' : 'No messages yet.'}</div>`}
     ${typingHTML(scope)}</div>
     ${composerHTML({ scope, parent: null }, 'Message about ' + c.id)}`;
 }
@@ -1532,7 +1577,7 @@ async function saveToken(projectId, remove) {
 }
 function renderDrawer() {
   const d = ui.drawer, el = $('#drawer'), app = $('#app');
-  const shut = () => { ui.drawer = null; el.hidden = true; if (drawn.drawer !== '') { el.innerHTML = ''; drawn.drawer = ''; } app.classList.remove('has-drawer'); };
+  const shut = () => { for (const [id, st] of CARD_MSGS) if (st === 'failed') CARD_MSGS.delete(id); ui.drawer = null; el.hidden = true; if (drawn.drawer !== '') { el.innerHTML = ''; drawn.drawer = ''; } app.classList.remove('has-drawer'); };
   if (!d) return shut();
   // Opening a card or thread reads the notifications that point at it.
   if (d.kind === 'card') markRead(D.notes.filter((n) => !n.read && n.cardId === d.id).map((n) => n.id));
@@ -1562,7 +1607,9 @@ function renderDrawer() {
     </div></div>`;
   }
   if (!h) return shut();
+  const opening = el.hidden;
   setHTML('drawer', h); el.hidden = false; app.classList.add('has-drawer');
+  if (opening && !CALM && el.animate) el.animate([{ opacity: 0, transform: 'translateX(18px)' }, { opacity: 1, transform: 'none' }], { duration: 170, easing: 'cubic-bezier(.2,.8,.2,1)' });
 }
 function openForm(kind, id) {
   ui.formErr = ''; ui.repoMsg = null; ui.tokenErr = null;
@@ -1589,15 +1636,126 @@ let raf = 0;
 function scheduleRender() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; render(true); }); }
 let softRender = false;
 const drawn = { side: null, main: null, drawer: null };
-/** Puts a region's HTML on the page, unless this is a soft redraw and nothing in it changed. */
+/** People who asked their system for less motion get none. */
+const CALM = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+/**
+ * Puts a region's HTML on the page by changing only what differs from what is there. Elements that stay
+ * keep their place, focus, scroll position and hover, so an update elsewhere on the page can't disturb
+ * them, and what is new or has moved can be animated. A soft redraw that changes nothing does nothing.
+ */
 function setHTML(id, h) {
   if (softRender && drawn[id] === h) return;
+  const first = !drawn[id], moving = id === 'main' && !first && !CALM ? cardRects() : null;
   drawn[id] = h;
-  $('#' + id).innerHTML = h;
+  const added = morph($('#' + id), h, !softRender);
+  if (CALM || first) return;
+  const slid = moving ? slideCards(moving) : null;
+  // A few new things fade in; a whole new page's worth just appears.
+  if (added.length <= 12) for (const n of added) if (!(slid && slid.has(n))) appear(n);
+}
+
+/* What tells two elements apart among their siblings, so a list keeps each item's own element as it changes. */
+const KEY_ATTRS = ['data-k', 'data-card', 'data-scroll', 'data-term', 'data-col'];
+function keyOf(n) {
+  if (n.nodeType !== 1) return null;
+  if (n.id) return '#' + n.id;
+  for (const a of KEY_ATTRS) { const v = n.getAttribute(a); if (v !== null) return a + '=' + v; }
+  return null;
+}
+const firstClass = (n) => ((n.getAttribute('class') || '').match(/\S+/) || [''])[0];
+/** Whether an element on the page can become the wanted one: the same kind of thing, not merely the same tag. */
+function alike(a, b) {
+  if (a.nodeType !== b.nodeType) return false;
+  if (a.nodeType !== 1) return true;
+  return a.nodeName === b.nodeName && (a.nodeName !== 'INPUT' || a.type === b.type) && firstClass(a) === firstClass(b);
+}
+const chosenOption = (sel) => { const o = sel.querySelector('option[selected]') || sel.querySelector('option'); return o ? o.value : ''; };
+let morphAdded = [];
+/** Makes el's contents match html. With full, form fields are also put back to what the HTML says; returns the elements it added. */
+function morph(el, html, full) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  morphAdded = [];
+  morphKids(el, tpl.content, full);
+  return morphAdded;
+}
+function morphKids(parent, want, full) {
+  let keyed = null;
+  for (let c = parent.firstChild; c; c = c.nextSibling) { const k = keyOf(c); if (k) (keyed || (keyed = new Map())).set(k, c); }
+  let cur = parent.firstChild;
+  for (let n = want.firstChild; n;) {
+    const next = n.nextSibling, k = keyOf(n);
+    let match = null;
+    if (k) { const have = keyed && keyed.get(k); if (have) { keyed.delete(k); if (alike(have, n)) match = have; } }
+    else if (cur && !keyOf(cur) && alike(cur, n)) match = cur;
+    if (match) {
+      if (match === cur) cur = cur.nextSibling; else parent.insertBefore(match, cur);
+      if (match.nodeType === 1) morphEl(match, n, full);
+      else if (match.nodeValue !== n.nodeValue) match.nodeValue = n.nodeValue;
+    } else {
+      parent.insertBefore(n, cur);
+      if (n.nodeType === 1) morphAdded.push(n);
+    }
+    n = next;
+  }
+  while (cur) { const gone = cur; cur = cur.nextSibling; parent.removeChild(gone); }
+}
+function morphEl(el, n, full) {
+  if (!full && el.isEqualNode(n)) return;
+  const name = el.nodeName, toggle = name === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio');
+  // What the last drawing asked of a form field, and what this one asks: a field someone is using is only
+  // changed when the two differ, or on a full redraw (which follows something that person did).
+  let was, now;
+  if (toggle) { was = el.defaultChecked; now = n.hasAttribute('checked'); }
+  else if (name === 'INPUT') { was = el.defaultValue; now = n.getAttribute('value') || ''; }
+  else if (name === 'TEXTAREA') { was = el.defaultValue; now = n.value; }
+  else if (name === 'SELECT') { was = chosenOption(el); now = chosenOption(n); }
+  const na = n.attributes;
+  for (let i = 0; i < na.length; i++) { const a = na[i]; if (el.getAttribute(a.name) !== a.value) el.setAttribute(a.name, a.value); }
+  const ea = el.attributes;
+  if (ea.length !== na.length) {
+    for (let i = ea.length - 1; i >= 0; i--) {
+      const a = ea[i].name;
+      // A composer's height is set as it grows, and a soft redraw leaves an opened <details> open.
+      if (n.hasAttribute(a) || (a === 'style' && name === 'TEXTAREA') || (a === 'open' && name === 'DETAILS' && !full)) continue;
+      el.removeAttribute(a);
+    }
+  }
+  if (el.hasAttribute('data-since')) return;   // a running clock fills itself in
+  morphKids(el, n, full);
+  if (toggle) { if (full ? el.checked !== now : was !== now) el.checked = now; }
+  else if (name === 'INPUT') { if (el.type !== 'file' && (full ? el.value !== now : was !== now)) el.value = now; }
+  else if (name === 'TEXTAREA' || name === 'SELECT') { if (full ? el.value !== now : was !== now) el.value = now; }
+}
+/** Something new on the page fades in; a message, card or agent pane also rises a little. */
+function appear(n) {
+  if (!n.animate) return;
+  const item = n.matches('.msg,.sys,.card,.pane,.toast');
+  n.animate(item ? [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }] : [{ opacity: 0 }, { opacity: 1 }], { duration: item ? 180 : 130, easing: 'ease-out' });
+}
+/** Where each card on the board is, before a redraw. */
+function cardRects() {
+  const at = new Map();
+  document.querySelectorAll('#main .card[data-card]').forEach((c) => at.set(c.dataset.card, c.getBoundingClientRect()));
+  return at.size ? at : null;
+}
+/** After a redraw, slides each card from where it was to where it is now. Returns the cards it moved. */
+function slideCards(before) {
+  const slid = new Set(), skip = ui.dropped; ui.dropped = null;
+  document.querySelectorAll('#main .card[data-card]').forEach((c) => {
+    const a = before.get(c.dataset.card);
+    if (!a || !c.animate || c.dataset.card === skip) return;   // a card someone just dropped is already where they put it
+    const b = c.getBoundingClientRect(), dx = a.left - b.left, dy = a.top - b.top;
+    if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+    slid.add(c);
+    c.animate([{ transform: `translate(${dx}px,${dy}px)` }, { transform: 'none' }], { duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  });
+  return slid;
 }
 function tickClocks() { document.querySelectorAll('[data-since]').forEach((el) => { el.textContent = fmtDuration(Date.now() - Number(el.dataset.since)); }); }
 function render(soft) {
   softRender = soft === true;
+  if (mode !== 'loading') { const b = $('#boot'); if (b && !b.hidden) b.hidden = true; }
   $('#auth').hidden = mode !== 'auth';
   $('#app').hidden = mode !== 'live';
   if (mode === 'auth') {
@@ -1651,18 +1809,37 @@ function encodeMentions(text) {
     return id ? '@{' + id + '}' : s;
   });
 }
+/* A message that's on its way to the server is shown with a placeholder id past any real one, so it sorts last. */
+const PENDING_FROM = 9e15;
+let pendingN = 0;
+/** A sent message's id → the id its placeholder had, so the message keeps the element it was first drawn in. */
+const SENT = new Map();
+/** The server's copy of a message this person just sent can arrive over the live connection before the answer to the request. */
+function adoptPending(m) {
+  if (m.author !== ME || !pendingN) return;
+  for (const p of D.msgs.values()) {
+    if (p.pending && p.scope === m.scope && p.parent === m.parent && p.text === m.text) { D.msgs.delete(p.id); SENT.set(m.id, p.id); return; }
+  }
+}
 async function send(form) {
   const ta = form.querySelector('textarea'), text = ta.value.trim(); if (!text) return;
   const tgt = { scope: form.dataset.scope, parent: form.dataset.parent ? Number(form.dataset.parent) : null };
   const key = ckey(tgt);
   ui.drafts[key] = ''; ta.value = ''; autosize(ta); closePop();
+  // The message shows at once, dimmed; the server's copy takes its place when it answers.
+  const body = encodeMentions(text);
+  const mine = { id: PENDING_FROM + (++pendingN), scope: tgt.scope, parent: tgt.parent, author: ME, text: body, ts: Date.now(), pending: true };
+  D.msgs.set(mine.id, mine);
+  render();
   try {
-    const { message } = await api('POST', '/api/messages', { scope: tgt.scope, parent: tgt.parent, text: encodeMentions(text) });
+    const { message } = await api('POST', '/api/messages', { scope: tgt.scope, parent: tgt.parent, text: body });
+    if (D.msgs.delete(mine.id)) SENT.set(message.id, mine.id);
     D.msgs.set(message.id, message);
     const mentionsAgent = [...text.matchAll(/@([A-Za-z][A-Za-z0-9-]*)/g)].some((m) => agentByHandle(m[1]));
     const toLead = tgt.scope.startsWith('p:') && !/@/.test(text) && leadAgent();
     if ((mentionsAgent || toLead) && !tgt.parent && !tgt.scope.startsWith('card:') && canDo('agents.talk')) ui.drawer = { kind: 'thread', id: message.id };
   } catch (e) {
+    D.msgs.delete(mine.id);
     ui.drafts[key] = text;   // give the words back so nothing is lost
     toast(e.message);
   }
@@ -1678,10 +1855,13 @@ function newCard() {
 function moveCard(id, col) {
   const c = D.cards[id]; if (!c || c.col === col) return;
   D.cards[id] = { ...c, col };   // show it right away; the server's answer follows
+  ui.dropped = id;
   render();
   act(async () => { const r = await api('PATCH', '/api/cards/' + encodeURIComponent(id), { col }); D.cards[id] = r.card; scheduleRender(); });
 }
 function assignCard(id, who) {
+  const c = D.cards[id];
+  if (c) { D.cards[id] = { ...c, who: who || null }; render(); }   // show it right away; the server's answer follows
   act(async () => { const r = await api('PATCH', '/api/cards/' + encodeURIComponent(id), { who: who || null }); D.cards[id] = r.card; scheduleRender(); });
 }
 function approve(id) {
@@ -1810,7 +1990,7 @@ document.addEventListener('click', (e) => {
   const sr = t.closest('[data-stop-run]'); if (sr) { act(async () => { const r = await api('POST', `/api/runs/${sr.dataset.stopRun}/stop`); D.runs.set(r.run.id, r.run); scheduleRender(); }); return; }
   const oc = t.closest('[data-open-card]'); if (oc) { ui.drawer = { kind: 'card', id: oc.dataset.openCard }; ui.diff = null; ui.sideOpen = false; const ts = oc.closest('.toast'); if (ts) ts.remove(); render(); return; }
   const mb = t.closest('[data-member]'); if (mb) { ui.drawer = { kind: 'member', id: mb.dataset.member }; ui.sideOpen = false; render(); return; }
-  const th = t.closest('[data-thread]'); if (th) { ui.drawer = { kind: 'thread', id: Number(th.dataset.thread) }; render(); return; }
+  const th = t.closest('[data-thread]'); if (th) { openThread(Number(th.dataset.thread)); return; }
   const cd = t.closest('[data-card]'); if (cd && !t.closest('select') && !t.closest('[data-act]')) { ui.drawer = { kind: 'card', id: cd.dataset.card }; ui.diff = null; render(); return; }
   const nv = t.closest('[data-nav]'); if (nv) {
     const [k, id] = nv.dataset.nav.split(':');
@@ -1851,10 +2031,20 @@ document.addEventListener('click', (e) => {
     else if (k === 'new-card') newCard();
     else if (k === 'feed-more') {
       // Earlier threads go in above; what was on screen stays where it was.
-      const scope = actEl.dataset.scope, feed = actEl.closest('.feed'), before = feed ? feed.scrollHeight - feed.scrollTop : 0;
-      ui.feedShow[scope] = (ui.feedShow[scope] || FEED_PAGE) + FEED_PAGE * 2;
-      render();
-      const now = document.querySelector('.feed'); if (now) now.scrollTop = now.scrollHeight - before;
+      const scope = actEl.dataset.scope, step = FEED_PAGE * 2;
+      const grow = () => {
+        const feed = document.querySelector('.feed'), before = feed ? feed.scrollHeight - feed.scrollTop : 0;
+        ui.feedLoading = null; ui.feedShow[scope] = (ui.feedShow[scope] || FEED_PAGE) + step;
+        render();
+        const now = document.querySelector('.feed'); if (now) now.scrollTop = now.scrollHeight - before;
+      };
+      const here = rootsOf(scope);
+      if (D.more.has(scope) && here.length < (ui.feedShow[scope] || FEED_PAGE) + step) {
+        ui.feedLoading = scope; render();
+        api('GET', '/api/messages?scope=' + encodeURIComponent(scope) + (here.length ? '&before=' + here[0].id : '')).then(
+          (r) => { keepMsgs(r.messages); if (!r.more) D.more.delete(scope); grow(); },
+          (e) => { ui.feedLoading = null; toast(e.message); render(); });
+      } else grow();
     }
     else if (k === 'focus-pane') { view = { kind: 'agents', focus: actEl.dataset.agent }; ui.drawer = null; ui.sideOpen = false; saveView(); render(); }
     else if (k === 'unfocus-pane') { view = { kind: 'agents' }; saveView(); render(); }
@@ -2078,8 +2268,8 @@ setInterval(() => { if (agentList().some((a) => a.isRemote)) scheduleRender(); }
 setInterval(() => { if ([...D.runs.values()].some((r) => r.status === 'running') && ui.drawer && (ui.drawer.kind === 'card' || ui.drawer.kind === 'member')) scheduleRender(); }, 5000);
 
 /* ---------- start ---------- */
-async function enter() {
-  applyState(await api('GET', '/api/state'));
+async function enter(early) {
+  applyState((early && await early) || await api('GET', '/api/state'));
   mode = 'live';
   connect();
   if (view.kind === 'activity') loadActivity();
@@ -2089,10 +2279,12 @@ async function boot() {
   const linkParam = (k) => new URLSearchParams(location.hash.replace(/^#/, '')).get(k) || new URLSearchParams(location.search).get(k) || '';
   auth.reset = linkParam('reset');
   if (auth.reset) { auth.view = 'reset'; mode = 'auth'; render(); return; }
+  // Someone who is signed in needs the workspace next, so it's asked for at the same time rather than after.
+  const early = api('GET', '/api/state').catch(() => null);
   try {
     const st = await api('GET', '/api/auth/status');
     auth.setup = st.setup;
-    if (st.user) { await enter(); return; }
+    if (st.user) { await enter(early); return; }
   } catch (e) {
     auth.err = e.message;
   }
