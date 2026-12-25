@@ -171,11 +171,18 @@ export class Skills {
     await this.store.audit(userId, 'agent.skills', agent.id, names.join(', ') || 'none');
   }
 
+  /** Every agent uses the skill (or, turned off again, only the agents it is on for). */
+  async setEveryone(userId: string, name: string, everyone: boolean): Promise<void> {
+    if (!(await this.store.getSkill(name))) throw new HttpError(404, "That skill isn't installed.");
+    await this.store.setSkillEveryone(name, everyone);
+    await this.store.audit(userId, 'skill.everyone', name, everyone ? 'every agent' : 'chosen agents');
+  }
+
   /** The skills a run loads for an agent, with any environment their scripts need. */
-  async forAgent(agent: Agent): Promise<RunSkill[]> {
+  async forAgent(agent: Agent, project: { skillsOff: string[] } | null = null): Promise<RunSkill[]> {
     if (agent.isRemote) return [];
     const out: RunSkill[] = [];
-    for (const k of await this.store.agentSkills(agent.id)) {
+    for (const k of await this.store.skillsFor(agent.id, project?.skillsOff ?? [])) {
       const env: Record<string, string> = {};
       // Impeccable's launcher finds the engine Crewline downloaded and verified at install time, so agents never download it.
       if (await exists(path.join(k.dir, 'engine'))) env.IMPECCABLE_HOME = path.join(k.dir, 'engine');

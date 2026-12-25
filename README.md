@@ -388,6 +388,22 @@ Figures start from when this version is installed. Simulated agents use no token
 
 Other keys: `B` or `K` board, `D` discussion, `N` new card. The sun or moon at the top of the sidebar switches between the dark and light look.
 
+### Work that carries on
+
+- **After a restart.** When Crewline restarts for an update or after a crash, agents that were working go back in the queue and continue in the same conversation, with the steps they had already taken still listed. The thread gets one line saying so. A run that is interrupted four times fails, so a run that crashes the server can't loop. Turn this off in Settings and interrupted runs fail, as before.
+- **When a model reaches its usage limit.** Pick a second model in Settings and the run carries on with it, in the same conversation, and the thread says which model took over. Left empty, the run stops with the error.
+
+### Rules set once
+
+- **Instructions for every agent** (Settings): rules every agent follows in every project.
+- **Instructions for one project** (the project's settings, under *How agents work here*): added to the ones above, or used in their place with *Use only these here*.
+- **What each agent does in a project**: *Works here* (the default), *Only reads* (answers questions and reviews, takes no cards, gets no clone it can write to), or *No access* (isn't started there and its tools can't open that project's cards). The lead and Dev-Ops are never limited.
+- **Skills**: a skill can be given to every agent at once on the Skills page, and turned off for one project in that project's settings.
+
+### Finding your way
+
+A new workspace shows a short **Getting started** list in the sidebar: connect Claude, create a project, link a repository, ask for something, approve the result. Each step is ticked when the workspace shows it's done, and the list can be hidden. **Ctrl K** (⌘ K on a Mac) opens a search box that jumps to any project, card, agent, page or action.
+
 ### Skills: design and other know-how for agents
 
 Agents can use Claude Code skills: folders with a `SKILL.md`, such as [Impeccable](https://github.com/pbakaus/impeccable) for UI design (critique, audit, polish, layout, typography and more). You manage them on the **Skills** page.

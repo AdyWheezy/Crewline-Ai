@@ -47,14 +47,30 @@ export type Agent = {
 export type PublicUser = { id: string; name: string; color: string; role: string };
 export type Project = { id: string; key: string; name: string; desc: string; created: number; repoUrl: string; defaultBranch: string;
   /** Merged cards go to Verify, where Dev-Ops checks them on staging before they count as Done. */
-  verify: boolean; verifySteps: string };
+  verify: boolean; verifySteps: string;
+  /** Rules for every agent working in this project: added to the workspace's, or (ownInstructions) used in their place. */
+  instructions: string; ownInstructions: boolean;
+  /** Agents limited here: 'read' (answers and reviews, takes no cards) or 'none'. Anyone not listed works here. */
+  agentRoles: Record<string, 'read' | 'none'>;
+  /** Skills no agent uses in this project. */
+  skillsOff: string[] };
+/** What an agent may do in a project. */
+export type AgentRole = 'work' | 'read' | 'none';
+/** The lead, Dev-Ops and remote agents aren't limited this way: they have their own rules about where they act. */
+export function roleIn(project: Pick<Project, 'agentRoles'> | null | undefined, agent: Pick<Agent, 'id' | 'isLead' | 'isOps' | 'isRemote'>): AgentRole {
+  if (!project || agent.isLead || agent.isOps || agent.isRemote) return 'work';
+  const role = project.agentRoles[agent.id];
+  return role === 'read' || role === 'none' ? role : 'work';
+}
+/** A run that keeps being cut off by restarts may be what causes them, so after this many it is not started again. */
+export const MAX_RESTARTS = 3;
 /** A named check: a fixed command agents run on a branch to test work. Proposed by agents, approved by the owner. */
 export type Skill = {
   name: string; description: string; sourceUrl: string; path: string; commit: string; files: number; bytes: number; license: string;
   /** The skills-only plugin folder agents load it from. */
   dir: string; note: string; installedBy: string | null; installed: number;
-  /** The agents that use it. */
-  agents: string[];
+  /** The agents that use it. With `everyone`, all of them do. */
+  agents: string[]; everyone: boolean;
 };
 
 export type Check = {
@@ -74,6 +90,8 @@ export type Run = {
   hops: number;
   /** When the agent last did something in this run, and how many steps it has taken. */
   lastStep: number | null; steps: number;
+  /** How many times a restart cut this run off and it went back in the queue. */
+  restarts: number;
 };
 export type Settings = typeof DEFAULT_SETTINGS;
 
@@ -129,11 +147,12 @@ const toProject = (r: Row): Project => ({
   id: r.id, key: r.key, name: r.name, desc: r.description, created: ms(r.created_at),
   repoUrl: r.repo_url ?? '', defaultBranch: r.default_branch ?? 'main',
   verify: !!r.verify, verifySteps: r.verify_steps ?? '',
+  instructions: r.instructions ?? '', ownInstructions: !!r.own_instructions, agentRoles: r.agent_roles ?? {}, skillsOff: r.skills_off ?? [],
 });
 const PROJECTS = 'select p.* from projects p';
 const toSkill = (r: any): Skill => ({
   name: r.name, description: r.description, sourceUrl: r.source_url, path: r.path, commit: r.commit_sha, files: r.files, bytes: r.bytes, license: r.license,
-  dir: r.dir, note: r.note, installedBy: r.installed_by ?? null, installed: ms(r.installed_at), agents: r.agents ?? [],
+  dir: r.dir, note: r.note, installedBy: r.installed_by ?? null, installed: ms(r.installed_at), agents: r.agents ?? [], everyone: !!r.everyone,
 });
 const SKILLS = `select s.*, coalesce((select array_agg(a.agent_id order by a.agent_id) from agent_skills a where a.skill_name = s.name), '{}') as agents from skills s`;
 const toCheck = (r: Row): Check => ({
@@ -153,7 +172,7 @@ const toRun = (r: Row): Run => ({
   task: r.task, status: r.status, sessionId: r.session_id ?? null, model: r.model ?? null, requestedBy: r.requested_by ?? null,
   turns: r.turns ?? null, error: r.error ?? null, summary: r.summary ?? null,
   created: ms(r.created_at), started: msOrNull(r.started_at), ended: msOrNull(r.ended_at),
-  origin: r.origin ?? null, hops: r.hops ?? 0, lastStep: msOrNull(r.last_step_at), steps: r.steps ?? 0,
+  origin: r.origin ?? null, hops: r.hops ?? 0, lastStep: msOrNull(r.last_step_at), steps: r.steps ?? 0, restarts: r.restarts ?? 0,
 });
 
 /** Builds "a = $2, b = $3" from a patch whose keys are column names. */
@@ -302,8 +321,19 @@ export class Store {
     return (await this.db.query(`${SKILLS} where s.name in (select skill_name from agent_skills where agent_id = $1) order by s.name`, [agentId])).map(toSkill);
   }
 
+  /** The skills a run loads: the agent's own and the ones everyone has, less any the project turns off. */
+  async skillsFor(agentId: string, off: string[] = []): Promise<Skill[]> {
+    const rows = await this.db.query(`${SKILLS} where s.everyone or s.name in (select skill_name from agent_skills where agent_id = $1) order by s.name`, [agentId]);
+    return rows.map(toSkill).filter((k) => !off.includes(k.name));
+  }
+
+  async setSkillEveryone(name: string, everyone: boolean): Promise<void> {
+    await this.db.query('update skills set everyone = $2 where name = $1', [name, everyone]);
+    await this.announceSkills();
+  }
+
   /** Adds a skill, or replaces it (a new commit) keeping the agents that use it. */
-  async putSkill(k: Omit<Skill, 'installed' | 'agents'>): Promise<Skill> {
+  async putSkill(k: Omit<Skill, 'installed' | 'agents' | 'everyone'>): Promise<Skill> {
     await this.db.query(
       `insert into skills (name, description, source_url, path, commit_sha, files, bytes, license, dir, note, installed_by) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        on conflict (name) do update set description = excluded.description, source_url = excluded.source_url, path = excluded.path, commit_sha = excluded.commit_sha,
@@ -469,8 +499,10 @@ export class Store {
     return project;
   }
 
-  async updateProject(id: string, patch: Partial<{ repoUrl: string; defaultBranch: string; name: string; desc: string; verify: boolean; verifySteps: string }>): Promise<Project | null> {
-    const { sql, values } = setClause({ repo_url: patch.repoUrl, default_branch: patch.defaultBranch, name: patch.name, description: patch.desc, verify: patch.verify, verify_steps: patch.verifySteps });
+  async updateProject(id: string, patch: Partial<{ repoUrl: string; defaultBranch: string; name: string; desc: string; verify: boolean; verifySteps: string; instructions: string; ownInstructions: boolean; agentRoles: Record<string, 'read' | 'none'>; skillsOff: string[] }>): Promise<Project | null> {
+    const { sql, values } = setClause({ repo_url: patch.repoUrl, default_branch: patch.defaultBranch, name: patch.name, description: patch.desc, verify: patch.verify, verify_steps: patch.verifySteps,
+      instructions: patch.instructions, own_instructions: patch.ownInstructions,
+      agent_roles: patch.agentRoles && JSON.stringify(patch.agentRoles), skills_off: patch.skillsOff && JSON.stringify(patch.skillsOff) });
     if (!sql) return this.getProject(id);
     const rows = await this.db.query(`update projects set ${sql} where id = $1 returning id`, [id, ...values]);
     if (!rows[0]) return null;
@@ -964,12 +996,34 @@ export class Store {
     };
   }
 
-  /** Runs that were in flight when the server stopped can't be continued. Remote agents' runs carry on. */
-  async failInterruptedRuns(): Promise<void> {
-    await this.db.query(
-      `update runs set status = 'failed', error = 'Crewline restarted during this run.', ended_at = now()
-       where status = 'running' and agent_id not in (select id from agents where is_remote)`,
+  /**
+   * Runs that were in flight when the server stopped go back in the queue, and continue the session they had: a
+   * restart pauses work instead of losing it. A run cut off more than MAX_RESTARTS times is not started again.
+   * With `again` false (the setting is off) they fail, as they did before. `id`: only that run.
+   * Remote agents' runs carry on by themselves.
+   */
+  async requeueInterrupted(again: boolean, id?: number): Promise<Run[]> {
+    const rows = await this.db.query(
+      `update runs set
+         status = case when $1::boolean and restarts < ${MAX_RESTARTS} then 'queued' else 'failed' end,
+         error = case when $1::boolean and restarts < ${MAX_RESTARTS} then null
+                      when $1::boolean then 'Crewline restarted during this run ${MAX_RESTARTS + 1} times, so it was not started again.'
+                      else 'Crewline restarted during this run.' end,
+         ended_at = case when $1::boolean and restarts < ${MAX_RESTARTS} then null else now() end,
+         restarts = restarts + 1
+       where status = 'running' and agent_id not in (select id from agents where is_remote) and ($2::int is null or id = $2::int)
+       returning *`,
+      [again, id ?? null],
     );
+    const runs = rows.map(toRun);
+    for (const run of runs) this.hub.broadcast({ type: 'run', run });
+    return runs;
+  }
+
+  /** The number of the last step a run recorded, so a run that continues after a restart numbers on from it. */
+  async lastStepSeq(runId: number): Promise<number> {
+    const rows = await this.db.query<{ n: number }>('select coalesce(max(seq), 0)::int as n from run_steps where run_id = $1', [runId]);
+    return rows[0]?.n ?? 0;
   }
 
   // ---- remote agents ----

@@ -497,6 +497,20 @@ const MIGRATIONS: string[] = [
   insert into card_moves (card_id, project_id, from_col, to_col, at) select id, project_id, 'backlog', col, updated_at from cards where col <> 'backlog';
   alter table cards add column subtasks jsonb not null default '[]';
   `,
+  // 28: work that carries on, and rules that are set once.
+  //   runs.restarts: how many times a run was cut off by a restart and put back in the queue.
+  //   projects.instructions: rules for every agent working in the project (own_instructions: in place of the workspace's).
+  //   projects.agent_roles: agents limited in the project, { agent id: 'read' | 'none' }. Anyone not listed works there.
+  //   projects.skills_off: skills no agent uses in the project.
+  //   skills.everyone: every agent uses the skill, without turning it on for each.
+  `
+  alter table runs add column restarts integer not null default 0;
+  alter table projects add column instructions text not null default '';
+  alter table projects add column own_instructions boolean not null default false;
+  alter table projects add column agent_roles jsonb not null default '{}';
+  alter table projects add column skills_off jsonb not null default '[]';
+  alter table skills add column everyone boolean not null default false;
+  `,
 ];
 
 export async function migrate(db: Db): Promise<void> {
@@ -570,6 +584,12 @@ export const DEFAULT_SETTINGS = {
   archiveDoneAfterDays: 7,
   runTimeoutMinutes: 30,
   defaultModel: 'claude-sonnet-5-5',
+  /** A run cut off by a restart goes back in the queue and continues, instead of failing. */
+  resumeAfterRestart: true,
+  /** The model a run carries on with when its own reaches a usage limit. Empty: the run stops there. */
+  fallbackModel: '',
+  /** Rules every agent follows, in every project that doesn't replace them with its own. */
+  teamInstructions: '',
 };
 
 /** First-run defaults and upgrades: the team, a #general channel, settings. Safe to run on every start. */

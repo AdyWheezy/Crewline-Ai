@@ -4,7 +4,7 @@ import { projectGithubKey, workspaceGithubKey } from './secrets.ts';
 import { can } from './rbac.ts';
 import type { Permission } from './rbac.ts';
 import type { Agent, Card, Msg, Project, Store } from './store.ts';
-import { COLUMNS, HttpError, agentByHandle } from './store.ts';
+import { roleIn, COLUMNS, HttpError, agentByHandle } from './store.ts';
 
 /**
  * What people do, and which agent each message wakes.
@@ -238,6 +238,11 @@ export class Workflow {
   private async assign(userId: string, card: Card, who: string | null): Promise<Card> {
     const agent = who ? await this.store.getAgent(who) : null;
     if (who && (!agent || agent.archived) && !(await this.store.userExists(who))) throw new HttpError(400, "That person or agent doesn't exist.");
+    if (agent) {
+      const project = await this.store.getProject(card.p);
+      const role = roleIn(project, agent);
+      if (role !== 'work') throw new HttpError(400, role === 'none' ? `${agent.name} has no access to ${project?.name ?? 'this project'}. Change that in the project's settings, or pick another agent.` : `${agent.name} can only read in ${project?.name ?? 'this project'}, so it can't take cards there. Change that in the project's settings, or pick another agent.`);
+    }
     const toAgent = !!agent && !card.col.startsWith('done');
     const updated = (await this.store.updateCard(card.id, { who, col: toAgent && card.col === 'backlog' && !agent!.isLead ? 'doing' : undefined }))!;
     const whom = agent ? agent.name : who ? `@{${who}}` : null;

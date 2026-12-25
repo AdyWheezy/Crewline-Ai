@@ -6,7 +6,8 @@ import type { AgentRunner, RunOutput, StepInput } from './runners.ts';
 import type { Secrets } from './secrets.ts';
 import type { Ops } from './ops.ts';
 import type { Agent, Card, Project, Run, Settings, Store, Usage } from './store.ts';
-import { HttpError, agentByHandle, handleOf } from './store.ts';
+import { HttpError, agentByHandle, handleOf, roleIn } from './store.ts';
+import { MODELS } from './models.ts';
 import { can } from './rbac.ts';
 import { Checks } from './checks.ts';
 import { Skills } from './skills.ts';
@@ -49,6 +50,21 @@ const PLAIN_ENGLISH = [
   '- Card IDs like WEB-12 are fine, since people click them.',
   '- If you need something from the reader, end with one clear line saying exactly what.',
 ].join('\n');
+
+/** Why a run stops when the server does. Such a run goes back in the queue. */
+const SHUTTING_DOWN = 'Crewline is shutting down.';
+/** How a run's error reads when a usage limit ended it, not the work. */
+const LIMIT_ERROR = /usage limit|rate limit|limit reached|hit your limit|out of (extra )?usage|\b429\b/i;
+/** Said first to an agent whose run was cut off by a restart and is now continuing. */
+const AFTER_RESTART = [
+  '# Crewline restarted while you were working on this',
+  'You are continuing the same task. What you did before the restart is still there: your earlier steps in this conversation, the files in your working directory, and anything you posted.',
+  'Your last step may have been cut off part-way, so first look at where things stand: read the thread, and in a repository run git status and git log. Do not repeat what is already done: no second copy of a message, a card or a commit.',
+  'Then carry on from where you stopped and finish the task below.',
+].join('\n');
+/** Said to an agent that carries on with another model after a usage limit. */
+const AFTER_LIMIT = 'You were cut off by a usage limit and are now running on another model. Look at what is already done, do not repeat it, and carry on with the task from where you stopped.';
+const modelName = (id: string): string => MODELS.find((m) => m.id === id)?.name ?? id;
 
 /** The shortest gap between two backlog check-ins for one project, so a card that keeps bouncing back can't start a loop. */
 const CHECKIN_COOLDOWN_MINUTES = 10;
@@ -108,7 +124,7 @@ export class Runtime {
   }
 
   async boot(): Promise<void> {
-    await this.store.failInterruptedRuns();
+    await this.store.requeueInterrupted((await this.store.settings()).resumeAfterRestart);
     this.sweeper = setInterval(() => {
       this.sweepRemote().catch((err) => console.error('remote sweep error:', err));
       this.checkIns().catch((err) => console.error('check-in error:', err));
@@ -126,7 +142,7 @@ export class Runtime {
     this.stopped = true;
     if (this.sweeper) clearInterval(this.sweeper);
     for (const a of this.active.values()) {
-      a.stopReason = 'Crewline is shutting down.';
+      a.stopReason = SHUTTING_DOWN;
       a.controller.abort();
       clearTimeout(a.timer);
     }
@@ -167,6 +183,18 @@ export class Runtime {
         const home = agent.projectId ? (await this.store.getProject(agent.projectId))?.name : null;
         await this.store.postMessage(input.target.scope, input.target.parent, 'system',
           `${agent.name} is a remote agent that only works in ${home ?? 'its own project'}, so it won't pick this up.`);
+        return null;
+      }
+    }
+    if (agent) {
+      const card = input.cardId ? await this.store.getCard(input.cardId) : null;
+      const projectId = card ? card.p : input.target.scope.startsWith('p:') ? input.target.scope.slice(2) : null;
+      const project = projectId ? await this.store.getProject(projectId) : null;
+      const role = roleIn(project, agent);
+      if (project && (role === 'none' || (role === 'read' && (input.kind === 'work' || input.kind === 'changes')))) {
+        await this.store.postMessage(input.target.scope, input.target.parent, 'system', role === 'none'
+          ? `${agent.name} has no access to ${project.name}, so it won't pick this up. Someone who manages agents can change that in the project's settings.`
+          : `${agent.name} can read ${project.name} but doesn't take cards there, so it won't start this. Someone who manages agents can change that in the project's settings.`);
         return null;
       }
     }
@@ -331,8 +359,9 @@ export class Runtime {
     try {
       workspace = await this.workspaceFor(agent, run);
       const prompt = await this.buildPrompt(agent, run, workspace);
-      const skills = await this.skills.forAgent(agent);
-      const systemAppend = await this.systemPrompt(agent, workspace, skills);
+      const project = await this.projectFor(run).catch(() => null);
+      const skills = await this.skills.forAgent(agent, project);
+      const systemAppend = await this.systemPrompt(agent, workspace, skills, project);
       const tools = toolsFor(agent);
       const posted = { value: false };
       const ctx: ToolCtx = { runtime: this, run, agent, posted };
@@ -341,25 +370,52 @@ export class Runtime {
         if (!def) throw new Error(`${agent.name} can't use ${name}.`);
         return def.handler(ctx, args ?? {});
       };
-      const team = await this.store.agents();
+      // The team as this project has it: agents who only read here, or have no access, are not offered work.
+      const team = (await this.store.agents()).filter((a) => roleIn(project, a) === 'work');
       const base = {
         agent, kind: run.kind, task: run.task, prompt, systemAppend, model, cwd: workspace.cwd, canWrite: workspace.canWrite, identity: this.git.sandbox.identityFor(agent),
         cardId: run.cardId, team, tools, call, maxTurns: agent.maxTurns, signal: active.controller.signal, skills,
       };
-      const steps = this.stepRecorder(run);
-      const resume = await this.store.lastSession(agent.id, run.cardId, run.scope, run.parent);
+      // A run cut off by a restart continues its own session, and its steps number on from the ones it had.
+      const steps = this.stepRecorder(run, run.restarts ? await this.store.lastStepSeq(run.id) : 0);
+      const resume = run.sessionId ?? await this.store.lastSession(agent.id, run.cardId, run.scope, run.parent);
       let resumed = resume;
+      let limited = false;
       const onLimit = (l: { type: string; status: string; used: number | null; resets: number | null }) => {
+        if (l.status === 'rejected') limited = true;
         this.store.noteLimit({ ...l, at: Date.now() }).catch((err) => console.error('limit error:', err));
       };
-      let out = await this.runner.run({ ...base, resume, onStep: steps.add, onLimit });
+      // Saved the moment the session starts: it is what a cut-off run is continued from.
+      const onSession = (id: string) => { this.store.updateRun(run.id, { sessionId: id }).catch((err) => console.error('session error:', err)); };
+      let first = prompt;
+      if (run.restarts) {
+        steps.add({ kind: 'note', text: 'Crewline restarted while this was running. Picking up where it left off.' });
+        await this.store.postMessage(target.scope, target.parent, 'system', `Crewline restarted while ${agent.name} was working on this. ${agent.name} is picking up where it left off.`);
+        first = `${AFTER_RESTART}\n\n${prompt}`;
+      }
+      let out = await this.runner.run({ ...base, prompt: first, resume, onStep: steps.add, onLimit, onSession });
       if (out.error && resume && !active.controller.signal.aborted && /session|resume|conversation/i.test(out.error)) {
         // The saved session is gone (for example, a wiped volume). Start fresh.
         resumed = null;
-        out = await this.runner.run({ ...base, resume: null, onStep: steps.add, onLimit });
+        out = await this.runner.run({ ...base, prompt: first, resume: null, onStep: steps.add, onLimit, onSession });
+      }
+      const fallback = settings.fallbackModel;
+      if (out.error && fallback && fallback !== model && !active.controller.signal.aborted && (limited || LIMIT_ERROR.test(out.error))) {
+        // The model's usage limit ended the run, not the work: it carries on with the fallback model, in the same session.
+        await this.saveUsage(run, out, resumed).catch((err) => console.error('usage error:', err));
+        steps.add({ kind: 'note', text: `${modelName(model)} reached its usage limit. Carrying on with ${modelName(fallback)}.` });
+        await this.store.postMessage(target.scope, target.parent, 'system', `${agent.name} reached the usage limit for ${modelName(model)} and is carrying on with ${modelName(fallback)}.`);
+        await this.store.updateRun(run.id, { model: fallback });
+        resumed = out.sessionId ?? resumed;
+        out = await this.runner.run({ ...base, model: fallback, prompt: out.sessionId ? AFTER_LIMIT : first, resume: out.sessionId, onStep: steps.add, onLimit, onSession });
       }
       await steps.done();
       await this.saveUsage(run, out, resumed).catch((err) => console.error('usage error:', err));
+      if (this.stopped && active.stopReason === SHUTTING_DOWN) {
+        // Stopped by the server going down, not by anyone's choice: back in the queue, to continue when it is up again.
+        await this.store.requeueInterrupted(settings.resumeAfterRestart, run.id).catch(() => {});
+        return;
+      }
       const stopped = active.stopReason !== null;
       const error = stopped ? active.stopReason : out.error;
       if (!error && !posted.value && out.result.trim()) {
@@ -387,9 +443,9 @@ export class Runtime {
    * Keeps what a run does, in order, and shows it live. Saving never holds the agent up: steps queue behind each
    * other. A run that takes a huge number of steps stops being recorded, with a note saying so.
    */
-  private stepRecorder(run: Run): { add: (step: StepInput) => void; done: () => Promise<void> } {
+  private stepRecorder(run: Run, from = 0): { add: (step: StepInput) => void; done: () => Promise<void> } {
     const MAX = 3000;
-    let seq = 0;
+    let seq = from;
     let touched = 0;
     let chain: Promise<void> = Promise.resolve();
     const add = (step: StepInput) => {
@@ -447,13 +503,14 @@ export class Runtime {
     const project = await this.projectFor(run).catch(() => null);
     // A coding agent's own card: its own clone, on the card's branch. (Another agent's card isn't handed over; see below.)
     const ownCard = run.cardId && agent.canCode ? (await this.store.getCard(run.cardId))?.who === agent.id : false;
-    if (project?.repoUrl && run.cardId && ownCard) {
+    const works = roleIn(project, agent) === 'work';
+    if (project?.repoUrl && run.cardId && ownCard && works) {
       // The card's branch is recorded only when work is submitted (submitForReview): a card with no
       // commits has nothing to merge, however many times an agent has worked in its folder.
       const { dir, branch } = await this.git.prepareCard(await this.repo(project), run.cardId, agent);
       return { cwd: dir, canWrite: true, note: `Your working directory is your own git clone of ${project.repoUrl}, on branch \`${branch}\`. \`origin\` is Crewline's copy of the repository; run \`git fetch origin && git rebase origin/${project.defaultBranch}\` if you need the latest ${project.defaultBranch}.` };
     }
-    if (project?.repoUrl && agent.canCode && !agent.isOps && !agent.isRemote && run.kind !== 'verify' && run.kind !== 'timeout') {
+    if (project?.repoUrl && agent.canCode && works && !agent.isOps && !agent.isRemote && run.kind !== 'verify' && run.kind !== 'timeout') {
       // Not this agent's own card (a question, a review, "run the tests on X"): a throwaway copy it can run things in.
       // The card's branch when its work has been submitted, otherwise the default branch. The same folder each time for
       // one conversation, so the agent's session carries on; it's recreated fresh and deleted when the run ends.
@@ -480,7 +537,10 @@ export class Runtime {
     return { cwd: dir, canWrite: false, note: project ? 'This project has no repository linked yet, so there is no code to work on. The owner can link one in the project settings.' : 'This conversation is not tied to a project or repository.' };
   }
 
-  private async systemPrompt(agent: Agent, workspace: Workspace, skills: RunSkill[] = []): Promise<string> {
+  private async systemPrompt(agent: Agent, workspace: Workspace, skills: RunSkill[] = [], project: Project | null = null): Promise<string> {
+    // Rules set once: the workspace's, for every agent everywhere, then the project's. A project can replace the workspace's.
+    const shared = project?.ownInstructions ? '' : (await this.store.settings()).teamInstructions.trim();
+    const here = project?.instructions.trim() ?? '';
     const ownerId = await this.store.ownerId();
     const owner = ownerId ? await this.store.userName(ownerId) : 'the owner';
     const lead = await this.store.lead();
@@ -517,6 +577,8 @@ export class Runtime {
         ? [`- Skills: you have ${skills.map((k) => `\`${k.name}\``).join(', ')} (use them with the Skill tool, for example the ${skills[0].name} skill for ${skills[0].name === 'impeccable' ? 'UI design, critique and polish' : 'what it describes'}). Use them whenever your work fits what they describe. Nobody is at a keyboard to answer a skill's questions: give its commands a specific target, make sensible choices yourself, and if something truly needs a person's decision, ask in the thread. Never run a skill's live mode, install step or setup that changes the machine.`]
         : []),
       ...(agent.plainEnglish ? ['', PLAIN_ENGLISH] : []),
+      ...(shared ? ['', '# Instructions for every agent', shared] : []),
+      ...(here ? ['', `# Instructions for the ${project!.name} project`, here, ...(shared ? ['Where these differ from the instructions for every agent, follow these.'] : [])] : []),
       '',
       '# Your instructions',
       agent.instructions || 'Help the owner with whatever they ask, using the tools you have.',
@@ -592,7 +654,7 @@ export class Runtime {
       const busy = [...this.active.values()].some((x) => x.agentId === a.id) ? 'working'
         : queued.some((r) => r.agentId === a.id) ? 'queued' : a.paused ? 'paused' : 'free';
       const boss = a.reportsTo ? agents.find((x) => x.id === a.reportsTo)?.name : null;
-      lines.push(`- ${a.id}: ${a.name}, ${a.role}${a.isLead ? ' (lead)' : boss ? `, reports to ${boss}` : ''}, ${a.model}, ${a.canCode ? 'writes code' : 'does not write code'}, ${busy}`);
+      lines.push(`- ${a.id}: ${a.name}, ${a.role}${a.isLead ? ' (lead)' : boss ? `, reports to ${boss}` : ''}, ${a.model}, ${a.canCode ? 'writes code' : 'does not write code'}, ${busy}${roleIn(project, a) === 'none' ? ', no access to this project' : roleIn(project, a) === 'read' ? ', only reads in this project' : ''}`);
     }
     return lines.join('\n');
   }
@@ -780,6 +842,8 @@ export class Runtime {
     if (worker.isLead) throw new Error('Assign cards to the agents who report to you, not to yourself.');
     if (card.col === 'done') throw new Error(`${card.id} is already done.`);
     if (worker.isRemote && worker.projectId !== card.p) throw new Error(`${worker.name} is a remote agent that only works in its own project, and ${card.id} is in another one.`);
+    const role = roleIn(await this.store.getProject(card.p), worker);
+    if (role !== 'work') throw new Error(role === 'none' ? `${worker.name} has no access to this project. Pick another agent.` : `${worker.name} only reads in this project and takes no cards here. Pick another agent.`);
     await this.store.updateCard(card.id, { who: worker.id, col: 'doing', approvedBy: null, needsHuman: false, flagReason: '' });
     await this.system(card.id, `${lead.name} assigned this to ${worker.name}.`);
     await this.enqueue({ agentId: worker.id, cardId: card.id, target: cardTarget(card.id), kind: 'work', task: instructions, requestedBy: lead.id, origin });

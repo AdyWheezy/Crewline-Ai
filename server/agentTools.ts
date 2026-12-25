@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MODEL_GUIDE } from './models.ts';
 import type { Agent, Card, Run } from './store.ts';
+import { roleIn } from './store.ts';
 import type { Runtime } from './runtime.ts';
 import type { Permission } from './rbac.ts';
 
@@ -34,13 +35,19 @@ const cardId = z.string().describe('The card id, like CHK-12');
 async function mustCard(ctx: ToolCtx, id: string): Promise<Card> {
   const card = await ctx.runtime.store.getCard(String(id).toUpperCase());
   if (!card) throw new Error(`There is no card ${id}.`);
-  inScope(ctx, card.p);
+  await mustReach(ctx, card.p);
   return card;
 }
 
 /** Remote agents only see and touch their own project. */
 function inScope(ctx: ToolCtx, projectId: string): void {
   if (ctx.agent.isRemote && projectId !== ctx.agent.projectId) throw new Error('You only have access to your own project.');
+}
+
+/** An agent given no access to a project can't read or change anything in it, from any conversation. */
+async function mustReach(ctx: ToolCtx, projectId: string): Promise<void> {
+  inScope(ctx, projectId);
+  if (roleIn(await ctx.runtime.store.getProject(projectId), ctx.agent) === 'none') throw new Error("You don't have access to that project.");
 }
 
 /** Privileged tools: the agent may only use them when the person it is acting for could do the same. */
@@ -51,7 +58,7 @@ async function needOrigin(ctx: ToolCtx, permission: Permission, what: string): P
 
 async function scopedProject(ctx: ToolCtx, key?: string) {
   const project = await ctx.runtime.projectFor(ctx.run, key);
-  inScope(ctx, project.id);
+  await mustReach(ctx, project.id);
   return project;
 }
 
@@ -351,14 +358,14 @@ export const TOOLS: ToolDef[] = [
       project_key: z.string().optional().describe('The project key, like WEB. Leave out on a card or in a project thread.'),
     },
     who: 'local',
-    handler: async (ctx, a) => ctx.runtime.checks.run(ctx.agent, ctx.run, a.project_key, a.name, a.branch),
+    handler: async (ctx, a) => { await scopedProject(ctx, a.project_key); return ctx.runtime.checks.run(ctx.agent, ctx.run, a.project_key, a.name, a.branch); },
   },
   {
     name: 'list_checks',
     description: "List a project's named checks, and the ones waiting for approval.",
     shape: { project_key: z.string().optional().describe('The project key, like WEB. Leave out on a card or in a project thread.') },
     who: 'local',
-    handler: async (ctx, a) => ctx.runtime.checks.describe(await ctx.runtime.projectFor(ctx.run, a.project_key)),
+    handler: async (ctx, a) => ctx.runtime.checks.describe(await scopedProject(ctx, a.project_key)),
   },
   {
     name: 'propose_check',

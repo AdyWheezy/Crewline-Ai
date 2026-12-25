@@ -40,6 +40,8 @@ export type RunInput = {
   onStep?: (step: StepInput) => void;
   /** Told where the Claude plan's limits stand, when Claude Code says. */
   onLimit?: (limit: { type: string; status: string; used: number | null; resets: number | null }) => void;
+  /** Told the session's id as soon as it starts, so a run that is cut off can be continued. */
+  onSession?: (id: string) => void;
 };
 
 /** One thing an agent did: something it said, a tool it called (text is the call, in short), or the tool's answer. */
@@ -251,7 +253,10 @@ export class ClaudeRunner implements AgentRunner {
     });
     try {
       for await (const message of q) {
-        if (message.type === 'system' && message.subtype === 'init') sessionId = message.session_id;
+        if (message.type === 'system' && message.subtype === 'init') {
+          sessionId = message.session_id;
+          try { input.onSession?.(message.session_id); } catch { /* saving it never stops the work */ }
+        }
         if (message.type === 'assistant') {
           const m = message.message as unknown as { id?: string; model?: string; usage?: Record<string, number | null | undefined>; content?: unknown };
           if (m.id && m.usage && m.model && m.model !== '<synthetic>') {

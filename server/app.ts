@@ -417,8 +417,15 @@ export async function buildApp(cfg: Config): Promise<App> {
       if (!/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{1,79}$/.test(m)) throw new HttpError(400, 'Enter a model id like claude-sonnet-5-5.');
       patch.defaultModel = m;
     }
+    if (typeof body.fallbackModel === 'string') {
+      const m = body.fallbackModel.trim();
+      if (m && !/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{1,79}$/.test(m)) throw new HttpError(400, 'Enter a model id like claude-sonnet-5-5, or leave it empty.');
+      patch.fallbackModel = m;
+    }
+    if (typeof body.teamInstructions === 'string') patch.teamInstructions = body.teamInstructions.trim().slice(0, 6000);
+    if (typeof body.resumeAfterRestart === 'boolean') patch.resumeAfterRestart = body.resumeAfterRestart;
     const settings = await store.updateSettings(patch);
-    await store.audit(req.user!.id, 'settings.changed', '', Object.entries(patch).map(([k, v]) => `${k}=${v}`).join(', '));
+    await store.audit(req.user!.id, 'settings.changed', '', Object.entries(patch).map(([k, v]) => `${k}=${String(v).replace(/\s+/g, ' ').slice(0, 80)}`).join(', '));
     runtime.pump();
     return { settings };
   });
@@ -479,6 +486,38 @@ export async function buildApp(cfg: Config): Promise<App> {
     const names = Array.isArray(body.skills) ? body.skills.map((n: unknown) => String(n)) : [];
     await runtime.skills.setForAgent(req.user!.id, agent, names);
     return { skills: await store.skills() };
+  });
+
+  app.put<{ Params: { name: string } }>('/api/skills/:name/everyone', async (req) => {
+    await runtime.skills.setEveryone(req.user!.id, req.params.name, (req.body as Body | undefined)?.everyone === true);
+    return { skills: await store.skills() };
+  });
+
+  /** How agents work in one project: its instructions, which agents work or only read there, and skills turned off. */
+  app.put<{ Params: { id: string } }>('/api/projects/:id/rules', async (req) => {
+    if (!(await store.getProject(req.params.id))) throw new HttpError(404, "That project doesn't exist.");
+    const body = (req.body ?? {}) as Body;
+    const patch: { instructions?: string; ownInstructions?: boolean; agentRoles?: Record<string, 'read' | 'none'>; skillsOff?: string[] } = {};
+    if (typeof body.instructions === 'string') patch.instructions = body.instructions.trim().slice(0, 6000);
+    if (typeof body.ownInstructions === 'boolean') patch.ownInstructions = body.ownInstructions;
+    if (body.agentRoles && typeof body.agentRoles === 'object') {
+      const agents = await store.agents();
+      patch.agentRoles = {};
+      for (const [id, role] of Object.entries(body.agentRoles as Record<string, unknown>)) {
+        const agent = agents.find((a) => a.id === id && !a.archived);
+        if (!agent) throw new HttpError(400, `There is no agent "${id}".`);
+        if (role !== 'work' && role !== 'read' && role !== 'none') throw new HttpError(400, 'An agent works in a project, only reads there, or has no access.');
+        if (role !== 'work' && (agent.isLead || agent.isOps || agent.isRemote)) throw new HttpError(400, `${agent.name} can't be limited per project.`);
+        if (role !== 'work') patch.agentRoles[id] = role;
+      }
+    }
+    if (Array.isArray(body.skillsOff)) {
+      const installed = new Set((await store.skills()).map((k) => k.name));
+      patch.skillsOff = [...new Set(body.skillsOff.map((s: unknown) => String(s)))].filter((s) => installed.has(s as string)) as string[];
+    }
+    const project = await store.updateProject(req.params.id, patch);
+    await store.audit(req.user!.id, 'project.rules', req.params.id, Object.keys(patch).join(', '));
+    return { project };
   });
 
   const checkId = (req: FastifyRequest) => Number((req.params as { id: string }).id) || 0;
