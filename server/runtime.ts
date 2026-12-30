@@ -39,6 +39,7 @@ type Active = {
 /** disposable: a throwaway test copy, deleted when the run ends. */
 type Workspace = { cwd: string; canWrite: boolean; note: string; disposable?: boolean };
 export type Target = { scope: string; parent: number | null };
+type StepRecorder = { add: (step: StepInput) => void; done: () => Promise<void> };
 
 const COLUMN_NAMES: Record<string, string> = { backlog: 'Backlog', doing: 'In progress', review: 'Review', verify: 'Verify', done: 'Done' };
 /** Each card in a verify pass gets a section that starts with this, so the cards a pass covers can be found again. */
@@ -104,6 +105,8 @@ export class Runtime {
   minuteMs = 60_000;
   private cfg: Config;
   private active = new Map<number, Active>();
+  /** Tasks remote agents are on. The work is on their machine, so ending one here only closes it: the agent hears so on its next call. */
+  private away = new Map<number, { active: Active; steps: StepRecorder }>();
   /** ask_agent calls per run (see MAX_ASKS_PER_RUN). */
   private asks = new Map<number, number>();
   private pumping = false;
@@ -129,6 +132,11 @@ export class Runtime {
     return this.active.get(runId)?.controller.signal ?? null;
   }
 
+  /** A run that is going, here or on a remote agent's machine. */
+  private clockOf(runId: number): Active | undefined {
+    return this.active.get(runId) ?? this.away.get(runId)?.active;
+  }
+
   /** Gives a run back time it spent waiting for something that wasn't its own work (a free slot for a check). */
   extend(runId: number, ms: number): void {
     const a = this.active.get(runId);
@@ -137,7 +145,7 @@ export class Runtime {
 
   /** A run did something, so it isn't stuck: its silence is counted from now. quietMs: how long it may stay silent on top (a check is running). */
   heard(runId: number, quietMs = 0): void {
-    const a = this.active.get(runId);
+    const a = this.clockOf(runId);
     if (a && !a.timeBoxed && !a.timedOut) a.deadline = Math.max(a.deadline, Date.now() + a.minutes * this.minuteMs + quietMs);
   }
 
@@ -171,6 +179,7 @@ export class Runtime {
       if (this.autoChecks) this.askForChecks().catch((err) => console.error('checks setup error:', err));
     }, 60_000);
     this.sweeper.unref();
+    await this.sweepRemote();
     this.pump();
     if (this.autoChecks) this.askForChecks().catch((err) => console.error('checks setup error:', err));
   }
@@ -183,6 +192,9 @@ export class Runtime {
       a.controller.abort();
       this.clearTimers(a);
     }
+    // Remote agents carry on by themselves; their clocks start again when Crewline is back.
+    for (const { active } of this.away.values()) this.clearTimers(active);
+    this.away.clear();
   }
 
   runningCount(): number {
@@ -266,8 +278,7 @@ export class Runtime {
     const run = await this.store.getRun(runId);
     if (!run) throw new HttpError(404, "That run doesn't exist.");
     if (run.status === 'running' && (await this.store.getAgent(run.agentId))?.isRemote) {
-      // A remote agent's task: it learns it was stopped the next time it calls a Crewline tool.
-      return (await this.store.updateRun(runId, { status: 'stopped', error: 'Stopped by the owner.', ended: true }))!;
+      return this.closeRemote(run, 'Stopped by the owner.');
     }
     if (run.status !== 'queued') return run;
     return (await this.store.updateRun(runId, { status: 'stopped', error: 'Stopped by the owner before it started.', ended: true }))!;
@@ -304,7 +315,7 @@ export class Runtime {
       if (run.agentId === agentId || (andRequested && run.requestedBy === agentId)) await this.store.updateRun(run.id, { status: 'stopped', error: reason, ended: true });
     }
     const remote = await this.store.runningRunFor(agentId);
-    if (remote && (await this.store.getAgent(agentId))?.isRemote) await this.store.updateRun(remote.id, { status: 'stopped', error: reason, ended: true });
+    if (remote && (await this.store.getAgent(agentId))?.isRemote) await this.closeRemote(remote, reason);
     for (const a of this.active.values()) {
       if (a.agentId === agentId) {
         a.stopReason = reason;
@@ -331,7 +342,7 @@ export class Runtime {
           if (this.stopped) break;
           if (run.kind === 'lookin') {
             // Only worth doing while that work is going. After a restart its clock starts again, so the look does too.
-            if (run.restarts || !this.active.has(lookTarget(run.task))) {
+            if (run.restarts || !this.clockOf(lookTarget(run.task))) {
               await this.store.updateRun(run.id, { status: 'done', summary: 'Not needed any more.', ended: true });
               continue;
             }
@@ -379,7 +390,8 @@ export class Runtime {
     return `${agent.id}:${project ? project.id : 'other'}`;
   }
 
-  private start(run: Run, agent: Agent, settings: Settings, lane: string): void {
+  /** Starts a run's clock: when it is stopped, and when the Project Manager looks in on it. */
+  private clock(run: Run, agent: Agent, settings: Settings, lane: string, startedAt = Date.now()): Active {
     const controller = new AbortController();
     // A verify pass and a look at another run get a fixed time. Any other run goes on for as long as it is getting
     // somewhere: silence stops it, and the Project Manager looks in on it as often as the setting says.
@@ -387,7 +399,7 @@ export class Runtime {
     const minutes = box === null ? settings.runTimeoutMinutes : Math.min(settings.runTimeoutMinutes, box);
     const now = Date.now();
     const active: Active = {
-      agentId: agent.id, kind: run.kind, lane, controller, stopReason: null, startedAt: now, minutes, timeBoxed: box !== null, timedOut: false,
+      agentId: agent.id, kind: run.kind, lane, controller, stopReason: null, startedAt, minutes, timeBoxed: box !== null, timedOut: false,
       deadline: now + minutes * this.minuteMs, timer: null, lookTimer: null, unchecked: false, circling: false,
     };
     const watch = () => {
@@ -395,13 +407,18 @@ export class Runtime {
       if (left > 0) { active.timer = setTimeout(watch, left); return; }
       if (controller.signal.aborted) return;
       active.timedOut = true;
-      active.stopReason = active.timeBoxed ? `Stopped after the ${minutes}-minute time limit.` : `Stopped after ${minutes} minutes without doing anything.`;
+      active.stopReason = active.timeBoxed ? `Stopped after the ${minutes}-minute time limit.` : agent.isRemote ? `Stopped after ${minutes} minutes without hearing from it.` : `Stopped after ${minutes} minutes without doing anything.`;
       controller.abort();
     };
     watch();
     if (!active.timeBoxed) {
       active.lookTimer = setInterval(() => { this.lookIn(run, agent, active).catch((err) => console.error('check-in on a run failed:', err)); }, minutes * this.minuteMs);
     }
+    return active;
+  }
+
+  private start(run: Run, agent: Agent, settings: Settings, lane: string): void {
+    const active = this.clock(run, agent, settings, lane);
     this.active.set(run.id, active);
     this.execute(run, agent, active)
       .catch((err) => console.error('agent run error:', err))
@@ -461,9 +478,10 @@ export class Runtime {
   /** What the Project Manager reads to judge a run: what it was asked, what it keeps repeating, and its latest steps. */
   private async lookPrompt(look: Run): Promise<string> {
     const run = await this.store.getRun(lookTarget(look.task));
-    const active = run && this.active.get(run.id);
+    const active = run && this.clockOf(run.id);
     if (!run || !active) return 'That work has already ended. There is nothing to do.';
-    const name = (await this.store.getAgent(run.agentId))?.name ?? 'The agent';
+    const agent = await this.store.getAgent(run.agentId);
+    const name = agent?.name ?? 'The agent';
     const card = run.cardId ? await this.store.getCard(run.cardId) : null;
     const steps = await this.store.runSteps(run.id);
     const clip = (t: string, n: number) => { const s = t.replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
@@ -488,6 +506,7 @@ export class Runtime {
         'It is NOT going in circles when the work is only slow or long: a long test, many different steps, several attempts that each change something or get further. A few repeats are normal.',
         `If you can't tell, let it carry on: you are asked again in ${active.minutes} minutes.`,
       ].join('\n'),
+      agent?.isRemote ? `${name} works on another machine. You only see what it reported and the Crewline tools it used, so few steps don't mean little work.` : '',
       card ? `# Card ${card.id}: ${card.title}\n${clip(card.desc, 1500)}` : '',
       `# What it was asked\n${clip(await this.expandMentions(run.task), 1500)}`,
       `# What it did three times or more\n${repeated.length ? repeated.map(([k, n]) => `- ${n} times: ${k}`).join('\n') : 'Nothing.'}`,
@@ -498,7 +517,7 @@ export class Runtime {
   /** The Project Manager's answer about a long run. */
   async judgeRun(lead: Agent, look: Run, circling: boolean, why: string): Promise<string> {
     const id = look.kind === 'lookin' ? lookTarget(look.task) : 0;
-    const active = this.active.get(id);
+    const active = this.clockOf(id);
     const run = active && await this.store.getRun(id);
     if (!active || !run || active.controller.signal.aborted) return 'That work has already ended, so there is nothing to decide.';
     if (!active.unchecked) return 'You already decided this.';
@@ -616,7 +635,7 @@ export class Runtime {
    * Keeps what a run does, in order, and shows it live. Saving never holds the agent up: steps queue behind each
    * other. A run that takes a huge number of steps stops being recorded, with a note saying so.
    */
-  private stepRecorder(run: Run, from = 0): { add: (step: StepInput) => void; done: () => Promise<void> } {
+  private stepRecorder(run: Run, from = 0): StepRecorder {
     const MAX = 3000;
     let seq = from;
     let touched = 0;
@@ -1130,6 +1149,8 @@ export class Runtime {
       if (!run) await new Promise((r) => setTimeout(r, 1000));
     }
     if (!run) return 'No task yet. Call wait_for_task again to keep waiting.';
+    const { runTimeoutMinutes } = await this.store.settings();
+    await this.watchRemote(run, agent);
     await this.store.updateAgent(agent.id, { status: 'working', task: run.cardId });
     const workspace = await this.remoteWorkspace(agent);
     const rules = await this.systemPrompt(agent, workspace);
@@ -1140,6 +1161,7 @@ export class Runtime {
       '---',
       prompt,
       '---',
+      `While you work, call report_progress after each real step, and at least every ${Math.max(1, Math.min(10, Math.floor(runTimeoutMinutes / 3)))} minutes, saying what you did and what came of it. Crewline can't see your machine: a task it hears nothing about for ${runTimeoutMinutes} minutes is stopped. If a step will take longer than that, say so first with quiet_minutes.`,
       'When you are done, call complete_task with a short summary, then call wait_for_task for the next task.',
     ].join('\n\n');
   }
@@ -1149,13 +1171,88 @@ export class Runtime {
     return this.store.runningRunFor(agent.id);
   }
 
+  /**
+   * Puts a remote agent's task on the same clock as any other run: silence stops it, and the Project Manager looks in
+   * on it. Started when the agent takes the task, or when Crewline comes back up while the agent is still at it.
+   */
+  private async watchRemote(run: Run, agent: Agent): Promise<{ active: Active; steps: StepRecorder } | null> {
+    if (this.away.has(run.id)) return this.away.get(run.id)!;
+    const [settings, from, now] = await Promise.all([this.store.settings(), this.store.lastStepSeq(run.id), this.store.getRun(run.id)]);
+    // It may have ended while a slow tool call was still being answered.
+    if (this.stopped || now?.status !== 'running') return null;
+    if (this.away.has(run.id)) return this.away.get(run.id)!;
+    const active = this.clock(run, agent, settings, agent.id, run.started ?? undefined);
+    const watched = { active, steps: this.stepRecorder(run, from) };
+    this.away.set(run.id, watched);
+    active.controller.signal.addEventListener('abort', () => {
+      this.endRemote(run, agent, active).catch((err) => console.error('remote task error:', err));
+    }, { once: true });
+    return watched;
+  }
+
+  /** Its silence was too long, or the Project Manager found it going in circles. */
+  private async endRemote(run: Run, agent: Agent, active: Active): Promise<void> {
+    if (this.away.get(run.id)?.active !== active || (await this.store.getRun(run.id))?.status !== 'running') return this.unwatch(run.id);
+    const reason = active.stopReason ?? 'Stopped.';
+    await this.store.postMessage(run.scope, run.parent, 'system', `${agent.name} stopped: ${reason}`);
+    // Before the clock is closed, which is where the follow-up reads that it was going in circles.
+    await this.store.updateRun(run.id, { status: 'stopped', error: reason, ended: true });
+    if (active.circling) await this.followUpStalled(agent, run, reason, '').catch((err) => console.error('stall follow-up error:', err));
+    await this.closeRemote(run, reason);
+  }
+
+  private async closeRemote(run: Run, reason: string): Promise<Run> {
+    await this.unwatch(run.id);
+    this.remotePosted.delete(run.id);
+    const closed = (await this.store.updateRun(run.id, { status: 'stopped', error: reason, ended: true }))!;
+    await this.store.updateAgent(run.agentId, { status: 'idle', task: null });
+    return closed;
+  }
+
+  private async unwatch(runId: number): Promise<void> {
+    const watched = this.away.get(runId);
+    if (!watched) return;
+    this.away.delete(runId);
+    this.clearTimers(watched.active);
+    await watched.steps.done();
+  }
+
+  /** A remote agent called a Crewline tool during its task: it is alive, and the call is one of its steps. */
+  async remoteStep(agent: Agent, run: Run, step: StepInput): Promise<void> {
+    const watched = await this.watchRemote(run, agent);
+    if (!watched) return;
+    this.heard(run.id);
+    watched.steps.add(step);
+  }
+
+  /** What a remote agent says it did on its own machine. */
+  async reportProgress(agent: Agent, run: Run, report: { did: string; result?: string; failed?: boolean; quietMinutes?: number }): Promise<string> {
+    const watched = await this.watchRemote(run, agent);
+    if (!watched || watched.active.controller.signal.aborted) return (await this.whyNoTask(agent)) ?? 'That task has ended. Call wait_for_task.';
+    const quiet = report.quietMinutes ?? 0;
+    this.heard(run.id, quiet * this.minuteMs);
+    watched.steps.add({ kind: 'tool', tool: 'Did', text: report.did.trim() });
+    if (report.result?.trim() || report.failed) watched.steps.add({ kind: 'result', text: report.result?.trim() || 'It failed.', ok: !report.failed });
+    if (quiet) watched.steps.add({ kind: 'note', text: `${agent.name} says its next step may take up to ${quiet} minutes.` });
+    return 'Noted. Carry on.';
+  }
+
+  /** For a remote agent that has no task because its last one was ended while it was still working: it can't be told sooner. */
+  async whyNoTask(agent: Agent): Promise<string | null> {
+    const last = await this.store.lastStartedRun(agent.id);
+    if (!last || (last.status !== 'stopped' && last.status !== 'failed')) return null;
+    const keep = last.cardId ? ` If you have work worth keeping, say so in the thread first, with post_message and card_id ${last.cardId}.` : '';
+    return `Task ${last.id} was ended while you were working on it, so stop work on it now. ${last.error ?? ''}${keep} Then call wait_for_task for what to do next.`;
+  }
+
   markRemotePosted(runId: number): void {
     this.remotePosted.add(runId);
   }
 
   async completeTask(agent: Agent, summary: string): Promise<string> {
     const run = await this.store.runningRunFor(agent.id);
-    if (!run) return 'You have no task in progress. Call wait_for_task for the next one.';
+    if (!run || this.away.get(run.id)?.active.controller.signal.aborted) return (await this.whyNoTask(agent)) ?? 'You have no task in progress. Call wait_for_task for the next one.';
+    await this.unwatch(run.id);
     if (!this.remotePosted.has(run.id) && summary.trim()) {
       await this.store.postMessage(run.scope, run.parent, agent.id, summary.trim().slice(0, 6000));
     }
@@ -1245,7 +1342,7 @@ export class Runtime {
         `${agent.name}'s run on ${card.id} "${card.title}" ended ${error ? `with an error (${error.slice(0, 300)})` : 'without submitting it for review'}, and nothing else is queued for it, so it is In progress with nobody working on it.`,
         result.trim() ? `\nTheir last word:\n${result.trim().slice(0, 1500)}` : '',
         '\nRead the card thread, then move it on now:',
-        this.active.get(run.id)?.circling
+        this.clockOf(run.id)?.circling
           ? "- It was going in circles, so don't start it again with the same instructions: say what to do differently, split the card, or give it to another agent."
           : '- More work is needed that this agent can do: tell it exactly what with ask_agent, or start it again.',
         "- It needs code this agent didn't write: assign it to a coding agent and start it, pointing at the findings in the thread.",
@@ -1383,15 +1480,15 @@ export class Runtime {
     }
   }
 
-  /** Remote tasks left running past the time limit are failed, as local runs are. */
+  /** Every task a remote agent is on has a clock, and only those: also ones from before a restart. */
   async sweepRemote(): Promise<void> {
-    const { runTimeoutMinutes } = await this.store.settings();
-    for (const run of await this.store.staleRemoteRuns(runTimeoutMinutes)) {
+    const before = [...this.away.keys()];
+    const running = await this.store.runningRemoteRuns();
+    for (const run of running) {
       const agent = await this.store.getAgent(run.agentId);
-      await this.store.updateRun(run.id, { status: 'failed', error: `Not completed within the ${runTimeoutMinutes}-minute time limit.`, ended: true });
-      await this.store.postMessage(run.scope, run.parent, 'system', `${agent?.name ?? 'A remote agent'} didn't finish this within the ${runTimeoutMinutes}-minute time limit.`);
-      if (agent) await this.store.updateAgent(agent.id, { status: 'idle', task: null });
+      if (agent) await this.watchRemote(run, agent);
     }
+    for (const id of before) if (!running.some((r) => r.id === id)) await this.unwatch(id);
   }
 
   /** The prompt the owner pastes into a remote agent's session. Contains its token: shown once. */
@@ -1424,9 +1521,10 @@ export class Runtime {
       '',
       '1. Call `wait_for_task`. It waits up to a minute for work. If there is no task yet, call it again, and keep going until you get one or your user tells you to stop.',
       '2. Each task includes what to do, the card, the conversation so far and the board.',
-      '3. Reply and report progress with `post_message`. People only see what you post there.',
-      `4. ${repo}`,
-      '5. When the task is done, call `complete_task` with a short summary, then call `wait_for_task` again.',
+      '3. While you work, call `report_progress` after each real step (a command, a fix, a test run) and at least every 10 minutes. Crewline can\'t see your machine, so a task it hears nothing about is stopped after a while. People can watch these steps; never put secrets in them.',
+      '4. Reply with `post_message`. That is what people read in the thread.',
+      `5. ${repo}`,
+      '6. When the task is done, call `complete_task` with a short summary, then call `wait_for_task` again.',
       '',
       `Only the owner or ${lead?.name ?? 'the Project Manager'} can approve work to Done. Stay within this project.`,
     ].join('\n');

@@ -816,6 +816,8 @@ function renderMain() {
 /** Steps per run, as far as this tab has them: loaded once when a run is first shown, then kept up to date live. */
 const STEPS = new Map();
 const QUIET_MS = 5 * 60_000;
+/** Remote agents report every few minutes, not every step. */
+const QUIET_REMOTE_MS = 15 * 60_000;
 const stepsOf = (runId) => (STEPS.get(runId) || {}).steps || [];
 function ensureSteps(run) {
   let e = STEPS.get(run.id);
@@ -903,7 +905,7 @@ function fmtAgo(ts) {
   return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 /** A run that is going but has shown nothing new for a while. It may be on a long command, or stuck. */
-const quietFor = (run) => (run && run.status === 'running' && run.lastStep && Date.now() - run.lastStep > QUIET_MS ? Date.now() - run.lastStep : 0);
+const quietFor = (run) => (run && run.status === 'running' && run.lastStep && Date.now() - run.lastStep > ((D.agents[run.agentId] || {}).isRemote ? QUIET_REMOTE_MS : QUIET_MS) ? Date.now() - run.lastStep : 0);
 const firstLine = (t, n) => { const l = String(t || '').replace(/@\{[^}]*\}/g, '').split('\n').find((x) => x.trim()) || ''; return l.length > n ? l.slice(0, n - 1).trimEnd() + '…' : l; };
 
 /* ---------- the Agents view: every agent's work, side by side ---------- */
@@ -916,7 +918,7 @@ function paneHTML(a, full) {
   const model = run && run.model ? modelName(run.model) : modelName(a.model || D.settings.defaultModel || '');
   const head = `<header class="pane-h"><span class="pane-dot" aria-hidden="true"></span>${avatar(person(a.id), 'sm')}<button class="pane-name" data-member="${esc(a.id)}">${esc(a.name)}</button><span class="pane-state">${esc(label)}</span>${run && run.cardId ? `<button class="ref" data-open-card="${esc(run.cardId)}">${esc(run.cardId)}</button>` : ''}<span class="pane-gap"></span>${a.isRemote ? '' : `<span class="pane-model" title="Model">${esc(model)}</span>`}${run && run.started ? `<span class="pane-time" data-since="${run.started}" title="Time this run has taken"></span>` : ''}${run && canDo('agents.manage') ? `<button class="btn sm" data-stop-run="${run.id}">Stop</button>` : ''}<button class="icon-btn pane-x" data-act="${full ? 'unfocus-pane' : 'focus-pane'}" data-agent="${esc(a.id)}" aria-label="${full ? 'Back to all agents' : 'Open ' + esc(a.name) + ' full size'}" title="${full ? 'Back to all agents' : 'Full size'}">${full ? I.shrink : I.expand}</button></header>`;
   let body;
-  if (a.isRemote) body = `<div class="pane-empty"><strong>Runs on its own machine.</strong><span>${esc(agentLine(a)[1])}. Its steps stay there; what it posts shows in the threads.</span></div>`;
+  if (a.isRemote && !(last && last.steps)) body = `<div class="pane-empty"><strong>Runs on its own machine.</strong><span>${esc(agentLine(a)[1])}. The steps it reports show here while it works.</span></div>`;
   else if (last) body = termHTML(last, full);
   else body = `<div class="pane-empty"><strong>Nothing yet.</strong><span>${canDo('agents.talk') ? `Mention <code>@${esc(handleOf(a))}</code> in a thread${a.isLead ? ', or post in a project' : ' or assign it a card'}.` : 'It has not run since it joined.'}</span></div>`;
   const what = run ? firstLine(run.task, 110) : last && !a.isRemote ? `Last ran ${fmtAgo(last.ended || last.started || last.created)} · ${RUN_KIND[last.kind] || last.kind}${last.cardId ? ' · ' + last.cardId : ''}` : a.role || '';

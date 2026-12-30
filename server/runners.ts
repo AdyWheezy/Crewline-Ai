@@ -63,6 +63,7 @@ export type RunOutput = {
 const STEP_TEXT = 4000;
 const STEP_CALL = 1200;
 const STEP_RESULT = 2400;
+export const stepResult = (s: string): string => clip(s, STEP_RESULT);
 const clip = (s: string, max: number) => (s.length > max ? s.slice(0, max) + `\n… (${s.length - max} more characters)` : s);
 
 /** A tool call in one or two lines: the command, the file, the pattern, or the arguments that matter. */

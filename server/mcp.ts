@@ -5,6 +5,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { toolsFor } from './agentTools.ts';
 import type { ToolCtx } from './agentTools.ts';
 import { RateLimiter } from './auth.ts';
+import { describeCall, stepResult } from './runners.ts';
+import type { StepInput } from './runners.ts';
 import type { Runtime } from './runtime.ts';
 import type { Agent, Run } from './store.ts';
 
@@ -15,6 +17,9 @@ import type { Agent, Run } from './store.ts';
  * server is stateless: every request builds a small MCP server with that agent's tools, scoped
  * to its project, and answers with JSON. Long waits happen inside wait_for_task.
  */
+
+/** Their answer is not worth keeping as a step: the task itself, or a plain "noted". */
+const QUIET_ANSWER = ['wait_for_task', 'report_progress', 'complete_task'];
 
 export const newAgentToken = (): string => 'crw_' + randomBytes(32).toString('base64url');
 export const hashAgentToken = (token: string): string => createHash('sha256').update(token).digest('hex');
@@ -40,24 +45,32 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime): void {
     req.raw.on('close', () => aborted.abort());
     const server = new McpServer(
       { name: 'crewline', version: '1.0.0' },
-      { instructions: `You are ${agent.name} in Crewline. Call wait_for_task to get work; call complete_task when a task is done.` },
+      { instructions: `You are ${agent.name} in Crewline. Call wait_for_task to get work, report_progress as you go, and complete_task when a task is done.` },
     );
     for (const tool of toolsFor(agent)) {
       server.registerTool(tool.name, { description: tool.description, inputSchema: tool.shape }, async (args: Record<string, unknown>) => {
+        let note = async (_step: StepInput): Promise<void> => {};
         try {
           const fresh = (await store.getAgent(agent.id)) ?? agent;
           if (fresh.archived || !fresh.hasToken) throw new Error('Your access to Crewline was revoked.');
           const run = await runtime.currentRemoteRun(fresh);
           const needsRun = !['wait_for_task', 'complete_task', 'read_board', 'create_card'].includes(tool.name) && !args.card_id;
-          if (!run && needsRun) throw new Error('You have no task in progress. Call wait_for_task first.');
+          if (!run && needsRun) throw new Error((await runtime.whyNoTask(fresh)) ?? 'You have no task in progress. Call wait_for_task first.');
+          // A paused agent that keeps asking isn't working, so that doesn't keep its task going.
+          if (run && !(fresh.paused && tool.name === 'wait_for_task')) note = (step) => runtime.remoteStep(fresh, run, step);
+          if (tool.name !== 'report_progress') await note({ kind: 'tool', ...describeCall('mcp__crewline__' + tool.name, args ?? {}) });
           const ctx: ToolCtx = {
             runtime, agent: fresh, signal: aborted.signal,
             run: run ?? homeRun(fresh),
             posted: { get value() { return false; }, set value(v: boolean) { if (v && run) runtime.markRemotePosted(run.id); } },
           };
-          return { content: [{ type: 'text' as const, text: await tool.handler(ctx, args ?? {}) }] };
+          const answer = await tool.handler(ctx, args ?? {});
+          if (!QUIET_ANSWER.includes(tool.name)) await note({ kind: 'result', text: stepResult(answer), ok: true });
+          return { content: [{ type: 'text' as const, text: answer }] };
         } catch (err) {
-          return { content: [{ type: 'text' as const, text: err instanceof Error ? err.message : String(err) }], isError: true };
+          const message = err instanceof Error ? err.message : String(err);
+          await note({ kind: 'result', text: stepResult(message), ok: false }).catch(() => {});
+          return { content: [{ type: 'text' as const, text: message }], isError: true };
         }
       });
     }

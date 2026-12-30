@@ -1071,12 +1071,14 @@ export class Store {
     return run;
   }
 
-  async staleRemoteRuns(minutes: number): Promise<Run[]> {
-    const rows = await this.db.query(
-      `select * from runs where status = 'running' and started_at < now() - ($1 || ' minutes')::interval
-       and agent_id in (select id from agents where is_remote)`,
-      [String(minutes)],
-    );
+  async runningRemoteRuns(): Promise<Run[]> {
+    const rows = await this.db.query(`select * from runs where status = 'running' and agent_id in (select id from agents where is_remote)`);
     return rows.map(toRun);
+  }
+
+  /** The last run this agent started, whatever became of it. */
+  async lastStartedRun(agentId: string): Promise<Run | null> {
+    const rows = await this.db.query('select * from runs where agent_id = $1 and started_at is not null order by started_at desc, id desc limit 1', [agentId]);
+    return rows[0] ? toRun(rows[0]) : null;
   }
 }

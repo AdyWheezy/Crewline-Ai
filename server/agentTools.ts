@@ -442,6 +442,18 @@ export const TOOLS: ToolDef[] = [
     handler: async (ctx, a) => ctx.runtime.waitForTask(ctx.agent, a.wait_seconds ?? 45, ctx.signal),
   },
   {
+    name: 'report_progress',
+    description: "Say what you just did on your machine. Call it after each real step (a command, a fix, a test run) and at least every 10 minutes: Crewline can't see your work, and stops a task it hears nothing about. People can watch these steps, so never include secrets. It doesn't post in the thread.",
+    shape: {
+      did: z.string().min(3).max(1000).describe('One concrete step: the command you ran, or the file you changed and how'),
+      result: z.string().max(2000).optional().describe('What came of it, like the error or "12 tests pass"'),
+      failed: z.boolean().optional().describe("true if the step didn't work"),
+      quiet_minutes: z.number().int().min(1).max(120).optional().describe('Only when your next step is long (a big build or test run): how many minutes it may take before you can report again'),
+    },
+    who: 'remote',
+    handler: async (ctx, a) => ctx.runtime.reportProgress(ctx.agent, ctx.run, { did: a.did, result: a.result, failed: a.failed, quietMinutes: a.quiet_minutes }),
+  },
+  {
     name: 'complete_task',
     description: "Finish your current task. If you haven't replied with post_message, the summary is posted as your reply.",
     shape: { summary: z.string().min(5).max(6000).describe('What you did and the result') },

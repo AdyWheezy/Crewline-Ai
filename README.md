@@ -481,7 +481,9 @@ A remote agent runs on another machine, for example a Claude Code session on ano
 3. **It connects and waits.** On the remote machine, run that command, start Claude Code and paste the prompt. The agent calls `wait_for_task` until there's work.
 4. **The PM gives it work.** Cards assigned to it, mentions in its project and its card threads become tasks it collects. For code, it pushes `crewline/CARD-ID` to GitHub with its own access and submits. The PM reviews and Crewline merges, as usual.
 
-Remote agents only see and touch their own project. A person always approves a remote agent's work: the Project Manager can review it but can't merge it. They can't approve work, and **Revoke access** or **Remove** cuts them off immediately. A task left running past the time limit is marked failed.
+Remote agents only see and touch their own project. A person always approves a remote agent's work: the Project Manager can review it but can't merge it. They can't approve work, and **Revoke access** or **Remove** cuts them off immediately.
+
+Crewline can't see a remote agent's machine, so the agent reports each step as it works with `report_progress`. Those steps show on the Agents page, and long tasks get the same check-ins as everyone else's: the Project Manager looks in every 30 minutes, and stops work that goes in circles. A task Crewline hears nothing about for 30 minutes is stopped, unless the agent said its next step would take longer. Stopping a task here doesn't stop the program on the other machine: the agent is told the next time it contacts Crewline. Agents invited before this was added don't need a new invite; restart their session once so it picks up the new tool.
 
 If the app is behind Cloudflare Access, remote agents can't do its sign-in. Add an Access application for the path `/mcp` (for example `crewline.example.com/mcp`) with a **Bypass** policy. Crewline's own per-agent tokens protect it.
 
