@@ -57,6 +57,8 @@ export class Slots {
   }
 }
 
+const verdictOf = (r: CheckResult, check: Check) => r.timedOut ? `stopped after ${check.timeoutMinutes} minutes` : r.exitCode === 0 ? 'passed' : `failed (exit code ${r.exitCode})`;
+
 /** Validates and tidies what a person or agent gave for a check. */
 export function checkInput(raw: { name?: unknown; command?: unknown; description?: unknown; timeoutMinutes?: unknown }): CheckInput {
   const name = String(raw.name ?? '').trim().toLowerCase();
@@ -76,6 +78,9 @@ export class Checks {
   private slots = new Slots(AT_ONCE);
   /** Checks that passed, by project, command and commit. */
   private passed = new Map<string, { at: number; seconds: number; by: string }>();
+
+  /** Checks running now, by the same key, so an agent that asks for one gets its result instead of a second run. */
+  private running = new Map<string, { by: string; result: Promise<CheckResult> }>();
 
   constructor(runtime: Runtime) {
     this.runtime = runtime;
@@ -126,9 +131,27 @@ export class Checks {
     if (!again && await this.store.checkStuck(check, STUCK_AFTER)) {
       throw new Error(`${check.name} was not run: it hit its ${check.timeoutMinutes}-minute limit the last ${STUCK_AFTER} times, so another run would only cost that long again. Propose smaller checks with propose_check that split it up, and say in the thread that it needs one. If the branch itself makes it faster, set again to true.`);
     }
-    const result = await this.execute(agent, run, project, check, ref);
+    // Authors and reviewers often ask at the same moment. The second waits for the first and shares its result, pass or fail.
+    let waitedFor: Promise<CheckResult> | null = null;
+    for (let now = this.running.get(key); sha && !again && now && now.result !== waitedFor; now = this.running.get(key)) {
+      waitedFor = now.result;
+      const asked = Date.now();
+      const shared = await this.waitFor(now.result, this.runtime.signalFor(run.id));
+      this.runtime.extend(run.id, Date.now() - asked);
+      // One that was stopped, or ran on a newer commit, says nothing about this one.
+      if (!shared || shared.sha !== sha || (shared.exitCode === null && !shared.timedOut)) continue;
+      const said = verdictOf(shared, check);
+      await this.store.audit(agent.id, 'check.reused', project.id, `${check.name} on ${branch}: ${said}, run by ${now.by}`);
+      await this.store.postMessage(run.scope, run.scope.startsWith('card:') ? null : run.parent, 'system',
+        `${agent.name} waited for ${now.by}'s run of \`${check.name}\` on \`${branch}\` and used its result: **${said}**.`).catch(() => {});
+      return `Check ${check.name} on ${branch}: ${said} in ${shared.seconds}s. ${now.by} was already running it on this exact commit (${sha.slice(0, 7)}), so you share that result. Treat it as this run's result.\n\nOutput (last part):\n${shared.output.slice(-6000) || '(no output)'}`;
+    }
+    const work = this.execute(agent, run, project, check, ref);
+    if (sha) this.running.set(key, { by: agent.name, result: work });
+    let result: CheckResult;
+    try { result = await work; } finally { if (this.running.get(key)?.result === work) this.running.delete(key); }
     if (result.exitCode === 0 && result.sha) this.passed.set(`${project.id}\n${check.command}\n${result.sha}`, { at: Date.now(), seconds: result.seconds, by: agent.name });
-    const verdict = result.timedOut ? `stopped after ${check.timeoutMinutes} minutes` : result.exitCode === 0 ? 'passed' : `failed (exit code ${result.exitCode})`;
+    const verdict = verdictOf(result, check);
     const tail = (n: number) => result.output.split('\n').slice(-n).join('\n').trim();
     await this.store.audit(agent.id, 'check.run', project.id, `${check.name} on ${result.branch}: ${verdict}`);
     // People see the result in the thread, whatever the agent says about it.
@@ -136,6 +159,16 @@ export class Checks {
     await this.store.postMessage(scope, scope.startsWith('card:') ? null : run.parent, 'system',
       `${agent.name} ran the check \`${check.name}\` on \`${result.branch}\`: **${verdict}** in ${result.seconds}s.${tail(30) ? `\n\n\`\`\`\n${tail(30).slice(-3000)}\n\`\`\`` : ''}`).catch(() => {});
     return `Check ${check.name} on ${result.branch}: ${verdict} in ${result.seconds}s. The result is posted in the thread.\n\nOutput (last part):\n${result.output.slice(-6000) || '(no output)'}`;
+  }
+
+  /** Another run's result, or null if that run broke off. Rejects if this run is stopped while waiting. */
+  private waitFor(result: Promise<CheckResult>, signal?: AbortSignal | null): Promise<CheckResult | null> {
+    return new Promise((resolve, reject) => {
+      const stop = () => reject(new Error('Stopped.'));
+      if (signal?.aborted) return stop();
+      signal?.addEventListener('abort', stop, { once: true });
+      result.catch(() => null).then((r) => { signal?.removeEventListener('abort', stop); resolve(r); });
+    });
   }
 
   private async execute(agent: Agent, run: Run, project: Project, check: Check, ref: string | undefined): Promise<CheckResult> {

@@ -831,6 +831,13 @@ test('named checks: agents propose, an owner approves, any agent runs them on a 
   await assert.rejects(tool(coder, 'run_check').handler(ctx(coder), { name: 'readme', branch: 'no-such-branch' }), /no branch "no-such-branch"/);
   assert.match(await tool(coder, 'list_checks').handler(ctx(coder), {}), /`fails`[^]*`readme`/);
 
+  // Two agents asking at once share one run, whether it passes or fails.
+  assert.equal((await call(owner, 'POST', '/api/projects/app/checks', { name: 'shared', command: 'node -e "setTimeout(() => process.exit(4), 1200)"', timeoutMinutes: 2 })).status, 200);
+  const both = await Promise.all([tool(coder, 'run_check').handler(ctx(coder), { name: 'shared' }), tool(pm, 'run_check').handler(ctx(pm), { name: 'shared' })]);
+  assert.ok(both.every((t) => /failed \(exit code 4\)/.test(t)), 'both get the result');
+  assert.equal(both.filter((t) => /already running it on this exact commit/.test(t)).length, 1);
+  assert.equal(await ran('shared'), 1, 'run once');
+
   // One that keeps hitting its limit isn't tried again as it is, until it is changed or someone asks for it.
   const slowCheck = (await call(owner, 'POST', '/api/projects/app/checks', { name: 'slow', command: 'node -e "process.exit(0)"', timeoutMinutes: 5 })).data.check;
   const hitLimit = () => server.runtime.store.audit(coder.id, 'check.run', 'app', 'slow on main: stopped after 5 minutes');
