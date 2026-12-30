@@ -65,7 +65,12 @@ after(async () => {
 const owner: Client = { cookie: '' };
 const stranger: Client = { cookie: '' }; // not signed in
 let ownerId = '';
-const state = async () => (await call(owner, 'GET', '/api/state')).data;
+/** The workspace as a browser gets it, but with each run's whole task and summary, which browsers aren't sent. */
+const state = async () => {
+  const s = (await call(owner, 'GET', '/api/state')).data;
+  if (s.runs) s.runs = await Promise.all(s.runs.map((r: any) => server.runtime.store.getRun(r.id)));
+  return s;
+};
 
 test('the first account becomes the owner, and nobody else can sign up', async () => {
   assert.equal((await call({ cookie: '' }, 'GET', '/api/auth/status')).data.setup, true);

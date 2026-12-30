@@ -74,6 +74,15 @@ function asset(file: string): Asset {
   return a;
 }
 
+/** Compresses the page's files ahead of time. The best compression takes a second, which the first visitor would otherwise wait for. */
+export async function warmAssets(): Promise<void> {
+  for (const file of Object.keys(ASSETS)) {
+    const a = asset(file);
+    await (a.packed.br ??= brotli(a.body));
+    await (a.packed.gzip ??= gzip(a.body, { level: 9 }));
+  }
+}
+
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const publicUser = (u: User) => ({ id: u.id, name: u.name, color: u.color, role: u.role });
 
@@ -135,8 +144,12 @@ export async function buildApp(cfg: Config): Promise<App> {
     return enc === 'br' ? brotli(payload, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } }) : gzip(payload);
   });
   const indexSource = readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
-  const sendIndex = async (_req: FastifyRequest, reply: FastifyReply) =>
+  // Someone with a session needs the workspace, so the browser is told to ask for it straight away, while
+  // the script is still on its way. The script's own request then picks up that answer.
+  const EARLY = '<link rel="preload" as="fetch" href="/api/state" crossorigin>\n  ';
+  const sendIndex = async (req: FastifyRequest, reply: FastifyReply) =>
     reply.header('cache-control', 'no-store').type('text/html; charset=utf-8').send(indexSource
+      .replace('<link rel="stylesheet"', (tag) => (req.cookies[SESSION_COOKIE] ? EARLY : '') + tag)
       .replace('href="/app.css"', `href="/app.css?v=${asset('app.css').version}"`)
       .replace('src="/app.js"', `src="/app.js?v=${asset('app.js').version}"`));
   app.get('/', sendIndex);
@@ -285,13 +298,14 @@ export async function buildApp(cfg: Config): Promise<App> {
 
   app.get('/api/state', async (req) => {
     const after = Number((req.query as { after?: string }).after) || 0;
-    const snapshot = await store.snapshot();
-    const github = await githubStatus();
     const opsOwner = permissionsOf(req.user!.role).includes('ops.manage');
+    const [snapshot, github, machines, sshRequests, notifications] = await Promise.all([
+      store.snapshot(), githubStatus(), opsOwner ? ops.machines() : [], opsOwner ? ops.requests() : [], store.notificationsFor(req.user!.id),
+    ]);
     return {
-      machines: opsOwner ? await ops.machines() : [],
-      sshRequests: opsOwner ? await ops.requests() : [],
-      notifications: await store.notificationsFor(req.user!.id),
+      machines,
+      sshRequests,
+      notifications,
       me: { ...publicUser(req.user!), permissions: permissionsOf(req.user!.role) },
       agentMode: cfg.agentMode,
       github,

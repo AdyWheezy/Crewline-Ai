@@ -1,9 +1,10 @@
-import { buildApp } from './app.ts';
+import { buildApp, warmAssets } from './app.ts';
 import { loadConfig } from './config.ts';
 
 const cfg = loadConfig();
 const { app, db, close } = await buildApp(cfg);
 
+await warmAssets();
 await app.listen({ port: cfg.port, host: cfg.host });
 app.log.info(`Crewline is running on port ${cfg.port} with the ${db.kind} database`);
 

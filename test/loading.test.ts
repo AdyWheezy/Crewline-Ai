@@ -103,6 +103,32 @@ test("an archived card's thread is left out until someone opens the card", async
   assert.ok((await state()).messages.some((m: any) => m.scope === 'card:SHOP-2'));
 });
 
+test("the long text of archived cards and past runs isn't sent up front", async () => {
+  const store = server.runtime.store;
+  const card = await store.createCard({ projectId: 'shop', title: 'Long one', desc: 'The full description', col: 'done', who: null, createdBy: ownerId });
+  await store.updateCard(card.id, { reviewNote: 'What was submitted' } as any);
+  const run = await store.createRun({ agentId: (await store.lead())!.id, cardId: card.id, scope: 'card:' + card.id, parent: null, kind: 'work', task: '\n@{note}Fix the header\nand a great deal more', requestedBy: null, origin: null });
+  await store.updateRun(run.id, { status: 'done', summary: 'A long summary' } as any);
+  const find = async () => { const s = await state(); return { card: s.cards.find((c: any) => c.id === card.id), run: s.runs.find((r: any) => r.id === run.id) }; };
+  const open = await find();
+  assert.equal(open.card.desc, 'The full description', 'a card on the board comes whole');
+  assert.equal(open.run.task, 'Fix the header', 'a run comes with the first line of what it was asked');
+  assert.equal(open.run.summary, null);
+  assert.match((await store.getRun(run.id))!.task, /a great deal more/, 'the whole of it is still kept');
+
+  await store.setArchived([card.id], true);
+  const away = await find();
+  assert.deepEqual([away.card.title, away.card.desc, away.card.reviewNote], ['Long one', '', '']);
+  const opened = (await call(owner, 'GET', `/api/messages?scope=${encodeURIComponent('card:' + card.id)}`)).data.card;
+  assert.deepEqual([opened.desc, opened.reviewNote], ['The full description', 'What was submitted'], 'opening the card fetches its text');
+});
+
+test('the page asks for the workspace early, but only for someone with a session', async () => {
+  const early = /<link rel="preload" as="fetch" href="\/api\/state" crossorigin>/;
+  assert.match(await (await fetch(base + '/', { headers: { cookie: owner.cookie } })).text(), early);
+  assert.doesNotMatch(await (await fetch(base + '/')).text(), early);
+});
+
 test('a browser that was offline is sent only the messages it missed', async () => {
   const full = await state();
   const last = Math.max(...full.messages.map((m: any) => m.id));

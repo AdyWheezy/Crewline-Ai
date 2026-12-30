@@ -70,9 +70,9 @@ export class Secrets {
 
   /** What the browser may know: whether tokens are set, never the tokens. */
   async githubStatus(projectIds: string[]) {
-    const projects: Record<string, SecretInfo> = {};
-    for (const id of projectIds) projects[id] = await this.info(projectGithubKey(id));
-    return { workspace: await this.info(workspaceGithubKey), fromEnv: !!this.cfg.githubToken, projects };
+    const [workspace, ...infos] = await Promise.all([workspaceGithubKey, ...projectIds.map(projectGithubKey)].map((key) => this.info(key)));
+    const projects: Record<string, SecretInfo> = Object.fromEntries(projectIds.map((id, i) => [id, infos[i]]));
+    return { workspace, fromEnv: !!this.cfg.githubToken, projects };
   }
 
   /** Checks the format, and with GitHub that the token works. */

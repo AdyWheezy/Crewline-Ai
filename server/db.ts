@@ -15,7 +15,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function openDb(cfg: Config): Promise<Db> {
   if (cfg.databaseUrl || process.env.PGHOST) {
     const { default: pg } = await import('pg');
-    const pool = new pg.Pool(cfg.databaseUrl ? { connectionString: cfg.databaseUrl, max: 10 } : { max: 10 });
+    // Connections stay open: opening one is slow, and by default they close after ten idle seconds, so
+    // nearly every page load would wait for a new set. Compiling queries (jit) costs more than it saves at this size.
+    const options = { max: 10, idleTimeoutMillis: 0, keepAlive: true, options: '-c jit=off' };
+    const pool = new pg.Pool(cfg.databaseUrl ? { connectionString: cfg.databaseUrl, ...options } : options);
     pool.on('error', (err) => console.error('postgres pool error', err.message));
     // The database container can take a few seconds to accept connections.
     for (let attempt = 1; ; attempt++) {
@@ -27,6 +30,9 @@ export async function openDb(cfg: Config): Promise<Db> {
         await sleep(1000);
       }
     }
+    // Opened now, so the first page load doesn't wait for them.
+    const opened = await Promise.allSettled(Array.from({ length: options.max }, () => pool.connect()));
+    for (const o of opened) if (o.status === 'fulfilled') o.value.release();
     return {
       kind: 'postgres',
       query: async (sql, params) => (await pool.query(sql, params as unknown[])).rows,

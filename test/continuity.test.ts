@@ -211,6 +211,8 @@ test('agents per project, instructions and skills set once, and a fallback model
   await t.test('a run that reaches its usage limit carries on with the fallback model', async () => {
     assert.equal((await call(owner, 'PATCH', '/api/settings', { fallbackModel: 'not a model' })).status, 400);
     assert.equal((await call(owner, 'PATCH', '/api/settings', { fallbackModel: 'claude-haiku-5-5' })).data.settings.fallbackModel, 'claude-haiku-5-5');
+    // Work left from earlier steps would be counted as this one's.
+    await waitFor('earlier work to finish', async () => !(await state()).runs.some((r: any) => r.status === 'queued' || r.status === 'running'));
     const calls: any[] = [];
     const simulated = rt.runner;
     rt.runner = {

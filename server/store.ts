@@ -175,6 +175,13 @@ const toRun = (r: Row): Run => ({
   origin: r.origin ?? null, hops: r.hops ?? 0, lastStep: msOrNull(r.last_step_at), steps: r.steps ?? 0, restarts: r.restarts ?? 0,
 });
 
+/**
+ * A run and a card as they are sent when a browser opens the workspace. Pages show only the first line of what
+ * a run was asked, and an archived card's text only when someone opens it, so the rest isn't sent up front.
+ */
+const briefRun = (r: Run): Run => ({ ...r, summary: null, task: (r.task.replace(/@\{[^}]*\}/g, '').split('\n').find((l) => l.trim()) ?? '').slice(0, 240) });
+const briefCard = (c: Card): Card => (c.archived ? { ...c, desc: '', reviewNote: '' } : c);
+
 /** Builds "a = $2, b = $3" from a patch whose keys are column names. */
 function setClause(patch: Record<string, unknown>, offset = 1): { sql: string; values: unknown[] } {
   const keys = Object.keys(patch).filter((k) => patch[k] !== undefined);
@@ -193,7 +200,7 @@ export class Store {
 
   /** Everything a browser needs to draw the workspace. */
   async snapshot() {
-    const [users, agents, projects, channels, cards, messages, runs, checks, skills, deeper] = await Promise.all([
+    const [users, agents, projects, channels, cards, messages, runs, checks, skills, deeper, settings, ownerId] = await Promise.all([
       this.db.query('select id, name, color, role from users order by created_at'),
       this.db.query('select * from agents order by sort'),
       this.db.query(`${PROJECTS} order by created_at`),
@@ -212,31 +219,36 @@ export class Store {
       this.db.query(`select * from project_checks where status in ('active', 'proposed') order by project_id, name, id`),
       this.db.query(`${SKILLS} order by s.name`),
       this.db.query(`with roots as (${NUMBERED_ROOTS}) select scope from roots where n = ${FEED_THREADS + 1}`),
+      this.settings(),
+      this.ownerId(),
     ]);
     return {
       users: users.map(toUser),
       agents: agents.map(toAgent),
       projects: projects.map(toProject),
       channels: channels.map(toChannel),
-      cards: cards.map(toCard),
+      cards: cards.map(toCard).map(briefCard),
       checks: checks.map(toCheck),
       skills: skills.map(toSkill),
       models: MODELS,
       messages: messages.map(toMsg),
       // Discussions with earlier threads than the ones sent here.
       more: deeper.map((r) => r.scope as string),
-      runs: runs.map(toRun),
-      settings: await this.settings(),
-      ownerId: await this.ownerId(),
+      runs: runs.map(toRun).map(briefRun),
+      settings,
+      ownerId,
       online: this.hub.online(),
     };
   }
 
-  /** A card's whole thread, or a page of a discussion's threads from before the given one, with their replies. */
-  async messagesOf(scope: string, before?: number): Promise<{ messages: Msg[]; more: boolean }> {
+  /** A card and its whole thread, or a page of a discussion's threads from before the given one, with their replies. */
+  async messagesOf(scope: string, before?: number): Promise<{ messages: Msg[]; more: boolean; card?: Card | null }> {
     if (scope.startsWith('card:')) {
-      const rows = await this.db.query(`select * from (select * from messages where scope = $1 order by id desc limit ${MESSAGE_LIMIT}) recent order by id`, [scope]);
-      return { messages: rows.map(toMsg), more: false };
+      const [rows, card] = await Promise.all([
+        this.db.query(`select * from (select * from messages where scope = $1 order by id desc limit ${MESSAGE_LIMIT}) recent order by id`, [scope]),
+        this.getCard(scope.slice(5)),
+      ]);
+      return { messages: rows.map(toMsg), more: false, card };
     }
     const roots = await this.db.query(
       `select id from messages where scope = $1 and parent_id is null and ($2::int is null or id < $2::int) order by id desc limit ${FEED_PAGE + 1}`,

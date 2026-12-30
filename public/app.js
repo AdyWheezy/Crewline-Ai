@@ -156,12 +156,12 @@ async function loadState(catchUp) {
 /** Threads fetched on request: an archived card's, by card id. */
 const CARD_MSGS = new Map();
 const keepMsgs = (list) => list.forEach((m) => D.msgs.set(m.id, m));
-/** An archived card's thread isn't sent with the workspace. Fetches it once; returns 'loading', 'loaded' or 'failed'. */
+/** An archived card's text and thread aren't sent with the workspace. Fetches them once; returns 'loading', 'loaded' or 'failed'. */
 function ensureCardMsgs(id) {
   const st = CARD_MSGS.get(id); if (st) return st;
   CARD_MSGS.set(id, 'loading');
   api('GET', '/api/messages?scope=' + encodeURIComponent('card:' + id)).then(
-    (r) => { keepMsgs(r.messages); CARD_MSGS.set(id, 'loaded'); scheduleRender(); },
+    (r) => { keepMsgs(r.messages); if (r.card && D.cards[id]) D.cards[id] = r.card; CARD_MSGS.set(id, 'loaded'); scheduleRender(); },
     () => { CARD_MSGS.set(id, 'failed'); scheduleRender(); });
   return 'loading';
 }
@@ -172,13 +172,17 @@ function openThread(id) {
   api('GET', '/api/messages?thread=' + id).then((r) => { keepMsgs(r.messages); if (D.msgs.has(id)) show(); }, () => {});
 }
 
+/** When the workspace was first asked for. The page itself may have done it, before this script arrived. */
+let askedAt = 0;
 let ws = null, retry = 0;
 function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
   ws.onopen = () => {
     const again = retry > 0;
     connected = true; retry = 0;
-    if (again) { for (const e of STEPS.values()) { e.loaded = false; e.failed = false; } loadState(true).catch(() => {}); }   // catch up on anything missed while offline
+    if (again) for (const e of STEPS.values()) { e.loaded = false; e.failed = false; }
+    // Catch up on anything missed while offline, or, on a slow first load, since the workspace was asked for.
+    if (again || performance.now() - askedAt > 3000) loadState(true).catch(() => {});
     scheduleRender();
   };
   ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch (err) {} };
@@ -2594,6 +2598,7 @@ setInterval(() => { if ([...D.runs.values()].some((r) => r.status === 'running')
 
 /* ---------- start ---------- */
 async function enter(early) {
+  if (!early) askedAt = performance.now();
   applyState((early && await early) || await api('GET', '/api/state'));
   mode = 'live';
   followRoute(location.hash);

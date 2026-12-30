@@ -33,7 +33,12 @@ async function call(client: C, method: string, url: string, body?: unknown) {
   if (setCookie) client.cookie = setCookie.split(';')[0];
   return { status: res.status, data: (await res.json()) as any };
 }
-const state = async (c: C = owner) => (await call(c, 'GET', '/api/state')).data;
+/** The workspace as a browser gets it, but with each run's whole task and summary, which browsers aren't sent. */
+const state = async (c: C = owner) => {
+  const s = (await call(c, 'GET', '/api/state')).data;
+  if (s.runs) s.runs = await Promise.all(s.runs.map((r: any) => server.runtime.store.getRun(r.id)));
+  return s;
+};
 async function waitFor<T>(what: string, fn: () => Promise<T | null | undefined | false>, timeoutMs = 15000): Promise<T> {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
