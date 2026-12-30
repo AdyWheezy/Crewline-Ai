@@ -818,9 +818,29 @@ test('named checks: agents propose, an owner approves, any agent runs them on a 
   assert.equal((await call(owner, 'POST', '/api/projects/app/checks', { name: 'Bad Name!', command: 'x' })).status, 400);
   assert.equal((await call(owner, 'POST', '/api/projects/app/checks', { name: 'fails', command: 'node -e "process.exit(3)"', timeoutMinutes: 99 })).data.check.timeoutMinutes, 20, 'at most 20 minutes');
   assert.match(await tool(pm, 'run_check').handler(ctx(pm), { name: 'fails' }), /failed \(exit code 3\)/, 'the PM can run checks too');
+  // A pass counts for everyone on the same commit; a failure is always run again.
+  const ran = async (name: string) => (await state()).messages.filter((m: any) => m.author === 'system' && m.text.includes(`ran the check \`${name}\``)).length;
+  const [readme, fails] = [await ran('readme'), await ran('fails')];
+  assert.match(await tool(pm, 'run_check').handler(ctx(pm), { name: 'readme' }), /passed\. .* ran it 1 min ago on this exact commit/);
+  assert.equal(await ran('readme'), readme, 'not run twice');
+  assert.match(await tool(pm, 'run_check').handler(ctx(pm), { name: 'readme', again: true }), /passed in \d+s/);
+  assert.equal(await ran('readme'), readme + 1, 'unless asked to');
+  await tool(coder, 'run_check').handler(ctx(coder), { name: 'fails' });
+  assert.equal(await ran('fails'), fails + 1);
   await assert.rejects(tool(coder, 'run_check').handler(ctx(coder), { name: 'nope' }), /no check called "nope"[^]*fails, readme/);
   await assert.rejects(tool(coder, 'run_check').handler(ctx(coder), { name: 'readme', branch: 'no-such-branch' }), /no branch "no-such-branch"/);
   assert.match(await tool(coder, 'list_checks').handler(ctx(coder), {}), /`fails`[^]*`readme`/);
+
+  // One that keeps hitting its limit isn't tried again as it is, until it is changed or someone asks for it.
+  const slowCheck = (await call(owner, 'POST', '/api/projects/app/checks', { name: 'slow', command: 'node -e "process.exit(0)"', timeoutMinutes: 5 })).data.check;
+  const hitLimit = () => server.runtime.store.audit(coder.id, 'check.run', 'app', 'slow on main: stopped after 5 minutes');
+  await hitLimit(); await hitLimit();
+  assert.equal(await server.runtime.store.checkStuck(slowCheck, 3), false, 'twice could be bad luck');
+  await hitLimit();
+  await assert.rejects(tool(coder, 'run_check').handler(ctx(coder), { name: 'slow' }), /was not run: it hit its 5-minute limit the last 3 times[^]*propose_check/);
+  assert.match(await tool(coder, 'list_checks').handler(ctx(coder), {}), /`slow`[^\n]*don't run it as it is/);
+  assert.match(await tool(coder, 'run_check').handler(ctx(coder), { name: 'slow', again: true }), /passed in \d+s/);
+  assert.equal(await server.runtime.store.checkStuck(slowCheck, 3), false, 'one that finished clears it');
 
   // The time limit stops a check and everything it started.
   const { runCommand } = await import('../server/checks.ts');
@@ -927,7 +947,16 @@ test('the Project Manager works on several projects at once, one run per project
   assert.equal(await rt.laneFor(fake('card:' + card.id, card.id), pm), 'pm:lna', "a card's thread is its project's lane");
   assert.equal(await rt.laneFor(fake('p:lnb'), pm), 'pm:lnb');
   assert.equal(await rt.laneFor(fake('c:general'), pm), 'pm:other');
-  assert.equal(await rt.laneFor(fake('p:lna'), scout), 'scout', 'other agents do one thing at a time');
+  // Other agents work on one thing at a time, and answer questions beside it, except where both would share a clone.
+  const pixel = (await rt.store.getAgent('pixel'))!, ops = (await rt.store.getAgent('devops'))!;
+  await rt.store.updateCard(card.id, { who: 'pixel' });
+  const work = { ...fake('card:' + card.id, card.id), kind: 'work' };
+  assert.equal(await rt.laneFor(work, pixel), 'pixel');
+  assert.equal(await rt.laneFor(fake('p:lna'), pixel), 'pixel:chat');
+  assert.equal(await rt.laneFor(fake('card:' + card.id, card.id), pixel), 'pixel', 'its own card: the same clone and session');
+  assert.equal(await rt.laneFor(fake('card:' + card.id, card.id), scout), 'scout:chat', "someone else's card");
+  assert.equal(await rt.laneFor(fake('p:lna'), ops), 'devops', 'Dev-Ops acts on machines one thing at a time');
+  await rt.store.updateCard(card.id, { who: null });
 
   // Two runs in one project never overlap; the other project's run doesn't wait for them.
   await call(owner, 'PATCH', '/api/settings', { maxConcurrent: 5 });

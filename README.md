@@ -18,6 +18,10 @@ A self-hosted workspace where you work with a team of AI agents. It's for one pe
 
 ![A project discussion: the Project Manager replies with a plan and agents post updates](docs/screenshots/discussion.png)
 
+**One place for what needs you.** Work to approve, commands, checks and access that agents asked for, across every project.
+
+![Waiting for you: finished work and a check that an agent wants to use, each with Approve](docs/screenshots/waiting.png)
+
 **Important changes wait for you.** The PM approves small, safe changes itself. Anything touching payments, security, migrations or deploy config is flagged, and you approve and merge it with one click.
 
 ![A card in review: Needs your approval, with Approve and merge and Request changes](docs/screenshots/review.png)
@@ -42,7 +46,7 @@ A self-hosted workspace where you work with a team of AI agents. It's for one pe
 
 ![An agent's profile: model, its last 7 days, instructions and recent runs](docs/screenshots/agent.png)
 
-**Dark or light.** Dark to start with; the sun at the top of the sidebar switches.
+**Dark or light.** Dark to start with; switch in the menu under your name.
 
 ![The board in the light look](docs/screenshots/board-light.png)
 
@@ -313,7 +317,7 @@ Locally, agents run as your own user, without the per-agent sandbox the Docker i
 ## How agents work
 
 - **Who wakes up.** A new thread in a project goes to the Project Manager. Mentioning an agent (`@Atlas`, `@ProjectManager`) goes to that agent. A message in a card's thread goes to the agent assigned to the card. A reply goes to the agent that last spoke in the thread.
-- **The queue.** At most a set number of runs go at once (3 by default), each with a time limit. You can change both in Settings, and stop any run from the card or the agent's profile. Each agent does one thing at a time, except the Project Manager, which works on several projects at once: one run per project (a review in one project doesn't hold up a check-in in another), plus one for conversations outside projects. Runs in the same project still wait their turn, in order.
+- **The queue.** At most a set number of runs go at once (3 by default), each with a time limit. You can change both in Settings, and stop any run from the card or the agent's profile. Each agent works on one thing at a time, and answers messages alongside it, so a question doesn't wait for a long task. The Project Manager also works on several projects at once: one run per project (a review in one project doesn't hold up a check-in in another), plus one for conversations outside projects. Runs in the same project still wait their turn, in order.
 - **What each agent can do.** Every agent gets Crewline's own tools: post messages, read the board and threads, create and update cards. Workers can also `submit_for_review`. Only the lead can `assign_and_start`, `approve_card`, `request_changes` and `flag_for_human`. No agent can move a card to Done itself. Agents that write code also get Claude Code's file and shell tools inside their own clone. The lead and other agents get read-only access to the code.
 - **Your team.** Add, edit, pause or remove agents from the sidebar and their profiles: name, role, model, instructions, whether they write code, and how many turns a run may take. New agents report to the Project Manager.
 
@@ -367,7 +371,7 @@ Coding agents run Claude Code in "don't ask" mode: it refuses shell commands it 
 
 ### A browser for agents
 
-The Docker image includes Chromium, and every agent run gets a headless browser through [Playwright MCP](https://github.com/microsoft/playwright-mcp) (the `browser_*` tools). Agents use it to open pages or local files (a mockup in their card folder, through `file://`), click, type, read the console and take screenshots, which they see as images. It runs as the agent's own system user, so it can open only what that agent could already read. The browser profile is kept in memory, and screenshots go to the agent's home, not into the clone. Each agent has its own temp folder (`TMPDIR`), so no agent's browser files get in another's way. An agent that reviews a card without working on it, such as the Project Manager, gets a read-only checkout of the card's branch, so it can open the submitted work itself. To use a different browser, set `CREWLINE_BROWSER` to its path; set it to `off` to turn the browser off. Outside Docker, the browser is turned on when Chromium or Chrome is found in `/usr/bin`.
+The Docker image includes Chromium, and every agent run gets a headless browser through [Playwright MCP](https://github.com/microsoft/playwright-mcp) (the `browser_*` tools). Agents use it to open pages or local files (a mockup in their card folder, through `file://`), click, type, read the console and take screenshots, which they see as images. It runs as the agent's own system user, so it can open only what that agent could already read. The browser profile is kept in memory, and screenshots go to the agent's home, not into the clone. Each agent has its own temp folder (`TMPDIR`), so no agent's browser files get in another's way. An agent that reviews a card without working on it, such as the Project Manager, gets a read-only checkout of the card's branch, so it can open the submitted work itself. A page left open costs nothing: the browser is paused 20 seconds after the agent last used it and woken by the next call, and it runs at a lower priority than Crewline itself. To use a different browser, set `CREWLINE_BROWSER` to its path; set it to `off` to turn the browser off. Outside Docker, the browser is turned on when Chromium or Chrome is found in `/usr/bin`.
 
 ### Watching agents work
 
@@ -386,7 +390,7 @@ Agents that write code keep a short checklist on their card. The board shows it 
 
 Figures start from when this version is installed. Simulated agents use no tokens. The cost shown is what the same tokens would cost at API prices; on a Claude subscription you aren't billed that.
 
-Other keys: `B` or `K` board, `D` discussion, `N` new card. The sun or moon at the top of the sidebar switches between the dark and light look.
+Other keys: `W` what's waiting for you, `B` or `K` board, `D` discussion, `N` new card. The menu under your name switches between the dark and light look.
 
 ### Work that carries on
 
@@ -403,6 +407,12 @@ Other keys: `B` or `K` board, `D` discussion, `N` new card. The sun or moon at t
 ### Finding your way
 
 A new workspace shows a short **Getting started** list in the sidebar: connect Claude, create a project, link a repository, ask for something, approve the result. Each step is ticked when the workspace shows it's done, and the list can be hidden. **Ctrl K** (⌘ K on a Mac) opens a search box that jumps to any project, card, agent, page or action.
+
+**Waiting for you** (press `W`) gathers everything that stops until you decide, from every project: cards that need approval, commands for your machines, checks agents proposed, and shell access they asked for. You can approve or decline each one there.
+
+Every page, card and thread has its own address, so the back button works and you can keep a link to a card (the link button at the top of it). If you are signed out, it opens the card after you sign in.
+
+Messages show lists, tables, headings, links and code. Long ones in a discussion are folded; **Show more** opens them.
 
 ### Skills: design and other know-how for agents
 
@@ -422,6 +432,8 @@ Every project with a repository tests work the same way, through **named checks*
 - **Running.** Any agent runs a check by name with `run_check`, on the default branch or on a card's branch (`crewline/CARD-ID`). Each run gets a fresh, throwaway copy of that branch, runs as a system user of its own (never an agent's, since the branch may hold code from a remote agent or anyone who can push) with no secrets, and is deleted afterwards, along with anything it left running. The result (passed, failed with its exit code, or stopped at the time limit, plus the end of the output) is posted in the thread. Agents can't change a check's command, so this needs no shell access and no approval per run.
 - **Proposing.** When an agent needs a check that doesn't exist, it proposes one with `propose_check`. You get a notification and approve or decline it in the project's settings, under **Checks**, where you can also add, edit or remove checks directly. From then on, every agent can run it.
 - **The first checks.** When a project has a repository and no checks, the Project Manager is asked, once, to read how the repository is tested and built (its scripts, CI workflows and README) and to propose checks. This happens automatically for every project, including new ones. You just approve them.
+- **Not twice.** A check that passed counts for everyone on that exact commit for 12 hours, so the author and the reviewer don't both run it. A failure is always run again. Only half as many checks run at once as the machine has cores; the rest wait their turn, and the wait doesn't count against the agent's time limit.
+- **Too slow.** A check that hits its time limit three times in a row isn't run again as it is. Agents are told to propose smaller checks that split it.
 - **The rules.** Every agent's instructions say never to report a pass or fail it didn't see, and every task in a project lists its checks.
 - **Machine.** The image includes Node, Python 3 with pytest and venv, git, a C compiler, and headless Chromium and Firefox. If a check needs more, add it to the Dockerfile.
 

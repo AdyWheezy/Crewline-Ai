@@ -18,6 +18,9 @@ services:
       - DAC_OVERRIDE
       - FOWNER
       - KILL
+    # Agents leave behind processes nobody waits for (browsers, test servers). init clears them up; without it
+    # they pile up until the limit below is reached and nothing new can start.
+    init: true
     pids_limit: 2048
     environment:
       PGHOST: db

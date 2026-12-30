@@ -10,6 +10,7 @@ import { HttpError, agentByHandle, handleOf, roleIn } from './store.ts';
 import { MODELS } from './models.ts';
 import { can } from './rbac.ts';
 import { Checks } from './checks.ts';
+import { idleBrowsers } from './idleBrowser.ts';
 import { Skills } from './skills.ts';
 import type { RunSkill } from './skills.ts';
 import type { Permission } from './rbac.ts';
@@ -27,7 +28,7 @@ export const MAX_AGENTS = 12;
 type AgentFields = { name: string; role: string; model: string; instructions: string; canCode: boolean };
 
 /** lane: runs in the same lane never overlap (see laneFor). */
-type Active = { agentId: string; lane: string; controller: AbortController; timer: NodeJS.Timeout; stopReason: string | null; minutes: number; timedOut: boolean };
+type Active = { agentId: string; lane: string; controller: AbortController; timer: NodeJS.Timeout; stopReason: string | null; minutes: number; timedOut: boolean; expire: () => void; deadline: number };
 /** disposable: a throwaway test copy, deleted when the run ends. */
 type Workspace = { cwd: string; canWrite: boolean; note: string; disposable?: boolean };
 export type Target = { scope: string; parent: number | null };
@@ -112,6 +113,25 @@ export class Runtime {
   /** Aborted when this run is stopped, so long commands it started (checks) stop too. */
   signalFor(runId: number): AbortSignal | null {
     return this.active.get(runId)?.controller.signal ?? null;
+  }
+
+  /** Gives a run back time it spent waiting for something that wasn't its own work (a free slot for a check). */
+  extend(runId: number, ms: number): void {
+    const a = this.active.get(runId);
+    if (!a || a.timedOut || ms <= 0) return;
+    clearTimeout(a.timer);
+    a.deadline += ms;
+    a.timer = setTimeout(a.expire, Math.max(0, a.deadline - Date.now()));
+  }
+
+  /** What else this agent is doing right now, for a conversation that runs beside its work. */
+  private async alsoDoing(run: Run): Promise<string> {
+    for (const [id, a] of this.active) {
+      if (id === run.id || a.agentId !== run.agentId) continue;
+      const other = await this.store.getRun(id);
+      if (other) return other.cardId ? `card ${other.cardId}` : 'something else';
+    }
+    return '';
   }
 
   /** A project with the GitHub token git should use for it. Tokens stay on the server. */
@@ -316,9 +336,17 @@ export class Runtime {
    * once, one run per project: its runs in a project change that project's board, so two at once could both start
    * the same card, but different projects don't touch each other. Its conversations outside projects (channels,
    * direct messages) share one more lane.
+   *
+   * Other agents answer questions while they work: a conversation has its own throwaway copy and its own session, so
+   * nobody waits half an hour for a reply. Not in the thread of a card the agent is working on, where both would use
+   * the same clone and session, and not for Dev-Ops, which acts on machines one thing at a time.
    */
   async laneFor(run: Run, agent: Agent): Promise<string> {
-    if (!agent.isLead) return agent.id;
+    if (!agent.isLead) {
+      if (run.kind !== 'chat' || agent.isOps || agent.isRemote) return agent.id;
+      const own = run.cardId ? (await this.store.getCard(run.cardId))?.who === agent.id : false;
+      return own ? agent.id : `${agent.id}:chat`;
+    }
     const project = await this.projectFor(run).catch(() => null);
     return `${agent.id}:${project ? project.id : 'other'}`;
   }
@@ -326,11 +354,12 @@ export class Runtime {
   private start(run: Run, agent: Agent, settings: Settings, lane: string): void {
     const controller = new AbortController();
     const minutes = agent.isOps && run.kind === 'verify' ? Math.min(settings.runTimeoutMinutes, this.verifyTimeBoxMinutes) : settings.runTimeoutMinutes;
-    const active: Active = { agentId: agent.id, lane, controller, stopReason: null, minutes, timedOut: false, timer: setTimeout(() => {
+    const expire = () => {
       active.timedOut = true;
       active.stopReason = `Stopped after the ${minutes}-minute time limit.`;
       controller.abort();
-    }, minutes * 60_000) };
+    };
+    const active: Active = { agentId: agent.id, lane, controller, stopReason: null, minutes, timedOut: false, expire, deadline: Date.now() + minutes * 60_000, timer: setTimeout(expire, minutes * 60_000) };
     this.active.set(run.id, active);
     this.execute(run, agent, active)
       .catch((err) => console.error('agent run error:', err))
@@ -339,7 +368,11 @@ export class Runtime {
         const last = ![...this.active.entries()].some(([id, a]) => id !== run.id && a.agentId === agent.id);
         // With no other run, anything still running as the agent's user was left behind by this one. This run stays
         // in the active list until that's done, so no new run of the agent starts and gets caught by it.
-        if (last) await this.git.sandbox.stopProcesses(agent).catch(() => {});
+        if (last) {
+          await this.git.sandbox.stopProcesses(agent).catch(() => {});
+          const who = this.git.sandbox.identityFor(agent);
+          if (who) idleBrowsers.forget(who.uid);
+        }
         this.active.delete(run.id);
         this.asks.delete(run.id);
         if (![...this.active.values()].some((a) => a.agentId === agent.id)) {
@@ -353,7 +386,9 @@ export class Runtime {
     const settings = await this.store.settings();
     const model = agent.model || settings.defaultModel;
     await this.store.updateRun(run.id, { status: 'running', started: true, model });
-    await this.store.updateAgent(agent.id, { status: 'working', task: run.cardId });
+    // An answer given beside other work doesn't change what the agent is shown working on.
+    const beside = [...this.active.entries()].some(([id, a]) => id !== run.id && a.agentId === agent.id);
+    await this.store.updateAgent(agent.id, beside ? { status: 'working' } : { status: 'working', task: run.cardId });
     const target: Target = { scope: run.scope, parent: run.parent };
     let workspace: Workspace | null = null;
     try {
@@ -600,6 +635,8 @@ export class Runtime {
     }
     if (project?.repoUrl && !agent.isRemote) parts.push(await this.checks.describe(project));
     parts.push(`# Workspace\n${workspace.note}`);
+    const busy = run.kind === 'chat' && !agent.isLead ? await this.alsoDoing(run) : '';
+    if (busy) parts.push(`# You are also working\nAnother run of yours is on ${busy} right now and carries on by itself. Only answer here; don't start, repeat or change that work.`);
     if (run.cardId) {
       const card = await this.store.getCard(run.cardId);
       if (card) {
@@ -1437,6 +1474,6 @@ function checkAgentFields(f: AgentFields): void {
   if (!f.name.trim() || f.name.length > 40) throw new HttpError(400, 'Give the agent a name of up to 40 characters.');
   if (!/^[A-Za-z]/.test(f.name.trim())) throw new HttpError(400, "Start the agent's name with a letter, so it can be @mentioned.");
   if (!f.role.trim() || f.role.length > 60) throw new HttpError(400, "Describe the agent's role in up to 60 characters.");
-  if (!MODEL_ID.test(f.model)) throw new HttpError(400, 'Enter a model id like claude-sonnet-5-5.');
+  if (!MODEL_ID.test(f.model)) throw new HttpError(400, 'Enter a model id like claude-sonnet-5-6.');
   if (f.instructions.length > 8000) throw new HttpError(400, 'Keep instructions under 8,000 characters.');
 }

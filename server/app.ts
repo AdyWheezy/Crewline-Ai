@@ -414,12 +414,12 @@ export async function buildApp(cfg: Config): Promise<App> {
     }
     if (typeof body.defaultModel === 'string') {
       const m = body.defaultModel.trim();
-      if (!/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{1,79}$/.test(m)) throw new HttpError(400, 'Enter a model id like claude-sonnet-5-5.');
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{1,79}$/.test(m)) throw new HttpError(400, 'Enter a model id like claude-sonnet-5-6.');
       patch.defaultModel = m;
     }
     if (typeof body.fallbackModel === 'string') {
       const m = body.fallbackModel.trim();
-      if (m && !/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{1,79}$/.test(m)) throw new HttpError(400, 'Enter a model id like claude-sonnet-5-5, or leave it empty.');
+      if (m && !/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{1,79}$/.test(m)) throw new HttpError(400, 'Enter a model id like claude-sonnet-5-6, or leave it empty.');
       patch.fallbackModel = m;
     }
     if (typeof body.teamInstructions === 'string') patch.teamInstructions = body.teamInstructions.trim().slice(0, 6000);

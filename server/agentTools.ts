@@ -355,10 +355,11 @@ export const TOOLS: ToolDef[] = [
     shape: {
       name: z.string().describe('The check name, like unit-tests'),
       branch: z.string().optional().describe("The branch to check: the default branch (left out), or a card's branch like crewline/WEB-22 once its work is submitted"),
+      again: z.boolean().optional().describe('Run it even if it already passed on this exact commit, or keeps hitting its time limit. Leave out normally.'),
       project_key: z.string().optional().describe('The project key, like WEB. Leave out on a card or in a project thread.'),
     },
     who: 'local',
-    handler: async (ctx, a) => { await scopedProject(ctx, a.project_key); return ctx.runtime.checks.run(ctx.agent, ctx.run, a.project_key, a.name, a.branch); },
+    handler: async (ctx, a) => { await scopedProject(ctx, a.project_key); return ctx.runtime.checks.run(ctx.agent, ctx.run, a.project_key, a.name, a.branch, a.again === true); },
   },
   {
     name: 'list_checks',

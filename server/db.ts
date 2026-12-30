@@ -511,6 +511,14 @@ const MIGRATIONS: string[] = [
   alter table projects add column skills_off jsonb not null default '[]';
   alter table skills add column everyone boolean not null default false;
   `,
+  // Agents and settings on Opus 5.5 or Sonnet 5.5 move to 5.6: the same price, and newer.
+  // Any other model someone chose stays.
+  `
+  update agents set model = 'claude-opus-5-6' where model = 'claude-opus-5-5';
+  update agents set model = 'claude-sonnet-5-6' where model = 'claude-sonnet-5-5';
+  update settings set value = '"claude-opus-5-6"' where key in ('defaultModel', 'fallbackModel') and value = '"claude-opus-5-5"';
+  update settings set value = '"claude-sonnet-5-6"' where key in ('defaultModel', 'fallbackModel') and value = '"claude-sonnet-5-5"';
+  `,
 ];
 
 export async function migrate(db: Db): Promise<void> {
@@ -549,14 +557,14 @@ Keep the owner informed with brief updates. Don't narrate every step.`;
 const WORKER = (focus: string) => `You are part of an AI team led by the Project Manager, who assigns you cards and reviews your work. ${focus}`;
 
 const TEAM: AgentSeed[] = [
-  { id: LEAD_ID, name: 'Project Manager', initials: 'PM', role: 'Lead agent', model: 'claude-opus-5-5', isLead: true, canCode: false, instructions: LEAD_INSTRUCTIONS },
-  { id: 'atlas', name: 'Atlas', initials: 'AT', role: 'Backend agent', model: 'claude-opus-5-5', isLead: false, canCode: true,
+  { id: LEAD_ID, name: 'Project Manager', initials: 'PM', role: 'Lead agent', model: 'claude-opus-5-6', isLead: true, canCode: false, instructions: LEAD_INSTRUCTIONS },
+  { id: 'atlas', name: 'Atlas', initials: 'AT', role: 'Backend agent', model: 'claude-opus-5-6', isLead: false, canCode: true,
     instructions: WORKER('You focus on server code, APIs, databases and infrastructure. Favor small, well-tested changes.') },
-  { id: 'pixel', name: 'Pixel', initials: 'PX', role: 'Frontend agent', model: 'claude-sonnet-5-5', isLead: false, canCode: true,
+  { id: 'pixel', name: 'Pixel', initials: 'PX', role: 'Frontend agent', model: 'claude-sonnet-5-6', isLead: false, canCode: true,
     instructions: WORKER('You focus on user interfaces: markup, styles and client code. Keep the existing design language and check your work at phone and desktop widths where you can.') },
-  { id: 'scout', name: 'Scout', initials: 'SC', role: 'QA agent', model: 'claude-sonnet-5-5', isLead: false, canCode: true,
+  { id: 'scout', name: 'Scout', initials: 'SC', role: 'QA agent', model: 'claude-sonnet-5-6', isLead: false, canCode: true,
     instructions: WORKER('You focus on testing: writing and fixing automated tests, reproducing bugs and checking that changes do what they claim.') },
-  { id: 'quill', name: 'Quill', initials: 'QL', role: 'Docs agent', model: 'claude-sonnet-5-5', isLead: false, canCode: true,
+  { id: 'quill', name: 'Quill', initials: 'QL', role: 'Docs agent', model: 'claude-sonnet-5-6', isLead: false, canCode: true,
     instructions: WORKER('You focus on documentation: READMEs, guides, code comments and changelogs. Write plainly and keep docs in step with the code.') },
 ];
 
@@ -583,7 +591,7 @@ export const DEFAULT_SETTINGS = {
   opsAutoRun: true,
   archiveDoneAfterDays: 7,
   runTimeoutMinutes: 30,
-  defaultModel: 'claude-sonnet-5-5',
+  defaultModel: 'claude-sonnet-5-6',
   /** A run cut off by a restart goes back in the queue and continues, instead of failing. */
   resumeAfterRestart: true,
   /** The model a run carries on with when its own reaches a usage limit. Empty: the run stops there. */
@@ -614,7 +622,7 @@ export async function seed(db: Db): Promise<void> {
   if (!(await db.query('select 1 from agents where is_ops')).length) {
     await db.query(
       `insert into agents (id, name, initials, role, model, instructions, is_ops, can_code, reports_to, sort)
-       values ('devops', 'Dev-Ops', 'DO', 'Dev-Ops agent', 'claude-opus-5-5', $1, true, false, null, 100)
+       values ('devops', 'Dev-Ops', 'DO', 'Dev-Ops agent', 'claude-opus-5-6', $1, true, false, null, 100)
        on conflict (id) do nothing`,
       [OPS_INSTRUCTIONS],
     );

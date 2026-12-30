@@ -34,6 +34,15 @@ Object.assign(I, {
   moon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>',
   clock: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
 });
+/** The rest of the icon set: one size and one line weight. */
+const icon = (d, size = 16) => `<svg class="i" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+Object.assign(I, {
+  plus: icon('<path d="M12 5v14M5 12h14"/>'), check: icon('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 12), hash: icon('<path d="M9 4L7 20M17 4l-2 16M4 9h16M4 15h16"/>', 14),
+  search: icon('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>', 15), inbox: icon('<path d="M4 13l2.5-8h11L20 13v6H4z"/><path d="M4 13h5l1 2.5h4l1-2.5h5"/>'),
+  updown: icon('<path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4"/>', 14), link: icon('<path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1"/>'),
+  skill: icon('<path d="M12 4l2.3 5.2L20 10l-4.2 3.8L17 19.5 12 16.5 7 19.5l1.2-5.7L4 10l5.7-.8z"/>'), people: icon('<circle cx="9" cy="8.5" r="3.5"/><path d="M3 19.5c.5-3.5 2.8-5.5 6-5.5s5.5 2 6 5.5M16 5.5a3.5 3.5 0 0 1 0 6M18 14.5c1.7.8 2.7 2.5 3 5"/>'),
+  machine: icon('<rect x="4" y="4.5" width="16" height="6" rx="1.5"/><rect x="4" y="13.5" width="16" height="6" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/>'), out: icon('<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>'),
+});
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const later = (ms, fn) => setTimeout(fn, ms);
@@ -45,6 +54,15 @@ function fmtTime(ts) {
   if (ts >= sod) return t;
   if (ts >= sod - 86400000) return 'Yesterday ' + t;
   return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ' ' + t;
+}
+const fmtClock = (ts) => (ts ? new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '');
+const dayOf = (ts) => new Date(ts).toDateString();
+/** The heading above a day's threads. */
+function fmtDay(ts) {
+  const d = new Date(ts), now = new Date(), yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (dayOf(d) === dayOf(now)) return 'Today';
+  if (dayOf(d) === dayOf(yesterday)) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
 }
 /** Always the date and the time, with the year when it isn't this year. */
 function fmtStamp(ts) {
@@ -68,12 +86,17 @@ let online = new Set();
 let connected = false;
 const auth = { view: 'login', setup: false, reset: '', err: '', busy: false, vals: {} };
 const ui = { opsMsg: {}, pickAgents: new Set(), checksMsg: null, activity: { data: null, err: '' }, drawer: null, drafts: {}, pick: {}, sideOpen: false, adding: false, dragging: null, pending: false, keyTouched: false, formErr: '', armed: null, diff: null, repoMsg: null, onlyWorking: false, usage: { days: 7, data: null, err: '', loading: false, at: 0 }, week: { data: null, loading: false, at: 0 }, chartTable: {}, feedShow: {} };
+ui.unfolded = new Set(); ui.meMenu = false;
 let view = { kind: 'auto' };
 try { const v = JSON.parse(localStorage.getItem('crewline-view') || 'null'); if (v && v.kind) view = v; } catch (e) {}
 /** Dark unless this browser was switched to light. */
+function flipTheme() { theme = theme === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('crewline-theme', theme); } catch (_) {} document.documentElement.classList.add('still'); applyTheme(); render(); later(60, () => document.documentElement.classList.remove('still')); }
 let theme = 'dark';
 try { if (localStorage.getItem('crewline-theme') === 'light') theme = 'light'; } catch (e) {}
-function applyTheme() { document.documentElement.dataset.theme = theme; }
+function applyTheme() {
+  document.documentElement.dataset.theme = theme;
+  const bar = document.querySelector('meta[name="theme-color"]'); if (bar) bar.content = theme === 'dark' ? '#111317' : '#EBEDF1';
+}
 applyTheme();
 function saveView() { try { localStorage.setItem('crewline-view', JSON.stringify(view)); } catch (e) {} }
 const isOwner = () => ME && ME === D.ownerId;
@@ -281,15 +304,60 @@ function avatar(m, size, btn) {
   if (btn) return `<button class="${cls}"${st} data-member="${esc(m.id)}" title="${esc(m.full)}" aria-label="${esc(m.full)}">${inner}</button>`;
   return `<span class="${cls}"${st} aria-hidden="true">${inner}</span>`;
 }
+/** Text on one or more lines: code, links, bold, italics, mentions and card ids. What is inside code or a link is left alone. */
 function fmt(t) {
-  let h = esc(t);
-  h = h.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  const kept = [], keep = (h) => '\u0001' + (kept.push(h) - 1) + '\u0002';
+  const link = (url, label) => keep(`<a class="md-a" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+  let h = esc(String(t == null ? '' : t).replace(/[\u0001\u0002]/g, ''));
+  h = h.replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${c}</code>`));
+  h = h.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\u0001\u0002]+)\)/g, (_, label, url) => link(url, label));
+  h = h.replace(/https?:\/\/(?:(?!&quot;|&#39;|&lt;|&gt;)[^\s\u0001\u0002])+/g, (url) => { const tail = (/[.,;:!?)\]*]+$/.exec(url) || [''])[0], u = url.slice(0, url.length - tail.length); return link(u, u) + tail; });
+  h = h.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[\s(])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?=[\s).,;:!?]|$)/gm, '$1<em>$2</em>');
   h = h.replace(/@\{([^}\s]+)\}|@([A-Za-z][A-Za-z0-9-]*)/g, (s, hid, an) => {
     if (hid) { const m = person(hid); return `<button class="mention human${hid === ME ? ' me' : ''}" data-member="${esc(hid)}">@${esc(m.name)}</button>`; }
     const a = agentByHandle(an); return a ? `<button class="mention agent" data-member="${esc(a.id)}">@${esc(a.name)}</button>` : s;
   });
   h = h.replace(/\b[A-Z]{2,5}-\d+\b/g, (s) => (D.cards[s] ? `<button class="ref" data-open-card="${s}">${s}</button>` : s));
-  return h.replace(/\n/g, '<br>');
+  return h.replace(/\n/g, '<br>').replace(/\u0001(\d+)\u0002/g, (_, i) => kept[i].replace(/\u0001(\d+)\u0002/g, (_, j) => kept[j]));
+}
+/** A whole message: paragraphs, lists, headings, tables, quotes and code blocks. */
+function fmtBlock(t) {
+  let out = '';
+  String(t == null ? '' : t).split(/^[ \t]*```[^\n]*$/m).forEach((part, i) => { out += i % 2 ? `<pre class="md-code" tabindex="0">${esc(part.replace(/^\n|\n$/g, ''))}</pre>` : fmtLines(part); });
+  return out;
+}
+const LINE_KINDS = [['ul', /^\s*[-*+•]\s+(.*)$/], ['ol', /^\s*(?:\d+)[.)]\s+(.*)$/], ['q', /^\s*>\s?(.*)$/], ['h', /^\s*#{1,6}\s+(.*)$/], ['t', /^\s*(\|.*\|)\s*$/]];
+function fmtLines(text) {
+  let out = '', kind = '', rows = [], start = 1;
+  const cells = (r) => r.trim().slice(1, -1).split('|').map((c) => fmt(c.trim()));
+  const flush = () => {
+    if (!rows.length) return;
+    if (kind === 'ul') out += `<ul class="md-l">${rows.map((r) => `<li>${fmt(r)}</li>`).join('')}</ul>`;
+    else if (kind === 'ol') out += `<ol class="md-l"${start > 1 ? ` start="${start}"` : ''}>${rows.map((r) => `<li>${fmt(r)}</li>`).join('')}</ol>`;
+    else if (kind === 'q') out += `<blockquote class="md-q">${fmt(rows.join('\n'))}</blockquote>`;
+    else if (kind === 'h') out += rows.map((r) => `<p class="md-h">${fmt(r)}</p>`).join('');
+    else if (kind === 't' && rows.length > 1 && /^[\s|:-]+$/.test(rows[1])) out += `<div class="md-t"><table><thead><tr>${cells(rows[0]).map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.slice(2).map((r) => `<tr>${cells(r).map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    else out += `<p class="md-p">${fmt(rows.join('\n'))}</p>`;
+    rows = [];
+  };
+  for (const line of text.split('\n')) {
+    if (!line.trim()) { flush(); kind = ''; continue; }
+    const hit = LINE_KINDS.map(([k, re]) => [k, re.exec(line)]).find(([, m]) => m);
+    // An indented line under a list item belongs to that item.
+    if (!hit && (kind === 'ul' || kind === 'ol') && /^\s{2,}/.test(line)) { rows[rows.length - 1] += '\n' + line.trim(); continue; }
+    const k = hit ? hit[0] : 'p';
+    if (k !== kind) { flush(); kind = k; if (k === 'ol') start = parseInt(line.trim(), 10) || 1; }
+    rows.push(hit ? hit[1][1] : line);
+  }
+  flush();
+  return out;
+}
+/** A message's text. In a discussion, a long one is folded until someone opens it. */
+function msgBody(m, folds) {
+  const lines = m.text.split('\n').length, long = folds && (m.text.length > 900 || lines > 14);
+  if (!long) return `<div class="msg-text">${fmtBlock(m.text)}</div>`;
+  const open = ui.unfolded.has(m.id);
+  return `<div class="msg-text${open ? '' : ' clip'}">${fmtBlock(m.text)}</div><button class="msg-more" data-act="unfold" data-id="${m.id}" aria-expanded="${open}">${open ? 'Show less' : 'Show more'}</button>`;
 }
 function typingHTML(key) {
   const runs = busyIn(key); if (!runs.length) return '';
@@ -324,7 +392,7 @@ async function deleteCard(id) {
   render();
 }
 function msgHTML(m, withThread) {
-  if (m.author === 'system') return `<div class="sys" data-k="m${m.id}"><span>${fmt(m.text)}</span><span class="time">${esc(fmtTime(m.ts))}</span>${delMsgBtn(m)}</div>`;
+  if (m.author === 'system') return `<div class="sys" data-k="m${m.id}"><span>${fmt(m.text)}</span><span class="time" title="${esc(fmtStamp(m.ts))}">${esc(withThread ? fmtClock(m.ts) : fmtTime(m.ts))}</span>${delMsgBtn(m)}</div>`;
   const a = person(m.author);
   let sum = '';
   if (withThread) {
@@ -334,7 +402,7 @@ function msgHTML(m, withThread) {
       sum = `<button class="thread-sum" data-thread="${m.id}"><span class="mini-stack">${who.map((id) => avatar(person(id), 'sm')).join('')}</span><span>${reps.length} ${reps.length === 1 ? 'reply' : 'replies'}</span>${busy.length ? `<span class="agent-busy">${esc(uniq(busy).join(', '))} working…</span>` : (reps.length ? `<span class="muted">Last reply ${esc(fmtTime(reps[reps.length - 1].ts))}</span>` : '')}</button>`;
     }
   }
-  return `<article class="msg ${a.kind}${m.pending ? ' pending' : ''}" data-k="m${SENT.get(m.id) || m.id}">${avatar(a, '', true)}<div class="msg-body"><div class="msg-head"><button class="who" data-member="${esc(a.id)}">${esc(a.full)}${a.id === ME ? ' (you)' : ''}</button>${a.kind === 'agent' ? `<span class="chip-agent">${a.isLead ? 'Lead' : a.isRemote ? 'Remote' : 'Agent'}</span>` : ''}<span class="time">${esc(fmtTime(m.ts))}</span></div><div class="msg-text">${fmt(m.text)}</div>${sum}</div><div class="msg-acts">${withThread ? `<button class="msg-act" data-thread="${m.id}">Reply</button>` : ''}${delMsgBtn(m)}</div></article>`;
+  return `<article class="msg ${a.kind}${m.pending ? ' pending' : ''}" data-k="m${SENT.get(m.id) || m.id}">${avatar(a, '', true)}<div class="msg-body"><div class="msg-head"><button class="who" data-member="${esc(a.id)}">${esc(a.full)}${a.id === ME ? ' (you)' : ''}</button>${a.kind === 'agent' ? `<span class="chip-agent${a.isLead || a.isRemote ? '' : ' visually-hidden'}">${a.isLead ? 'Lead agent' : a.isRemote ? 'Remote agent' : 'Agent'}</span>` : ''}<span class="time" title="${esc(fmtStamp(m.ts))}">${esc(withThread ? fmtClock(m.ts) : fmtTime(m.ts))}</span></div>${msgBody(m, withThread)}${sum}</div><div class="msg-acts">${withThread ? `<button class="msg-act" data-thread="${m.id}">Reply</button>` : ''}${delMsgBtn(m)}</div></article>`;
 }
 const ckey = (tgt) => (tgt.parent ? 't:' + tgt.parent : tgt.scope);
 const cid = (key) => 'cmp-' + key.replace(/[^a-z0-9]/gi, '_');
@@ -380,7 +448,8 @@ async function submitAuth() {
     if (auth.view === 'reset') await api('POST', '/api/auth/reset', { token: auth.reset, password: auth.vals.password || '' });
     else await api('POST', reg ? '/api/auth/register' : '/api/auth/login', auth.vals);
     auth.vals = {};
-    if (location.search || location.hash) history.replaceState(null, '', location.pathname);
+    // A sign-in code leaves the address; a link to a card someone was sent stays, and opens now.
+    if (location.search || location.hash) history.replaceState(null, '', location.pathname + (readRoute(location.hash) ? location.hash : ''));
     await enter();
   } catch (e) {
     auth.err = e.message;
@@ -406,35 +475,38 @@ function agentLine(a) {
   return ['idle', 'Free'];
 }
 function renderSide() {
-  const ags = agentList(), lead = leadAgent();
+  const ags = agentList(), waiting = asksCount();
   const running = [...D.runs.values()].filter((r) => r.status === 'running').length;
-  let h = `<div class="ws"><div class="ws-mark" aria-hidden="true"></div><div><div class="ws-name">Crewline</div><div class="ws-sub">${ags.length} agents${running ? ` · ${running} running` : ''}</div></div><button class="bell theme-btn" data-act="theme" aria-label="Switch to the ${theme === 'dark' ? 'light' : 'dark'} theme" title="${theme === 'dark' ? 'Light' : 'Dark'} theme">${theme === 'dark' ? I.sun : I.moon}</button>${bellHTML()}</div><div class="side-scroll" data-scroll="side">`;
+  let h = `<div class="ws"><div class="ws-mark" aria-hidden="true"></div><div class="ws-name">Crewline</div>${bellHTML()}</div>
+    <div class="side-top"><button class="side-search" data-act="search">${I.search}<span>Search</span><kbd>${MODK} K</kbd></button>${canDo('workspace.write') && projectList().length ? `<button class="new-btn" data-act="new-card" aria-label="New card" title="New card (N)">${I.plus}</button>` : ''}</div><div class="side-scroll" data-scroll="side">`;
   h += sideTopHTML();
-  h += `<div class="nav-h"><span>Workspace</span></div><button class="nav${view.kind === 'agents' ? ' active' : ''}" data-nav="agents"><span class="nav-ico">${I.term}</span><span class="nav-label">Agents</span>${running ? `<span class="nav-live" title="${running} running">${running}</span>` : ''}<kbd class="nav-kbd">A</kbd></button>${canDo('settings.manage') ? `<button class="nav${view.kind === 'usage' ? ' active' : ''}" data-nav="usage"><span class="nav-ico">${I.chart}</span><span class="nav-label">Analytics</span><kbd class="nav-kbd">U</kbd></button>` : ''}`;
-  if (D.agentMode !== 'claude') h += `<div class="mode-note">Agents are simulated. ${canDo('settings.manage') ? 'Add your Claude Code token to run them for real.' : ''}</div>`;
-  h += `<div class="nav-h"><span>Projects</span>${canDo('workspace.write') ? '<button class="nav-add" data-nav="new-project" aria-label="New project" title="New project">+</button>' : ''}</div>`;
+  const page = (kind, ico, label, extra, key) => `<button class="nav${view.kind === kind ? ' active' : ''}" data-nav="${kind}"${view.kind === kind ? ' aria-current="page"' : ''}><span class="nav-ico">${ico}</span><span class="nav-label">${label}</span><kbd class="nav-kbd">${key}</kbd>${extra}</button>`;
+  if (canDecide()) h += page('inbox', I.inbox, 'Waiting for you', waiting ? `<span class="badge">${waiting}</span>` : '', 'W');
+  h += page('agents', I.term, 'Agents', running ? `<span class="nav-live" title="${running} running">${running}</span>` : '', 'A');
+  if (canDo('settings.manage')) h += page('usage', I.chart, 'Analytics', '', 'U');
+  if (D.agentMode !== 'claude' && !guideOn()) h += `<div class="mode-note">Agents are simulated. ${canDo('settings.manage') ? 'Settings shows how to run them for real.' : ''}</div>`;
+  h += `<div class="nav-h"><span>Projects</span>${canDo('workspace.write') ? `<button class="nav-add" data-nav="new-project" aria-label="New project" title="New project">${I.plus}</button>` : ''}</div>`;
   const pl = projectList();
   if (!pl.length) h += `<div class="nav-empty">No projects yet</div>`;
   pl.forEach((p) => {
     const n = Object.values(D.cards).filter((c) => c.p === p.id && c.needsHuman && c.col !== 'done').length;
-    h += `<button class="nav${view.kind === 'project' && view.id === p.id ? ' active' : ''}" data-nav="project:${esc(p.id)}"><span class="nav-key">${esc(p.key)}</span><span class="nav-label">${esc(p.name)}</span>${pingHTML('p:' + p.id)}${n ? `<span class="badge" title="${n} waiting for your approval">${n}</span>` : ''}</button>`;
+    h += `<button class="nav${view.kind === 'project' && view.id === p.id ? ' active' : ''}" data-nav="project:${esc(p.id)}"><span class="nav-label">${esc(p.name)}</span><span class="nav-key">${esc(p.key)}</span>${pingHTML('p:' + p.id)}${n ? `<span class="badge" title="${n} waiting for your approval">${n}</span>` : ''}</button>`;
   });
-  h += `<div class="nav-h"><span>Channels</span>${canDo('workspace.write') ? '<button class="nav-add" data-nav="new-channel" aria-label="New channel" title="New channel">+</button>' : ''}</div>`;
-  channelList().forEach((c) => { h += `<button class="nav${view.kind === 'channel' && view.id === c.id ? ' active' : ''}" data-nav="channel:${esc(c.id)}"><span class="hash">#</span><span class="nav-label">${esc(c.name)}</span>${pingHTML('c:' + c.id)}</button>`; });
-  h += `<div class="nav-h"><span>Agents</span>${canDo('agents.manage') ? '<button class="nav-add" data-act="new-agent" aria-label="New agent" title="New agent">+</button>' : ''}</div>`;
+  h += `<div class="nav-h"><span>Channels</span>${canDo('workspace.write') ? `<button class="nav-add" data-nav="new-channel" aria-label="New channel" title="New channel">${I.plus}</button>` : ''}</div>`;
+  channelList().forEach((c) => { h += `<button class="nav${view.kind === 'channel' && view.id === c.id ? ' active' : ''}" data-nav="channel:${esc(c.id)}"><span class="hash">${I.hash}</span><span class="nav-label">${esc(c.name)}</span>${pingHTML('c:' + c.id)}</button>`; });
+  h += `<div class="nav-h"><span>Team</span>${canDo('agents.manage') ? `<button class="nav-add" data-act="new-agent" aria-label="New agent" title="New agent">${I.plus}</button>` : ''}</div>`;
   // Each agent sits under the agent it reports to, as deep as the chain goes. The lead comes first.
-  const agentRow = (a, depth) => { const [k, l] = agentLine(a); return `<button class="nav${depth ? ' report' : ''}"${depth ? ` style="--depth:${Math.min(depth, 4)}"` : ''} data-member="${esc(a.id)}">${avatar(a, 'sm')}<span class="nav-label">${esc(a.name)}<span class="nav-sub s-${k}">${esc(l)}</span></span></button>`; };
+  const agentRow = (a, depth) => { const [k, l] = agentLine(a); return `<button class="nav${depth ? ' report' : ''}"${depth ? ` style="--depth:${Math.min(depth, 4)}"` : ''} data-member="${esc(a.id)}" title="${esc(a.name)}: ${esc(l)}">${avatar(a, 'sm')}<span class="nav-label">${esc(a.name)}</span>${k === 'idle' ? '' : `<span class="nav-sub s-${k}">${esc(l.replace(/^(Working|Queued|Remote) · /, ''))}</span>`}</button>`; };
   const ids = new Set(ags.map((a) => a.id));
   const under = (id) => ags.filter((a) => a.reportsTo === id && a.id !== id);
   const shown = new Set();
   const branch = (a, depth) => { if (shown.has(a.id)) return; shown.add(a.id); h += agentRow(a, depth); under(a.id).forEach((c) => branch(c, depth + 1)); };
   ags.filter((a) => !a.reportsTo || !ids.has(a.reportsTo)).sort((a, b) => (b.isLead ? 1 : 0) - (a.isLead ? 1 : 0)).forEach((a) => branch(a, 0));
   ags.forEach((a) => branch(a, 0)); // anything left by a loop in who reports to whom
-  if (canDo('agents.manage')) h += `<button class="nav nav-invite" data-act="new-remote"><span class="nav-plus" aria-hidden="true">+</span><span class="nav-label">Invite remote agent</span></button>`;
   const me = person(ME);
-  h += `</div>${canDo('workspace.write') && pl.length ? `<div class="side-cta"><button class="cta" data-act="new-card"><span aria-hidden="true">+</span> New card<kbd>N</kbd></button></div>` : ''}<div class="side-foot"><div class="me-row">${avatar(me, 'sm')}<span class="me-name">${esc(me.full)}</span><span class="role-chip r-${esc(D.myRole)}">${esc(me.role)}</span></div>
-    <div class="foot-actions">${canDo('settings.manage') ? `<button class="ghost${view.kind === 'settings' ? ' on' : ''}" data-nav="settings">Settings</button><button class="ghost${view.kind === 'skills' ? ' on' : ''}" data-nav="skills">Skills</button>` : ''}${canDo('settings.manage') ? `<button class="ghost${view.kind === 'activity' ? ' on' : ''}" data-nav="activity">Activity</button>` : ''}${canDo('ops.manage') ? `<button class="ghost${view.kind === 'ops' ? ' on' : ''}" data-nav="ops">Machines${pendingRequests().length ? ` <span class="ping">${pendingRequests().length}</span>` : ''}</button>` : ''}<button class="ghost" data-act="logout">Sign out</button></div>
-    <div class="sync${connected ? '' : ' off'}">${connected ? 'Live' : 'Reconnecting…'}</div></div>`;
+  const item = (attrs, ico, label, extra) => `<button class="me-item" role="menuitem" ${attrs}>${ico}<span>${label}</span>${extra || ''}</button>`;
+  const menu = !ui.meMenu ? '' : `<div class="me-menu" role="menu" aria-label="Account and settings">${canDo('settings.manage') ? item('data-nav="settings"', I.gear, 'Settings') + item('data-nav="skills"', I.skill, 'Skills') : ''}${canDo('settings.manage') ? item('data-nav="activity"', I.clock, 'Activity') : ''}${canDo('ops.manage') ? item('data-nav="ops"', I.machine, 'Machines', pendingRequests().length ? `<span class="ping">${pendingRequests().length}</span>` : '') : ''}${item('data-act="theme"', theme === 'dark' ? I.sun : I.moon, theme === 'dark' ? 'Light theme' : 'Dark theme')}<div class="me-sep"></div>${item('data-act="logout"', I.out, 'Sign out')}</div>`;
+  h += `</div><div class="side-foot">${connected ? '' : '<div class="sync" role="status">Reconnecting…</div>'}${menu}<button class="me-row" data-act="me-menu" aria-haspopup="menu" aria-expanded="${ui.meMenu}" title="Account and settings">${avatar(me, 'sm')}<span class="me-name">${esc(me.full)}</span>${I.updown}</button></div>`;
   setHTML('side', h);
 }
 
@@ -456,7 +528,7 @@ function guideSteps() {
 const guideOn = () => canDo('settings.manage') && !guideHidden() && guideSteps().some((s) => !s.done);
 const MODK = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘' : 'Ctrl';
 function sideTopHTML() {
-  let h = `<button class="side-search" data-act="search"><span>Search or jump to…</span><kbd>${MODK} K</kbd></button>`;
+  let h = '';
   if (guideOn()) {
     const gs = guideSteps(), n = gs.filter((s) => s.done).length;
     h += `<button class="guide-nav" data-act="guide"><span class="guide-t">Getting started<span>${n} of ${gs.length}</span></span><span class="guide-bar" aria-hidden="true"><i style="width:${Math.round(n / gs.length * 100)}%"></i></span></button>`;
@@ -466,7 +538,7 @@ function sideTopHTML() {
 function drawerGuide() {
   const gs = guideSteps(), n = gs.filter((s) => s.done).length, next = gs.find((s) => !s.done), none = !projectList().length;
   return `<header class="drawer-head"><div><div class="eyebrow">${n} of ${gs.length} done</div><h2>Getting started</h2></div>${closeBtn}</header>
-    <div class="drawer-scroll"><ol class="guide">${gs.map((s, i) => `<li class="guide-step${s.done ? ' done' : s === next ? ' next' : ''}"><span class="guide-n" aria-hidden="true">${s.done ? '✓' : i + 1}</span><div><strong>${esc(s.title)}${s.done ? '<span class="sr"> (done)</span>' : ''}</strong><p>${esc(s.text)}</p>${s.done ? '' : `<button class="btn sm${s === next ? ' primary' : ''}" data-guide="${s.id}"${s.needs && none ? ' disabled title="Create a project first"' : ''}>${s.go}</button>`}</div></li>`).join('')}</ol>
+    <div class="drawer-scroll"><ol class="guide">${gs.map((s, i) => `<li class="guide-step${s.done ? ' done' : s === next ? ' next' : ''}"><span class="guide-n" aria-hidden="true">${s.done ? I.check : i + 1}</span><div><strong>${esc(s.title)}${s.done ? '<span class="sr"> (done)</span>' : ''}</strong><p>${esc(s.text)}</p>${s.done ? '' : `<button class="btn sm${s === next ? ' primary' : ''}" data-guide="${s.id}"${s.needs && none ? ' disabled title="Create a project first"' : ''}>${s.go}</button>`}</div></li>`).join('')}</ol>
     <p class="guide-foot">${next ? '' : 'All done. '}Press <kbd>${MODK}</kbd> <kbd>K</kbd> anywhere to search, or to jump to a project, card or agent. <button type="button" data-act="guide-hide">Hide this guide</button></p></div>`;
 }
 function guideGo(id) {
@@ -495,16 +567,20 @@ function palItems() {
     add('Projects', p.name + ' board', p.key + ' · board', go({ kind: 'project', id: p.id, tab: 'board' }));
   });
   channelList().forEach((c) => add('Channels', '#' + c.name, c.desc || '', go({ kind: 'channel', id: c.id })));
+  if (canDecide()) add('Pages', 'Waiting for you', 'Work, commands and checks to decide on', go({ kind: 'inbox' }), 'W');
   add('Pages', 'Agents', 'What every agent is doing now', go({ kind: 'agents' }), 'A');
   if (canDo('settings.manage')) {
     add('Pages', 'Analytics', 'Usage by model, agent and project, and how work flows', () => { go({ kind: 'usage' })(); loadUsage(true); }, 'U');
     add('Pages', 'Settings', 'How agents run and what needs approval', go({ kind: 'settings' }));
+    add('Pages', 'Activity', 'What changed in the workspace, and who did it', go({ kind: 'activity' }));
     add('Pages', 'Skills', 'Skills agents can use', go({ kind: 'skills' }));
   }
   if (canDo('ops.manage')) add('Pages', 'Machines', 'Servers Dev-Ops can reach, and its requests', go({ kind: 'ops' }));
   if (canDo('workspace.write') && projectList().length) add('Actions', 'New card', 'On the current project\'s board', newCard, 'N');
   if (canDo('workspace.write')) add('Actions', 'New project', '', go({ kind: 'new-project' }));
   if (canDo('agents.manage')) add('Actions', 'New agent', '', () => openForm('agent-form', null));
+  if (canDo('agents.manage') && projectList().length) add('Actions', 'Invite a remote agent', 'One that runs on another machine', openRemoteForm);
+  add('Actions', theme === 'dark' ? 'Light theme' : 'Dark theme', '', flipTheme);
   add('Actions', 'Notifications', 'Mentions and work waiting for you', drawer({ kind: 'notifications' }));
   if (canDo('settings.manage')) add('Actions', 'Getting started', 'The first steps in a new workspace', () => { setGuideHidden(false); ui.drawer = { kind: 'guide' }; render(); });
   agentList().forEach((a) => add('Agents', a.name, a.role, drawer({ kind: 'member', id: a.id })));
@@ -527,7 +603,7 @@ function drawPal() {
     return `${head}<button class="pal-item${i === pal.idx ? ' on' : ''}" type="button" data-pal="${i}" role="option" aria-selected="${i === pal.idx}"><span class="pal-l">${esc(it.label)}</span><span class="pal-s">${esc(it.sub)}</span>${it.keys ? `<kbd>${it.keys}</kbd>` : ''}</button>`;
   }).join('');
   if (!el.firstChild) {
-    el.innerHTML = `<div class="pal-box" role="dialog" aria-label="Search and jump"><input id="pal-q" class="pal-q" placeholder="Search projects, cards, agents and actions" autocomplete="off" spellcheck="false" aria-label="Search and jump" aria-controls="pal-out"><div id="pal-out" class="pal-list" role="listbox"></div><div class="pal-foot"><span><kbd>↑</kbd> <kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span><span class="pal-keys">Without opening this: <kbd>A</kbd> agents <kbd>B</kbd> board <kbd>D</kbd> discussion <kbd>N</kbd> new card</span></div></div>`;
+    el.innerHTML = `<div class="pal-box" role="dialog" aria-label="Search and jump"><input id="pal-q" class="pal-q" placeholder="Search projects, cards, agents and actions…" autocomplete="off" spellcheck="false" aria-label="Search and jump" aria-controls="pal-out"><div id="pal-out" class="pal-list" role="listbox"></div><div class="pal-foot"><span><kbd>↑</kbd> <kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div></div>`;
     const input = $('#pal-q'); input.value = pal.q; input.focus();
   }
   $('#pal-out').innerHTML = rows || '<div class="pal-none">Nothing matches. Try a card id, a project or an agent\'s name.</div>';
@@ -557,21 +633,47 @@ document.addEventListener('click', (e) => {
   else if (e.target.id === 'pal') { e.stopPropagation(); closePal(); }
 }, true);
 
+/* ---------- what waits for a decision, from every project ---------- */
+const canDecide = () => canDo('work.approve') || canDo('settings.manage') || projectList().some((p) => canApprove(p.id));
+function asks() {
+  return {
+    cards: byCreated(D.cards).filter((c) => c.needsHuman && c.col === 'review' && !c.archived && canApprove(c.p)),
+    commands: canDo('ops.manage') ? pendingRequests() : [],
+    checks: canDo('settings.manage') ? (D.checks || []).filter((c) => c.status === 'proposed' && D.projects[c.projectId]) : [],
+    shells: canDo('agents.manage') ? agentList().filter((a) => a.shellAccess === 'requested') : [],
+  };
+}
+const asksCount = () => { const w = asks(); return w.cards.length + w.commands.length + w.checks.length + w.shells.length; };
+function inboxHTML() {
+  const w = asks(), n = asksCount(), name = (id) => (D.agents[id] || {}).name || 'An agent';
+  const group = (title, list, row) => (list.length ? `<section><h2>${title}<span>${list.length}</span></h2>${list.map(row).join('')}</section>` : '');
+  const card = (c) => `<div class="ask" data-k="ask-${esc(c.id)}"><div><button class="link-t" data-open-card="${esc(c.id)}">${esc(c.title)}</button><div class="ask-m">${esc(c.id)} in ${esc((D.projects[c.p] || {}).name || '')}${c.who ? ', by ' + esc(nameOf(c.who)) : ''}, ${esc(fmtAgo(c.updated || c.created))}</div>${c.flagReason ? `<div class="ask-w">${fmt(gist(c.flagReason, 260))}</div>` : ''}</div><div class="ask-a"><button class="btn" data-open-card="${esc(c.id)}">Open</button><button class="btn ok" data-approve="${esc(c.id)}">Approve${c.branch ? ' and merge' : ''}</button></div></div>`;
+  const check = (c) => `<div class="ask" data-k="ask-check-${c.id}"><div><button class="link-t" data-checks-of="${esc(c.projectId)}">${esc(c.name)}</button><div class="ask-m">${esc(D.projects[c.projectId].name)}, proposed by ${esc(name(c.proposedBy))}, up to ${c.timeoutMinutes} min</div>${c.reason || c.description ? `<div class="ask-w">${esc(gist(c.reason || c.description, 260))}</div>` : ''}<code class="check-cmd">${esc(c.command)}</code></div><div class="ask-a"><button class="btn" data-check-decline="${c.id}">Decline</button><button class="btn ok" data-check-approve="${c.id}">Approve</button></div></div>`;
+  const shell = (a) => `<div class="ask" data-k="ask-shell-${esc(a.id)}"><div><button class="link-t" data-member="${esc(a.id)}">Full shell access for ${esc(a.name)}</button>${a.shellRequest ? `<div class="ask-w">${esc(a.shellRequest)}</div>` : ''}<div class="ask-m">It could then run any command in its own sandbox. It still can't push, or reach other agents' work.</div></div><div class="ask-a"><button class="btn" data-act="shell-deny" data-agent="${esc(a.id)}">Deny</button><button class="btn ok" data-act="shell-grant" data-agent="${esc(a.id)}">Approve</button></div></div>`;
+  return headHTML('<h1>Waiting for you</h1>', 'Work, commands and checks that go no further until someone decides.')
+    + `<div class="main-body admin" data-scroll="inbox"><div class="inbox">${n ? group('Finished work', w.cards, card) + group('Commands to run on a machine', w.commands, (r) => `<div class="ask" data-k="ask-cmd-${r.id}">${requestCardHTML(r)}</div>`) + group('Checks agents want to use', w.checks, check) + group('Access', w.shells, shell) : '<div class="center-state"><h2>Nothing is waiting for you</h2><p>Finished work that needs your approval shows up here, along with commands, checks and access that agents ask for.</p></div>'}</div></div>`;
+}
+
 /* ---------- main ---------- */
+/** The pages behind the account menu share one row of tabs. */
+function setTabs() {
+  const t = [['settings', 'General', 'settings.manage'], ['skills', 'Skills', 'settings.manage'], ['activity', 'Activity', 'settings.manage'], ['ops', 'Machines', 'ops.manage']].filter(([, , perm]) => canDo(perm));
+  return { tabs: `<div class="tabs" role="tablist" aria-label="Settings">${t.map(([k, l]) => `<button role="tab" class="tab" aria-selected="${view.kind === k}" data-nav="${k}">${l}</button>`).join('')}</div>` };
+}
 function headHTML(title, desc, extra) {
   return `<header class="main-head"${extra && extra.tabs ? '' : ' style="padding-bottom:14px"'}><div class="head-row"><button class="icon-btn menu-btn" data-act="menu" aria-label="Open navigation">${I.menu}</button><div class="head-text"><div class="head-title">${title}</div>${desc ? `<p class="head-desc">${desc}</p>` : ''}</div>${extra && extra.stack ? extra.stack : ''}${extra && extra.tools ? extra.tools : ''}</div>${extra && extra.tabs ? extra.tabs : ''}</header>`;
 }
+const stackHTML = (ids) => `<div class="stack">${ids.slice(0, 5).map((id) => avatar(person(id), 'sm', true)).join('')}${ids.length > 5 ? `<span>+${ids.length - 5}</span>` : ''}</div>`;
 /** How many threads a discussion shows to start with, and how many more each "Show earlier" adds. */
 const FEED_PAGE = 30;
 function feedHTML(scope, emptyText) {
   const all = rootsOf(scope), show = ui.feedShow[scope] || FEED_PAGE;
   const tops = all.length > show ? all.slice(-show) : all, hidden = all.length - tops.length, deeper = D.more.has(scope);
   const more = hidden || deeper ? `<div class="feed-more"><button class="btn sm" data-act="feed-more" data-scope="${esc(scope)}"${ui.feedLoading === scope ? ' disabled' : ''}>${ui.feedLoading === scope ? 'Loading…' : 'Show earlier threads'}</button>${hidden && !deeper ? `<span class="muted">${hidden} more</span>` : ''}</div>` : '';
-  return `<div class="feed" data-scroll="feed:${esc(scope)}" data-stick><div class="feed-inner">${more}${tops.length ? tops.map((m) => msgHTML(m, true)).join('') : `<div class="feed-empty">${emptyText}</div>`}${typingHTML(scope)}</div></div>`;
+  return `<div class="feed" data-scroll="feed:${esc(scope)}" data-stick><div class="feed-inner">${more}${tops.length ? tops.map((m, i) => (i && dayOf(tops[i - 1].ts) === dayOf(m.ts) ? '' : `<div class="day" data-k="day-${esc(dayOf(m.ts))}">${esc(fmtDay(m.ts))}</div>`) + msgHTML(m, true)).join('') : `<div class="feed-empty">${emptyText}</div>`}${typingHTML(scope)}</div></div>`;
 }
 function cardHTML(c) {
   const a = c.who ? person(c.who) : null;
-  const agentOwned = a && a.kind === 'agent';
   const tc = cardMsgs(c.id).length;
   const run = (IX.runsByCard.get(c.id) || []).filter((r) => r.status === 'running' || r.status === 'queued').pop();
   const ph = cardPhase(c), quiet = quietFor(run);
@@ -579,9 +681,7 @@ function cardHTML(c) {
   let foot = '';
   const cmds = pendingForCard(c.id);
   if (cmds.length) foot = `<div class="approve-row"><span class="pill warn">${cmds.length === 1 ? 'Command to approve' : cmds.length + ' commands to approve'}</span><button class="btn sm" data-act="review-ssh" data-card="${esc(c.id)}">Review</button></div>`;
-  else if (c.col === 'review' && c.needsHuman) foot = `<div class="approve-row"><span class="pill warn">Needs your approval</span>${canApprove(c.p) ? `<button class="btn sm" data-approve="${esc(c.id)}">Approve</button>` : ''}</div>`;
-  else if (c.col === 'review' && agentOwned) foot = `<div class="approve-row"><span class="pill info">With the Project Manager</span></div>`;
-  else if (c.col === 'verify') foot = `<div class="approve-row"><span class="pill info">Merged, checking on staging</span></div>`;
+  else if (c.col === 'review' && c.needsHuman && canApprove(c.p)) foot = `<div class="approve-row">${canApprove(c.p) ? `<button class="btn sm" data-approve="${esc(c.id)}">Approve</button>` : ''}</div>`;
   return `<article class="card${(c.needsHuman && c.col !== 'done') || cmds.length ? ' needs' : ''}" draggable="${canDo('workspace.write')}" data-card="${esc(c.id)}" tabindex="0" aria-label="${esc(c.id)}: ${esc(c.title)}">
     <div class="card-top"><span class="card-id">${esc(c.id)}</span>${live}</div>
     <div class="card-title">${esc(c.title)}</div>
@@ -619,6 +719,7 @@ async function archiveDone() {
     toast(r.archived ? `${r.archived} ${r.archived === 1 ? 'card' : 'cards'} moved to the archive` : 'Nothing to archive');
   } catch (e) { toast(e.message); }
 }
+const COL_NOTE = { review: 'The Project Manager reviews agents\' work. Important changes wait for you.', verify: 'Merged work that Dev-Ops is checking on staging.' };
 const COL_EMPTY = { backlog: 'Nothing waiting', doing: 'Nothing running', review: 'Nothing to review', verify: 'Nothing being checked', done: 'Nothing finished yet' };
 function boardHTML(pid) {
   const all = byCreated(D.cards).filter((c) => c.p === pid && !c.archived);
@@ -627,8 +728,8 @@ function boardHTML(pid) {
   return `<div class="board" style="--cols:${cols.length}" data-scroll="board:${esc(pid)}">${cols.map((col) => {
     const cards = all.filter((c) => c.col === col.id);
     let extra = '';
-    if (col.id === 'backlog' && canDo('workspace.write')) extra = ui.adding ? `<form class="add-form" data-p="${esc(pid)}"><input id="add-card-input" data-draft="add:${esc(pid)}" value="${esc(ui.drafts['add:' + pid] || '')}" placeholder="Card title, then Enter" autocomplete="off" maxlength="120" aria-label="New card title"></form>` : `<button class="add-card" data-act="add-card">+ Add card</button>`;
-    return `<section class="col" data-col="${col.id}"><header class="col-head"><h3>${col.name}</h3><span class="col-tools">${col.id === 'done' && cards.length && canDo('workspace.write') ? `<button class="link" data-act="archive-done" title="Move these cards to the Archive tab">Archive all</button>` : ''}<span class="col-count">${cards.length}</span></span></header>${col.id === 'review' ? '<div class="col-note">The PM reviews agent work; important changes wait for you</div>' : col.id === 'verify' ? '<div class="col-note">Merged; Dev-Ops checks it on staging before it is Done</div>' : ''}${cards.map(cardHTML).join('')}${cards.length ? '' : `<div class="col-empty">${COL_EMPTY[col.id]}</div>`}${extra}</section>`;
+    if (col.id === 'backlog' && canDo('workspace.write')) extra = ui.adding ? `<form class="add-form" data-p="${esc(pid)}"><input id="add-card-input" data-draft="add:${esc(pid)}" value="${esc(ui.drafts['add:' + pid] || '')}" placeholder="Card title, then Enter" autocomplete="off" maxlength="120" aria-label="New card title"></form>` : `<button class="add-card" data-act="add-card">${I.plus}Add card</button>`;
+    return `<section class="col" data-col="${col.id}"><header class="col-head"${COL_NOTE[col.id] ? ` title="${COL_NOTE[col.id]}"` : ''}><span class="col-dot" aria-hidden="true"></span><h3>${col.name}</h3><span class="col-count">${cards.length}</span><span class="col-tools">${col.id === 'done' && cards.length && canDo('workspace.write') ? `<button class="link" data-act="archive-done" title="Move these cards to the Archive tab">Archive all</button>` : ''}</span></header>${cards.map(cardHTML).join('')}${cards.length ? '' : `<div class="col-empty">${COL_EMPTY[col.id]}${COL_NOTE[col.id] ? `<span>${COL_NOTE[col.id]}</span>` : ''}</div>`}${extra}</section>`;
   }).join('')}</div>`;
 }
 function setupProjectHTML(first) {
@@ -661,6 +762,7 @@ function resolveView() {
   if (view.kind === 'activity' && !canDo('settings.manage')) view = { kind: 'auto' };
   if (view.kind === 'ops' && !canDo('ops.manage')) view = { kind: 'auto' };
   if ((view.kind === 'settings' || view.kind === 'skills' || view.kind === 'usage') && !canDo('settings.manage')) view = { kind: 'auto' };
+  if (view.kind === 'inbox' && !canDecide()) view = { kind: 'auto' };
   if (view.kind === 'auto') view = pl.length ? { kind: 'project', id: pl[0].id, tab: 'discussion' } : { kind: 'new-project' };
   return pl;
 }
@@ -672,6 +774,7 @@ function renderMain() {
   else if (view.kind === 'ops') h = opsHTML();
   else if (view.kind === 'settings') h = settingsHTML();
   else if (view.kind === 'skills') h = skillsHTML();
+  else if (view.kind === 'inbox') h = inboxHTML();
   else if (view.kind === 'agents') h = agentsHTML();
   else if (view.kind === 'usage') { loadUsage(false); h = usageHTML(); }
   else if (view.kind === 'new-project') h = setupProjectHTML(!pl.length);
@@ -686,7 +789,7 @@ function renderMain() {
     const waiting = cards.filter((c) => c.needsHuman && c.col !== 'done').length;
     const repo = p.repoUrl ? p.repoUrl.replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '') : '';
     h = headHTML(`<h1>${esc(p.name)}</h1><span class="head-key">${esc(p.key)}</span>${repo ? `<span class="head-repo" title="${esc(p.repoUrl)}">${esc(repo)} · ${esc(p.defaultBranch)}</span>` : ''}`, esc(p.desc || ''), {
-      stack: `<div class="stack">${people.slice(0, 8).map((id) => avatar(person(id), 'sm', true)).join('')}</div>`,
+      stack: stackHTML(people),
       tools: canDo('settings.manage') ? `<button class="icon-btn" data-act="project-settings" aria-label="Project settings" title="Project settings">${I.gear}</button>` : '',
       tabs: `<div class="tabs" role="tablist"><button role="tab" class="tab" aria-selected="${view.tab !== 'board' && view.tab !== 'archive'}" data-tab="discussion">Discussion <span class="tab-n">${tops.length}${D.more.has(scope) ? '+' : ''}</span></button><button role="tab" class="tab" aria-selected="${view.tab === 'board'}" data-tab="board">Board <span class="tab-n">${cards.length}</span></button>${archivedN ? `<button role="tab" class="tab" aria-selected="${view.tab === 'archive'}" data-tab="archive">Archive <span class="tab-n">${archivedN}</span></button>` : ''}${waiting ? `<button class="waiting" data-tab="board">${waiting} waiting for your approval</button>` : ''}${pendingForProject(p.id).length ? `<button class="waiting" data-act="review-ssh" data-project="${esc(p.id)}">${pendingForProject(p.id).length === 1 ? '1 command' : pendingForProject(p.id).length + ' commands'} to approve</button>` : ''}</div>`,
     });
@@ -700,8 +803,8 @@ function renderMain() {
   } else if (view.kind === 'channel') {
     const c = D.channels[view.id], scope = 'c:' + c.id;
     const members = (c.agents || []).filter((id) => D.agents[id] && !D.agents[id].archived);
-    h = headHTML(`<h1># ${esc(c.name)}</h1>`, esc(c.desc || ''), {
-      stack: `<div class="stack">${members.slice(0, 8).map((id) => avatar(person(id), 'sm', true)).join('')}</div>`,
+    h = headHTML(`<h1>#${esc(c.name)}</h1>`, esc(c.desc || ''), {
+      stack: stackHTML(members),
       tools: `<button class="btn sm head-btn" data-act="channel-agents">Agents (${members.length})</button>`,
     });
     h += `<div class="main-body">${feedHTML(scope, members.length ? 'Nothing here yet. Say hello, or @mention one of the agents in this channel.' : 'Nothing here yet. No agents are in this channel, so mentions of agents will not be answered here.')}${composerHTML({ scope, parent: null }, 'Message #' + c.name)}</div>`;
@@ -724,6 +827,8 @@ function ensureSteps(run) {
   api('GET', '/api/runs/' + run.id + '/steps').then((r) => {
     const have = new Set(r.steps.map((s) => s.id));
     e.steps = r.steps.concat(e.steps.filter((s) => !have.has(s.id))).sort((a, b) => a.id - b.id);
+    // The server notes a run's step count only now and then; the log itself is exact.
+    if (e.steps.length) run.steps = Math.max(run.steps || 0, e.steps[e.steps.length - 1].seq || 0);
     e.loaded = true; e.loading = false; scheduleRender();
   }, () => { e.loading = false; e.failed = true; scheduleRender(); });
   return e;
@@ -830,10 +935,11 @@ function agentsHTML() {
     return headHTML(`<h1>${esc(a.name)}</h1><span class="head-key">${esc(a.role || '')}</span>`, '', { tools: `<button class="btn sm head-btn" data-act="unfocus-pane">All agents</button>` })
       + `<div class="main-body agents-body one">${paneHTML(a, true)}${q.length ? `<div class="pane-queue"><span class="muted">Up next:</span> ${q.slice(0, 4).map((r) => `<span class="pill info">${esc(RUN_KIND[r.kind] || r.kind)}${r.cardId ? ' · ' + esc(r.cardId) : ''}</span>`).join(' ')}${q.length > 4 ? ` <span class="muted">and ${q.length - 4} more</span>` : ''}</div>` : ''}</div>`;
   }
-  const shown = ui.onlyWorking ? sorted.filter((a) => order(a) < 2) : sorted;
+  const shown = sorted.filter((a) => order(a) < 2), rest = ui.onlyWorking ? [] : sorted.filter((a) => order(a) >= 2);
+  const idle = (a) => { const last = (IX.runsByAgent.get(a.id) || []).filter((r) => r.status !== 'queued').pop(); return `<button class="idle-row" data-k="idle-${esc(a.id)}" data-act="focus-pane" data-agent="${esc(a.id)}">${avatar(person(a.id), 'sm')}<strong>${esc(a.name)}</strong><span class="grow">${a.isRemote || a.paused ? esc(agentLine(a)[1]) : last ? `${last.status === 'failed' ? 'Failed' : last.status === 'stopped' ? 'Stopped' : 'Finished'}: ${esc(firstLine(last.task, 120))}` : esc(a.role || '')}</span>${last ? `<span class="fix">${esc(fmtAgo(last.ended || last.started || last.created))}</span>` : ''}${a.isRemote ? '' : `<span class="fix">${esc(modelName(a.model || D.settings.defaultModel || ''))}</span>`}</button>`; };
   const tools = `<label class="head-toggle"><input type="checkbox" id="only-working" data-only-working${ui.onlyWorking ? ' checked' : ''}><span>Only working</span></label>`;
   return headHTML('<h1>Agents</h1>', `What each agent is doing, as it happens. ${esc(sum)}.`, { tools })
-    + `<div class="main-body agents-body" data-scroll="agents">${shown.length ? `<div class="panes">${shown.map((a) => paneHTML(a, false)).join('')}</div>` : `<div class="center-state"><h2>Nobody is working</h2><p>Agents show up here the moment they start. Post a request in a project to get them going.</p></div>`}</div>`;
+    + `<div class="main-body agents-body" data-scroll="agents">${shown.length ? `<div class="panes">${shown.map((a) => paneHTML(a, false)).join('')}</div>` : ''}${rest.length ? `<h2 class="idle-h">${shown.length ? 'Not working' : 'Nobody is working right now'}</h2><div class="idle-list">${rest.map(idle).join('')}</div>` : shown.length ? '' : `<div class="center-state"><h2>Nobody is working</h2><p>Agents show up here the moment they start. Post a request in a project to get them going.</p></div>`}</div>`;
 }
 
 /* ---------- analytics: tokens, runs and card flow ---------- */
@@ -1010,20 +1116,20 @@ function cardPhase(c) {
   const run = runs.filter((r) => r.status === 'running').pop();
   if (run) return [PHASE[run.kind] || 'Working', 'live', run];
   if (runs.some((r) => r.status === 'queued')) return ['Queued', 'queued', null];
-  if (c.col === 'review') return c.needsHuman ? ['Needs you', 'warn', null] : ['In review', 'info', null];
+  if (c.col === 'review') return c.needsHuman ? ['Needs approval', 'warn', null] : ['In review', 'info', null];
   if (c.col === 'verify') return ['Verifying', 'info', null];
   return null;
 }
 function progressHTML(c) {
   const st = c.subtasks || []; if (!st.length) return '';
   const done = st.filter((s) => s.done).length;
-  return `<div class="prog" title="${done} of ${st.length} steps done"><div class="prog-top"><span>Progress</span><span class="prog-n">${done}/${st.length}</span></div><div class="prog-bar"><i style="width:${(done / st.length) * 100}%"></i></div><div class="prog-dots" aria-hidden="true">${st.map((s) => `<i class="${s.done ? 'on' : ''}"></i>`).join('')}</div></div>`;
+  return `<div class="prog" title="${done} of ${st.length} steps done"><div class="prog-bar" aria-hidden="true"><i style="width:${(done / st.length) * 100}%"></i></div><span class="prog-n">${done} of ${st.length}</span></div>`;
 }
 function subtasksHTML(c) {
   const st = c.subtasks || [];
   if (!st.length) return `<div class="empty">No checklist yet. The agent working this card keeps one as it goes.</div>`;
   const next = st.findIndex((s) => !s.done);
-  return `${progressHTML(c)}<ol class="subtasks">${st.map((s, i) => `<li class="${s.done ? 'done' : i === next ? 'next' : ''}"><span class="st-box" aria-hidden="true">${s.done ? '✓' : ''}</span><span>${esc(s.t)}</span>${s.done ? '<span class="visually-hidden"> (done)</span>' : ''}</li>`).join('')}</ol>`;
+  return `${progressHTML(c)}<ol class="subtasks">${st.map((s, i) => `<li class="${s.done ? 'done' : i === next ? 'next' : ''}"><span class="st-box" aria-hidden="true">${s.done ? I.check : ''}</span><span>${esc(s.t)}</span>${s.done ? '<span class="visually-hidden"> (done)</span>' : ''}</li>`).join('')}</ol>`;
 }
 /** A unified diff with the files listed above it; added and removed lines are marked as well as coloured. */
 function diffHTML(text) {
@@ -1039,7 +1145,8 @@ function diffHTML(text) {
     if (line.startsWith('-')) { cur.del++; out += `<div class="dl d-del">${esc(line)}</div>`; continue; }
     out += `<div class="dl">${esc(line) || ' '}</div>`;
   }
-  const head = intro.join('\n').trim();
+  // The list of files below says what git's own summary says.
+  const head = intro.filter((l) => !/^ .*\|\s+(\d+|Bin)\b|^\s*\d+ files? changed/.test(l)).join('\n').trim();
   if (!files.length) return `<pre class="diff">${esc(text)}</pre>`;
   const add = files.reduce((a, f) => a + f.add, 0), del = files.reduce((a, f) => a + f.del, 0);
   return `${head ? `<p class="desc diff-intro">${esc(head)}</p>` : ''}
@@ -1063,7 +1170,7 @@ async function loadActivity() {
 }
 function activityHTML() {
   const a = ui.activity, d = a.data;
-  const h = headHTML('<h1>Activity</h1>', 'What changed in the workspace, and who did it: you or one of your agents.');
+  const h = headHTML('<h1>Settings</h1>', 'What changed in the workspace, and who did it: you or one of your agents.', setTabs());
   if (!d) return h + `<div class="center-state"><p>${a.err ? esc(a.err) : 'Loading…'}</p></div>`;
   return h + `<div class="main-body admin" data-scroll="activity"><div class="admin-inner">
     ${a.err ? `<div class="status-box warn">${esc(a.err)}</div>` : ''}
@@ -1244,7 +1351,7 @@ function opsHTML() {
   const pending = pendingRequests();
   const past = D.sshRequests.filter((r) => r.status !== 'pending');
   const ops = agentList().find((a) => a.isOps);
-  let h = headHTML('<h1>Machines and approvals</h1>', `Machines ${esc(ops ? ops.name : 'the Dev-Ops agent')} can reach over SSH. Routine commands run straight away; installs, new connections and pushes wait here for you. Everything is logged below.`);
+  let h = headHTML('<h1>Settings</h1>', `Machines ${esc(ops ? ops.name : 'the Dev-Ops agent')} can reach over SSH. Routine commands run straight away; installs, new connections and pushes wait here for you. Everything is logged below.`, setTabs());
   h += `<div class="main-body admin" data-scroll="ops"><div class="admin-inner">
     <section><h2 class="admin-h">Waiting for approval <span class="tab-n">${pending.length}</span></h2>
       ${pending.length ? pending.map(requestCardHTML).join('') : `<p class="empty">Nothing is waiting. Ask ${esc(ops ? '@' + handleOf(ops) : 'the Dev-Ops agent')} for something in any thread, and its commands appear here before they run.</p>`}
@@ -1325,7 +1432,7 @@ function runsHTML(runs, showCard) {
     const a = D.agents[r.agentId];
     const dur = r.started ? fmtDuration((r.ended || Date.now()) - r.started) : '';
     const canStop = canDo('agents.manage') && (r.status === 'running' || r.status === 'queued');
-    return `<div class="run-row s-${r.status}"><span class="run-status">${RUN_STATUS[r.status] || r.status}</span><span class="run-what">${esc(a ? a.name : r.agentId)} · ${RUN_KIND[r.kind] || r.kind}${showCard && r.cardId ? ` · <button class="ref" data-open-card="${esc(r.cardId)}">${esc(r.cardId)}</button>` : ''}${r.model ? ` <span class="muted mono">${esc(r.model)}</span>` : ''}${r.restarts ? ' <span class="pill info" title="Crewline restarted during this run, and it carried on from where it stopped">continued after a restart</span>' : ''}</span><span class="run-meta"><time datetime="${new Date(r.started || r.created).toISOString()}" title="${esc(new Date(r.started || r.created).toLocaleString())}">${esc(fmtStamp(r.started || r.created))}</time>${dur ? ' · ' + dur : ''}${r.turns ? ` · ${r.turns} turns` : ''}</span>${canStop ? `<button class="btn sm" data-stop-run="${r.id}">Stop</button>` : ''}${r.error && r.status !== 'done' ? `<div class="run-err">${esc(r.error)}</div>` : ''}</div>`;
+    return `<div class="run-row s-${r.status}"><span class="run-status">${RUN_STATUS[r.status] || r.status}</span><span class="run-what">${showCard ? '' : esc(a ? a.name : r.agentId) + ' · '}${RUN_KIND[r.kind] || r.kind}${showCard && r.cardId ? ` · <button class="ref" data-open-card="${esc(r.cardId)}">${esc(r.cardId)}</button>` : ''}${r.model ? ` <span class="muted">${esc(modelLabel(r.model))}</span>` : ''}${r.restarts ? ' <span class="pill info" title="Crewline restarted during this run, and it carried on from where it stopped">continued after a restart</span>' : ''}</span><span class="run-meta"><time datetime="${new Date(r.started || r.created).toISOString()}" title="${esc(new Date(r.started || r.created).toLocaleString())}">${esc(fmtStamp(r.started || r.created))}</time>${dur ? ' · ' + dur : ''}${r.turns ? ` · ${r.turns} turns` : ''}</span>${canStop ? `<button class="btn sm" data-stop-run="${r.id}">Stop</button>` : ''}${r.error && r.status !== 'done' ? `<div class="run-err">${esc(r.error)}</div>` : ''}</div>`;
   }).join('')}</div>`;
 }
 /** Where a card landed: its merge commit, linked on GitHub. Reverting that one commit undoes the card. */
@@ -1360,7 +1467,7 @@ function drawerCard(d) {
   if (tab === 'changes' && !hasChanges) tab = 'overview';
   const tabDefs = [['overview', 'Overview', ''], ['steps', 'Checklist', st.length ? st.filter((x) => x.done).length + '/' + st.length : ''], ['activity', 'Activity', runs.length || ''], ...(hasChanges ? [['changes', 'Changes', '']] : [])];
   const tabs = `<div class="tabs dtabs" role="tablist">${tabDefs.map(([k, l, n]) => `<button role="tab" class="tab" aria-selected="${tab === k}" data-act="card-tab" data-tab-id="${k}">${l}${n ? ` <span class="tab-n">${n}</span>` : ''}</button>`).join('')}</div>`;
-  const head = `<header class="drawer-head"><div><div class="eyebrow">${esc(c.id)} · ${esc(p.name)}</div><h2>${esc(c.title)}</h2></div>${closeBtn}</header>${tabs}`;
+  const head = `<header class="drawer-head"><div><div class="eyebrow">${esc(c.id)} · ${esc(p.name)}</div><h2>${esc(c.title)}</h2></div><div class="head-acts"><button class="icon-btn" data-act="copy-link" aria-label="Copy a link to this card" title="Copy a link to this card">${I.link}</button>${closeBtn}</div></header>${tabs}`;
   if (tab === 'steps') {
     return `${head}<div class="drawer-scroll" data-scroll="card:${esc(c.id)}:steps"><div class="drawer-pad">${subtasksHTML(c)}</div></div>`;
   }
@@ -1392,9 +1499,9 @@ function drawerCard(d) {
       </div>
       ${gate}
       ${c.col === 'done' && c.approvedBy ? `<p class="approved" style="margin:12px 0 0">Approved by ${esc(nameOf(c.approvedBy))}</p>` : ''}
-      ${c.desc ? `<p class="desc">${fmt(c.desc)}</p>` : ''}
+      ${c.desc ? `<div class="desc">${fmtBlock(c.desc)}</div>` : ''}
       ${st.length ? `<button class="prog-btn" data-act="card-tab" data-tab-id="steps" title="Open the checklist">${progressHTML(c)}</button>` : ''}
-      ${c.reviewNote ? `<div class="sec-h">Latest submission</div><p class="desc" style="margin-top:0">${fmt(c.reviewNote)}</p>` : ''}
+      ${c.reviewNote ? `<div class="sec-h">Latest submission</div><div class="desc" style="margin-top:0">${fmtBlock(c.reviewNote)}</div>` : ''}
       ${c.branch ? `<p class="branch-row"><span class="muted">Branch</span> <code>${esc(c.branch)}</code> <button class="link" data-act="card-tab" data-tab-id="changes">View changes</button></p>` : ''}
       ${c.mergedSha ? mergedRow(c, p) : ''}
       ${canDo('settings.manage') ? `<p class="branch-row"><button class="link${ui.armed === 'delcard:' + c.id ? ' danger-link' : ''}" data-act="del-card" data-id="${esc(c.id)}">${ui.armed === 'delcard:' + c.id ? `Click again to delete ${esc(c.id)}, its thread and its runs for good` : 'Delete card'}</button></p>` : ''}
@@ -1465,7 +1572,7 @@ function drawerAgentForm(d) {
   }
   return `<header class="drawer-head"><div><div class="eyebrow">${a ? 'Edit agent' : 'New agent'}</div><h2>${a ? esc(a.name) : 'Add an agent to the team'}</h2></div>${closeBtn}</header>
     <div class="drawer-scroll"><form class="dform" id="agent-form">
-      ${a ? '' : `<p class="desc" style="margin-top:0">New agents report to ${esc((leadAgent() || {}).name || 'the Project Manager')}, who can assign them cards.</p>`}
+      ${a ? '' : `<p class="desc" style="margin-top:0">New agents report to ${esc((leadAgent() || {}).name || 'the Project Manager')}, who can assign them cards. ${canDo('agents.manage') ? 'To add one that runs on another machine, <button class="link" type="button" data-act="new-remote">invite a remote agent</button>.' : ''}</p>`}
       <label>Name<input id="ag-name" data-draft="ag-name" value="${v('ag-name')}" maxlength="40" placeholder="Nova" autocomplete="off" required></label>
       <label>Role<input id="ag-role" data-draft="ag-role" value="${v('ag-role')}" maxlength="60" placeholder="Data agent" autocomplete="off" required></label>
       <label>Model${modelSelect('ag-model', 'ag-model', ui.drafts['ag-model'])}<span class="hint">${modelDetail(ui.drafts['ag-model'])} Usage is how quickly it uses your Claude limits.</span></label>
@@ -1524,7 +1631,7 @@ function settingsHTML() {
   const card = (title, desc, body) => `<section class="set-card"><header class="set-card-h"><h2>${title}</h2><p>${desc}</p></header>${body}</section>`;
   const every = Number(ui.drafts['st-every'] || 0);
   const choices = CHECKIN_CHOICES.map(([n, label]) => `<option value="${n}"${n === every ? ' selected' : ''}>${label}</option>`).join('');
-  return headHTML('<h1>Settings</h1>', 'How agents run, how the Project Manager keeps work moving, and what needs your approval.') + `<div class="main-body admin" data-scroll="settings"><div class="settings-inner">
+  return headHTML('<h1>Settings</h1>', 'How agents run, how the Project Manager keeps work moving, and what needs your approval.', setTabs()) + `<div class="main-body admin" data-scroll="settings"><div class="settings-inner">
     <div class="mode-banner ${claude ? 'ok' : 'warn'}"><span class="dot" aria-hidden="true"></span><div><strong>${claude ? 'Agents run on Claude Code' : 'Agents are simulated'}</strong><span>${claude ? 'They use your Claude subscription.' : 'They follow a script and can\'t do real work. Run <code>claude setup-token</code>, put the token in the server\'s <code>.env</code> as <code>CLAUDE_CODE_OAUTH_TOKEN</code>, and restart the server.'}</span></div></div>
     <form id="settings-form" class="settings-form">
       ${card('Project Manager check-ins', `How often ${pm} reviews each project's board, moves stalled work on, and reports back to you.`,
@@ -1570,7 +1677,7 @@ function skillsHTML() {
   const preview = pv ? `<div class="skill-preview"><p class="hint-line" style="margin:0 0 8px">Found in <strong>${esc(repoLabel(pv.sourceUrl))}</strong> at <code>${esc(pv.commit.slice(0, 8))}</code>. Only each skill's own files are installed: hooks, subagents and settings in the repository are left out.</p>
       ${pv.skills.map((k) => { const have = (D.skills || []).find((x) => x.name === k.name); return `<label class="skill-pick"><input type="checkbox" data-skill-pick="${esc(k.name)}"${ui.skillPick && ui.skillPick.has(k.name) ? ' checked' : ''}><div><strong>${esc(k.name)}</strong>${have ? ` <span class="pill">${have.commit === pv.commit ? 'installed' : 'update available'}</span>` : ''}<span class="t-sub">${esc(k.description || '')}</span><span class="t-sub mono">${esc(k.path)} · ${k.files} files, ${fmtBytes(k.bytes)}${k.license ? ' · ' + esc(k.license) : ''}</span></div></label>`; }).join('')}
       <div class="btn-row"><button class="btn primary" data-act="skill-install"${ui.skillBusy ? ' disabled' : ''}>${ui.skillBusy === 'install' ? 'Installing…' : 'Install selected'}</button><button class="btn" data-act="skill-cancel">Cancel</button></div></div>` : '';
-  return headHTML('<h1>Skills</h1>', 'Claude Code skills your agents can use, such as Impeccable for UI design. Turn a skill on for the agents that should use it, or swap one design skill for another.') + `<div class="main-body admin" data-scroll="skills"><div class="settings-inner">
+  return headHTML('<h1>Settings</h1>', 'Claude Code skills your agents can use, such as Impeccable for UI design. Turn a skill on for the agents that should use it, or swap one design skill for another.', setTabs()) + `<div class="main-body admin" data-scroll="skills"><div class="settings-inner">
     ${ui.skillMsg ? `<div class="status-box ${ui.skillMsg.ok ? 'ok' : 'warn'}">${esc(ui.skillMsg.text)}</div>` : ''}
     ${cards || '<section class="set-card"><div class="skill-empty"><h2>No skills yet</h2><p>Add one below. For UI design, try Impeccable: <code>https://github.com/pbakaus/impeccable</code></p></div></section>'}
     <section class="set-card"><header class="set-card-h"><h2>Add a skill</h2><p>Paste a public GitHub repository. Crewline fetches it at its current commit and shows the skills inside before anything is installed.</p></header>
@@ -1622,6 +1729,7 @@ function checksFormHTML(p) {
 }
 async function checksAction(fn, okText) {
   try { await fn(); ui.checksMsg = { ok: true, text: okText }; } catch (e) { ui.checksMsg = { ok: false, text: e.message }; }
+  if (view.kind === 'inbox' && !ui.drawer) { toast(ui.checksMsg.text); ui.checksMsg = null; }
   render();
 }
 function saveCheck() {
@@ -1690,19 +1798,18 @@ async function saveVerify() {
 function drawerProjectSettings(d) {
   const p = D.projects[d.id]; if (!p) return null;
   const v = (k) => esc(ui.drafts[k] == null ? '' : ui.drafts[k]);
+  const tab = d.tab || 'repo', asked = (D.checks || []).filter((c) => c.projectId === p.id && c.status === 'proposed').length;
+  const tabs = `<div class="tabs dtabs" role="tablist">${[['repo', 'Repository'], ['rules', 'Agents'], ['checks', 'Checks', asked], ['verify', 'Verify']].map(([k, l, n]) => `<button role="tab" class="tab" aria-selected="${tab === k}" data-act="card-tab" data-tab-id="${k}">${l}${n ? ` <span class="ping" title="${n} waiting for approval">${n}</span>` : ''}</button>`).join('')}</div>`;
   return `<header class="drawer-head"><div><div class="eyebrow">${esc(p.key)} · Project settings</div><h2>${esc(p.name)}</h2></div>${closeBtn}</header>
-    <div class="drawer-scroll"><form class="dform" id="repo-form">
+    ${tabs}<div class="drawer-scroll" data-scroll="ps:${esc(p.id)}:${tab}">${tab !== 'repo' ? '' : `<form class="dform" id="repo-form">
       <p class="desc" style="margin-top:0">Link a GitHub repository so agents can write code. Each card gets its own branch, <code>crewline/CARD-ID</code>, and approved cards are merged into the branch below.</p>
       <label>Repository<input id="pr-repo" data-draft="pr-repo" value="${v('pr-repo')}" placeholder="https://github.com/owner/repo" autocomplete="off"></label>
       <label>Branch to merge into<input id="pr-branch" data-draft="pr-branch" value="${v('pr-branch')}" placeholder="main" autocomplete="off"></label>
       ${ui.formErr ? `<div class="err" role="alert">${esc(ui.formErr)}</div>` : ''}
       ${ui.repoMsg ? `<div class="status-box ${ui.repoMsg.ok ? 'ok' : 'warn'}">${esc(ui.repoMsg.text)}</div>` : ''}
       <div class="btn-row"><button class="btn primary" type="submit">Save</button>${p.repoUrl ? '<button class="btn" type="button" data-act="test-repo">Test access</button>' : ''}</div>
-    </form>
-    ${rulesFormHTML(p)}
-    ${checksFormHTML(p)}
-    ${verifyFormHTML(p)}
-    ${tokenFormHTML(p.id)}</div>`;
+    </form>${tokenFormHTML(p.id)}`}
+    ${tab === 'rules' ? rulesFormHTML(p) : tab === 'checks' ? checksFormHTML(p) : tab === 'verify' ? verifyFormHTML(p) : ''}</div>`;
 }
 /** GitHub token entry for the workspace (projectId null) or one project. The saved token is never shown. */
 function tokenFormHTML(projectId) {
@@ -1714,7 +1821,7 @@ function tokenFormHTML(projectId) {
   else if (projectId) status = `<div class="status-box ${fallback ? 'ok' : 'warn'}">${fallback ? `This project uses ${fallback}. Add a token here only if this repository needs a different one.` : '<strong>No GitHub token yet.</strong> Add one here or in Settings so agents can work in this repository.'}</div>`;
   else status = `<div class="status-box ${g.fromEnv ? 'ok' : 'warn'}">${g.fromEnv ? "Using the token in the server's .env file. A token saved here takes its place." : '<strong>No GitHub token yet.</strong> Agents need one to clone, push and merge.'}</div>`;
   return `<form class="dform token-form" id="${projectId ? 'pgh-form' : 'gh-form'}">
-      <div class="sec-h" style="margin:4px 0 0">${projectId ? 'GitHub token for this repository' : 'GitHub token'}</div>
+      <h3>${projectId ? 'GitHub token for this repository' : 'GitHub token'}</h3>
       ${status}
       <label>${own.set ? 'Replace the token' : 'Token'}<input id="${cid(key)}" data-draft="${esc(key)}" type="password" value="${esc(ui.drafts[key] || '')}" placeholder="github_pat_…" autocomplete="off" spellcheck="false"><span class="hint">Create a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained token</a> limited to the repositories you'll link, with <strong>Contents: Read and write</strong>. Only the server uses it; agents never see it.</span></label>
       ${ui.tokenErr && ui.tokenErr.key === key ? `<div class="err" role="alert">${esc(ui.tokenErr.text)}</div>` : ''}
@@ -1769,7 +1876,12 @@ function renderDrawer() {
   if (!h) return shut();
   const opening = el.hidden;
   setHTML('drawer', h); el.hidden = false; app.classList.add('has-drawer');
-  if (opening && !CALM && el.animate) el.animate([{ opacity: 0, transform: 'translateX(18px)' }, { opacity: 1, transform: 'none' }], { duration: 170, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  if (opening && !CALM && el.animate) el.animate([{ opacity: 0, transform: 'translateX(18px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: 'cubic-bezier(.32,.72,0,1)' });
+}
+function openRemoteForm() {
+  const pl = projectList();
+  if (!ui.drafts['rm-project'] || !D.projects[ui.drafts['rm-project']]) ui.drafts['rm-project'] = view.kind === 'project' ? view.id : (pl[0] && pl[0].id) || '';
+  openForm('remote-form', null);
 }
 function openForm(kind, id) {
   ui.formErr = ''; ui.repoMsg = null; ui.tokenErr = null;
@@ -1777,7 +1889,7 @@ function openForm(kind, id) {
   if (kind === 'agent-form') {
     const a = id ? D.agents[id] : null;
     Object.assign(ui.drafts, {
-      'ag-name': a ? a.name : '', 'ag-role': a ? a.role : '', 'ag-model': a ? a.model : (D.settings.defaultModel || 'claude-sonnet-5-5'),
+      'ag-name': a ? a.name : '', 'ag-role': a ? a.role : '', 'ag-model': a ? a.model : (D.settings.defaultModel || 'claude-sonnet-5-6'),
       'ag-instr': a ? a.instructions : '', 'ag-code': a ? a.canCode : true, 'ag-turns': a ? String(a.maxTurns) : '60', 'ag-plain': a ? !!a.plainEnglish : false, 'ag-shell': a ? a.shellAccess === 'full' : false, 'ag-brief': a ? a.briefing || '' : '',
     });
   } else if (kind === 'project-settings') {
@@ -1791,6 +1903,39 @@ function openForm(kind, id) {
   ui.drawer = { kind, id }; ui.sideOpen = false; render();
   const first = document.querySelector('#drawer input:not([type=checkbox]), #drawer textarea'); if (first) first.focus();
 }
+
+/* ---------- addresses: the page and the open card, thread or profile are in the URL, so links and the back button work ---------- */
+const PAGES = new Set(['inbox', 'agents', 'usage', 'settings', 'skills', 'activity', 'ops', 'new-project', 'new-channel']);
+const IN_URL = new Set(['card', 'thread', 'member']);
+let route = '';
+function routeNow() {
+  const e = encodeURIComponent, d = ui.drawer;
+  const page = view.kind === 'project' ? `p/${e(view.id)}/${e(view.tab || 'discussion')}` : view.kind === 'channel' ? 'c/' + e(view.id) : view.kind === 'agents' && view.focus ? 'agents/' + e(view.focus) : view.kind;
+  return '#/' + page + (d && IN_URL.has(d.kind) ? `?${d.kind}=${e(d.id)}` : '');
+}
+/** What an address asks for, or null when it isn't one of these. */
+function readRoute(hash) {
+  const m = /^#\/([^?]*)(?:\?(card|thread|member)=(.+))?$/.exec(hash); if (!m) return null;
+  try {
+    const [kind, id, tab] = m[1].split('/').map(decodeURIComponent);
+    const to = kind === 'p' && id ? { kind: 'project', id, tab: ['board', 'archive'].includes(tab) ? tab : 'discussion' } : kind === 'c' && id ? { kind: 'channel', id } : kind === 'agents' && id ? { kind, focus: id } : PAGES.has(kind) ? { kind } : null;
+    return to && { view: to, drawer: m[2] ? { kind: m[2], id: m[2] === 'thread' ? Number(m[3]) : decodeURIComponent(m[3]) } : null };
+  } catch { return null; }
+}
+/** Goes where an address points. Returns whether it was one. */
+function followRoute(hash) {
+  const to = readRoute(hash); if (!to) return false;
+  view = to.view; ui.drawer = to.drawer && (to.drawer.kind === 'card' || (to.drawer.kind === 'member' && (D.agents[to.drawer.id] || D.users[to.drawer.id]))) ? to.drawer : null; ui.sideOpen = false; ui.adding = false; ui.meMenu = false;
+  if (view.kind === 'activity') loadActivity();
+  if (to.drawer && to.drawer.kind === 'thread') openThread(to.drawer.id);
+  return true;
+}
+function writeRoute(soft) {
+  const now = routeNow(); if (now === route) return;
+  // Only somewhere a person went is a step back; what the page settled on by itself replaces the address.
+  history[route && !soft ? 'pushState' : 'replaceState'](null, '', now); route = now;
+}
+window.addEventListener('popstate', () => { if (mode !== 'live' || location.hash === route) return; if (followRoute(location.hash)) { route = location.hash; saveView(); render(true); } });
 
 /* ---------- render, keeping focus and scroll ---------- */
 function autosize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; }
@@ -1889,11 +2034,10 @@ function morphEl(el, n, full) {
   else if (name === 'INPUT') { if (el.type !== 'file' && (full ? el.value !== now : was !== now)) el.value = now; }
   else if (name === 'TEXTAREA' || name === 'SELECT') { if (full ? el.value !== now : was !== now) el.value = now; }
 }
-/** Something new on the page fades in; a message, card or agent pane also rises a little. */
+/** A message, card or agent that arrives rises into place. Anything else, such as a page someone opened, is just there. */
 function appear(n) {
-  if (!n.animate) return;
-  const item = n.matches('.msg,.sys,.card,.pane,.toast');
-  n.animate(item ? [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }] : [{ opacity: 0 }, { opacity: 1 }], { duration: item ? 180 : 130, easing: 'ease-out' });
+  if (!n.animate || !n.matches('.msg,.sys,.card,.pane,.ask')) return;
+  n.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 180, easing: 'cubic-bezier(.23,1,.32,1)' });
 }
 /** Where each card on the board is, before a redraw. */
 function cardRects() {
@@ -1936,7 +2080,8 @@ function render(soft) {
   const drawerScroll = document.querySelector('#drawer .drawer-scroll:not([data-scroll])');
   const ds = drawerScroll ? drawerScroll.scrollTop : 0;
   buildIndex();
-  renderSide(); renderMain(); renderDrawer();
+  renderMain(); renderDrawer(); renderSide();
+  writeRoute(softRender);
   tickClocks();
   document.querySelectorAll('[data-scroll]').forEach((el) => {
     const s = sc[el.dataset.scroll], stick = el.hasAttribute('data-stick');
@@ -2144,8 +2289,11 @@ document.addEventListener('click', (e) => {
   if (mode !== 'live') return;
   const pk = t.closest('[data-pick]'); if (pk) { e.preventDefault(); pick(+pk.dataset.pick); return; }
   if (mp.open && !t.closest('.cmp-input')) closePop();
+  // Deciding on one thing moves the next under the pointer, so the second half of a double-click decides nothing.
+  if (e.detail > 1 && t.closest('.ask .btn')) return;
   // Buttons that ask "click again to…": a click anywhere else cancels them.
   if (ui.armed && !CONFIRM_ACTS.has((t.closest('[data-act]') || { dataset: {} }).dataset.act)) ui.armed = null;
+  if (ui.meMenu && !t.closest('[data-act="me-menu"]')) { ui.meMenu = false; if (!t.closest('.me-menu')) scheduleRender(); }
   const nt = t.closest('[data-note]'); if (nt) { openNote(Number(nt.dataset.note)); return; }
   const ap = t.closest('[data-approve]'); if (ap) { e.stopPropagation(); approve(ap.dataset.approve); return; }
   const ch = t.closest('[data-changes]'); if (ch) { requestChanges(ch.dataset.changes); return; }
@@ -2171,6 +2319,7 @@ document.addEventListener('click', (e) => {
     if (k === 'new-project' || k === 'new-channel') { const f = document.getElementById(k === 'new-project' ? 'np-name' : 'nc-name'); if (f) f.focus(); }
     return;
   }
+  const co = t.closest('[data-checks-of]'); if (co) { openForm('project-settings', co.dataset.checksOf); ui.drawer.tab = 'checks'; render(); return; }
   const ca = t.closest('[data-check-approve]'); if (ca) { checksAction(() => api('POST', '/api/checks/' + ca.dataset.checkApprove + '/approve'), 'Approved. Agents can run it now.'); return; }
   const ckd = t.closest('[data-check-decline]'); if (ckd) { checksAction(() => api('POST', '/api/checks/' + ckd.dataset.checkDecline + '/decline'), 'Declined.'); return; }
   const cr = t.closest('[data-check-remove]'); if (cr) { checksAction(() => api('DELETE', '/api/checks/' + cr.dataset.checkRemove), 'Removed.'); return; }
@@ -2191,7 +2340,10 @@ document.addEventListener('click', (e) => {
   if (actEl) {
     const k = actEl.dataset.act;
     if (k === 'menu') { ui.sideOpen = true; render(); }
-    else if (k === 'theme') { theme = theme === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('crewline-theme', theme); } catch (_) {} applyTheme(); render(); }
+    else if (k === 'theme') flipTheme();
+    else if (k === 'me-menu') { ui.meMenu = !ui.meMenu; render(); const first = $('.me-item'); if (ui.meMenu && first && e.detail === 0) first.focus(); }
+    else if (k === 'unfold') { const id = Number(actEl.dataset.id); if (ui.unfolded.has(id)) ui.unfolded.delete(id); else ui.unfolded.add(id); render(); }
+    else if (k === 'copy-link') navigator.clipboard.writeText(location.href).then(() => toast('Link copied'), () => toast('Your browser blocked copying. The address bar has the link.'));
     else if (k === 'new-card') newCard();
     else if (k === 'feed-more') {
       // Earlier threads go in above; what was on screen stays where it was.
@@ -2214,7 +2366,7 @@ document.addEventListener('click', (e) => {
     else if (k === 'unfocus-pane') { view = { kind: 'agents' }; saveView(); render(); }
     else if (k === 'usage-days') { ui.usage.days = Number(actEl.dataset.days) || 7; hideTip(); loadUsage(true); render(); }
     else if (k === 'chart-table') { const id = actEl.dataset.chartId; ui.chartTable[id] = !ui.chartTable[id]; hideTip(); render(); }
-    else if (k === 'card-tab' && ui.drawer && ui.drawer.kind === 'card') { ui.drawer = { ...ui.drawer, tab: actEl.dataset.tabId }; render(); }
+    else if (k === 'card-tab' && ui.drawer && (ui.drawer.kind === 'card' || ui.drawer.kind === 'project-settings')) { ui.drawer = { ...ui.drawer, tab: actEl.dataset.tabId }; render(); }
     else if (k === 'pick-run' && ui.drawer && ui.drawer.kind === 'card') { ui.drawer = { ...ui.drawer, run: Number(actEl.dataset.run) }; render(); }
     else if (k === 'diff-file') { const el = document.getElementById('df-' + actEl.dataset.i); if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
     else if (k === 'add-card') { ui.adding = true; render(); const i = $('#add-card-input'); if (i) i.focus(); }
@@ -2265,11 +2417,7 @@ document.addEventListener('click', (e) => {
       ui.pickAgents = new Set((D.channels[view.id].agents || []));
       openForm('channel-agents', view.id);
     }
-    else if (k === 'new-remote') {
-      const pl = projectList();
-      if (!ui.drafts['rm-project'] || !D.projects[ui.drafts['rm-project']]) ui.drafts['rm-project'] = view.kind === 'project' ? view.id : (pl[0] && pl[0].id) || '';
-      openForm('remote-form', null);
-    }
+    else if (k === 'new-remote') openRemoteForm();
     else if (k === 'edit-agent') openForm('agent-form', actEl.dataset.agent);
     else if (k === 'settings-reset') { settingsDrafts(); render(); }
     else if (k === 'project-settings' && view.kind === 'project') openForm('project-settings', view.id);
@@ -2366,13 +2514,14 @@ document.addEventListener('keydown', (e) => {
   if (ta && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(ta.closest('form')); return; }
   if (e.target.id === 'add-card-input' && e.key === 'Escape') { ui.adding = false; render(); return; }
   if (e.key === 'Enter' && e.target.matches && e.target.matches('.card')) { ui.drawer = { kind: 'card', id: e.target.dataset.card }; render(); return; }
-  if (e.key === 'Escape') { if (ui.drawer) { ui.drawer = null; render(); } else if (view.kind === 'agents' && view.focus) { view = { kind: 'agents' }; saveView(); render(); } else if (ui.sideOpen) { ui.sideOpen = false; render(); } return; }
+  if (e.key === 'Escape') { if (ui.meMenu) { ui.meMenu = false; render(); const b = $('.me-row'); if (b) b.focus(); } else if (ui.drawer) { ui.drawer = null; render(); } else if (view.kind === 'agents' && view.focus) { view = { kind: 'agents' }; saveView(); render(); } else if (ui.sideOpen) { ui.sideOpen = false; render(); } return; }
   const el = e.target, typing = el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'Enter' && el.matches && el.matches('.ch-col')) { showTip(el); return; }
   const go = (v) => { view = v; ui.drawer = null; ui.sideOpen = false; ui.adding = false; saveView(); render(); };
   const k = e.key.toLowerCase();
   if (k === 'a') { e.preventDefault(); go({ kind: 'agents' }); }
+  else if (k === 'w' && canDecide()) { e.preventDefault(); go({ kind: 'inbox' }); }
   else if (k === 'u' && canDo('settings.manage')) { e.preventDefault(); go({ kind: 'usage' }); loadUsage(true); }
   else if ((k === 'b' || k === 'k' || k === 'd') && projectList().length) { e.preventDefault(); go({ kind: 'project', id: view.kind === 'project' ? view.id : projectList()[0].id, tab: k === 'd' ? 'discussion' : 'board' }); }
   else if (k === 'n' && canDo('workspace.write') && projectList().length) { e.preventDefault(); newCard(); }
@@ -2445,6 +2594,7 @@ setInterval(() => { if ([...D.runs.values()].some((r) => r.status === 'running')
 async function enter(early) {
   applyState((early && await early) || await api('GET', '/api/state'));
   mode = 'live';
+  followRoute(location.hash);
   connect();
   if (view.kind === 'activity') loadActivity();
   render();

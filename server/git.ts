@@ -83,14 +83,48 @@ export class Git {
     return 'Connected. Crewline can read the repository and the branch exists.';
   }
 
-  /** Creates or refreshes the bare mirror and the read-only main checkout. Returns the main checkout. */
-  async sync(project: RepoProject): Promise<string> {
+  /** Per project: the end of the queue of work on the server's copy, and a refresh that is queued but not started. */
+  private queues = new Map<string, Promise<unknown>>();
+  private refreshes = new Map<string, { key: string; done: Promise<string> }>();
+
+  /** One thing at a time on a project's server copy. Two at once would write its config, or delete each other's branches. */
+  private exclusive<T>(projectId: string, work: () => Promise<T>): Promise<T> {
+    const next = (this.queues.get(projectId) ?? Promise.resolve()).then(work, work);
+    this.queues.set(projectId, next.catch(() => {}));
+    return next;
+  }
+
+  /**
+   * Creates or refreshes the bare mirror and the read-only main checkout. Returns the main checkout. A caller that
+   * arrives while a refresh is waiting to start shares it: that one still sees everything pushed before the call.
+   */
+  sync(project: RepoProject): Promise<string> {
+    const key = [project.repoUrl, project.defaultBranch, project.token].join('\n');
+    const waiting = this.refreshes.get(project.id);
+    if (waiting?.key === key) return waiting.done;
+    const entry = { key, done: this.exclusive(project.id, () => {
+      if (this.refreshes.get(project.id) === entry) this.refreshes.delete(project.id);
+      return this.refresh(project);
+    }) };
+    this.refreshes.set(project.id, entry);
+    return entry.done;
+  }
+
+  /** The commit a branch is at, from a fresh copy. Empty when there is no such branch. */
+  async commitOf(project: RepoProject, branch: string): Promise<string> {
+    if (!this.validBranch(branch)) return '';
+    await this.sync(project);
+    return (await this.server(['-C', this.paths(project.id).bare, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).catch(() => '')).trim();
+  }
+
+  private async refresh(project: RepoProject): Promise<string> {
     const p = this.paths(project.id);
     await mkdir(p.base, { recursive: true });
     if (!existsSync(p.bare)) {
       await this.server(['init', '--bare', '--quiet', p.bare]);
       await this.server(['-C', p.bare, 'remote', 'add', 'origin', project.repoUrl]);
-    } else {
+    } else if ((await this.server(['-C', p.bare, 'config', '--get', 'remote.origin.url']).catch(() => '')).trim() !== project.repoUrl) {
+      // Only when it changed: every write replaces the config file, and anything reading it at that moment fails.
       await this.server(['-C', p.bare, 'remote', 'set-url', 'origin', project.repoUrl]);
     }
     // The bare repo mirrors GitHub's branches; crewline/* branches are pushed to GitHub before anything relies on them.
@@ -175,14 +209,17 @@ export class Git {
       await this.agent(['-C', dir, 'bundle', 'create', '--quiet', bundle, 'HEAD'], who);
       const p = this.paths(project.id);
       await this.sync(project);
-      await this.server(['-C', p.bare, 'fetch', '--quiet', bundle, `+HEAD:refs/heads/${branch}`]);
-      const commits = Number((await this.server(['-C', p.bare, 'rev-list', '--count', `${project.defaultBranch}..${branch}`])).trim());
-      // No commits and nothing uncommitted: the card's result is in its thread (a review, an investigation, a report).
-      if (!commits) return { branch, commits: 0, stat: '', sha: '' };
-      const sha = (await this.server(['-C', p.bare, 'rev-parse', `refs/heads/${branch}`])).trim();
-      const stat = (await this.server(['-C', p.bare, 'diff', '--stat', `${project.defaultBranch}...${sha}`])).trim();
-      await this.server(['-C', p.bare, 'push', '--quiet', '--force', 'origin', `${sha}:refs/heads/${branch}`], { token: project.token });
-      return { branch, commits, stat, sha };
+      // Until the branch is on GitHub, a refresh would remove it from the server's copy again.
+      return await this.exclusive(project.id, async () => {
+        await this.server(['-C', p.bare, 'fetch', '--quiet', bundle, `+HEAD:refs/heads/${branch}`]);
+        const commits = Number((await this.server(['-C', p.bare, 'rev-list', '--count', `${project.defaultBranch}..${branch}`])).trim());
+        // No commits and nothing uncommitted: the card's result is in its thread (a review, an investigation, a report).
+        if (!commits) return { branch, commits: 0, stat: '', sha: '' };
+        const sha = (await this.server(['-C', p.bare, 'rev-parse', `refs/heads/${branch}`])).trim();
+        const stat = (await this.server(['-C', p.bare, 'diff', '--stat', `${project.defaultBranch}...${sha}`])).trim();
+        await this.server(['-C', p.bare, 'push', '--quiet', '--force', 'origin', `${sha}:refs/heads/${branch}`], { token: project.token });
+        return { branch, commits, stat, sha };
+      });
     } finally {
       await rm(bundle, { force: true });
     }
@@ -209,7 +246,7 @@ export class Git {
    * submitted (submit_for_review only takes the card's own folder), and the caller deletes it when done.
    */
   /** `as` clones it as another user than the agent's own (a check's user); left out, it is the agent's. */
-  async disposableCheckout(project: RepoProject, ref: string, agent: AgentRef, label: string, as?: Identity | null): Promise<{ dir: string; branch: string }> {
+  async disposableCheckout(project: RepoProject, ref: string, agent: AgentRef, label: string, as?: Identity | null): Promise<{ dir: string; branch: string; sha: string }> {
     const p = this.paths(project.id);
     const branch = (ref || project.defaultBranch).trim();
     if (!this.validBranch(branch)) throw new HttpError(400, `"${branch}" isn't a valid branch name.`);
@@ -223,7 +260,8 @@ export class Git {
     const who = as !== undefined ? as : this.sandbox.identityFor(agent);
     await this.giveTo(dir, who);
     await this.agent(['clone', '--quiet', '--no-hardlinks', '--branch', branch, p.bare, dir], who);
-    return { dir, branch };
+    const sha = (await this.agent(['-C', dir, 'rev-parse', 'HEAD'], who)).trim();
+    return { dir, branch, sha };
   }
 
   /**
@@ -305,9 +343,13 @@ export class Git {
    * the branch after review, so if it no longer points there this throws a 412 and merges nothing.
    */
   async mergeCard(project: RepoProject, cardId: string, message: string, submitted: string | null): Promise<{ sha: string; full: string; rebased: boolean }> {
+    await this.sync(project);
+    return this.exclusive(project.id, () => this.mergeSynced(project, cardId, message, submitted));
+  }
+
+  private async mergeSynced(project: RepoProject, cardId: string, message: string, submitted: string | null): Promise<{ sha: string; full: string; rebased: boolean }> {
     const p = this.paths(project.id);
     const branch = BRANCH_PREFIX + cardId;
-    await this.sync(project);
     if (!(await this.server(['-C', p.bare, 'branch', '--list', branch])).trim()) {
       throw new HttpError(409, `Nothing to merge: ${branch} doesn't exist. The agent needs to submit its work first.`);
     }

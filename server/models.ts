@@ -7,8 +7,8 @@ export type ModelInfo = { id: string; name: string; use: string; usage: 'high' |
 
 export const MODELS: ModelInfo[] = [
   { id: 'claude-fable-5-2', name: 'Fable 5.2', use: 'The hardest problems: deep reasoning and long, complex builds', usage: 'high' },
-  { id: 'claude-opus-5-5', name: 'Opus 5.5', use: 'Complex coding, planning and reviews', usage: 'high' },
-  { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', use: 'Everyday coding, reviews and conversation', usage: 'medium' },
+  { id: 'claude-opus-5-6', name: 'Opus 5.6', use: 'Complex coding, planning and reviews', usage: 'high' },
+  { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6', use: 'Everyday coding, reviews and conversation', usage: 'medium' },
   { id: 'claude-haiku-5-5', name: 'Haiku 5.5', use: 'Quick, simple tasks: triage, summaries and small edits', usage: 'low' },
 ];
 

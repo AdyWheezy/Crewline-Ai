@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { Config } from './config.ts';
 import type { ToolDef } from './agentTools.ts';
 import type { Agent, Usage } from './store.ts';
+import { idleBrowsers } from './idleBrowser.ts';
 import type { Identity } from './sandbox.ts';
 import type { RunSkill } from './skills.ts';
 
@@ -187,6 +188,17 @@ export function skillOptions(skills: RunSkill[]): { plugins?: { type: 'local'; p
   };
 }
 
+/** Wakes the agent's browser before a browser call, and lets it be paused again afterwards. */
+function browserHooks(uid: number) {
+  const matcher = 'mcp__browser__.*';
+  const done = async () => { idleBrowsers.end(uid); return {}; };
+  return {
+    PreToolUse: [{ matcher, hooks: [async () => { await idleBrowsers.begin(uid); return {}; }] }],
+    PostToolUse: [{ matcher, hooks: [done] }],
+    PostToolUseFailure: [{ matcher, hooks: [done] }],
+  };
+}
+
 export class ClaudeRunner implements AgentRunner {
   readonly name = 'claude';
   readonly browser = Object.keys(browserServer('', null)).length > 0;
@@ -234,7 +246,10 @@ export class ClaudeRunner implements AgentRunner {
         cwd: input.cwd,
         systemPrompt: { type: 'preset', preset: 'claude_code', append: input.systemAppend + projectInstructions(input.cwd) },
         ...permissionOptions(input.agent, builtins, input.canWrite),
-        mcpServers: { crewline, ...browserServer(input.cwd, input.identity) },
+        // Check-ins read the board and never open a page, so they start without a browser and think less.
+        mcpServers: { crewline, ...(input.kind === 'checkin' ? {} : browserServer(input.cwd, input.identity)) },
+        ...(input.kind === 'checkin' ? { effort: 'low' as const } : {}),
+        ...(input.identity ? { hooks: browserHooks(input.identity.uid) } : {}),
         maxTurns: input.maxTurns,
         resume: input.resume ?? undefined,
         abortController: controller,
@@ -337,6 +352,17 @@ export class ClaudeRunner implements AgentRunner {
   }
 }
 
+/**
+ * Pages are drawn by the processor (there is no graphics card), and one animated page can take every core there is.
+ * All agents' browsers share half of the cores, at a lower priority than the agents themselves.
+ */
+export function browserLimits(cores = os.cpus().length, usable = os.availableParallelism(), platform: string = process.platform): string[] {
+  if (platform !== 'linux') return [];
+  // With only some of the machine's cores to use, their numbers aren't known, so only the priority is set.
+  const pin = cores > 1 && usable === cores ? ['taskset', '-c', `${Math.ceil(cores / 2)}-${cores - 1}`] : [];
+  return [...pin, 'nice', '-n', '5'];
+}
+
 /** Where the server looks for a browser agents can drive. Set CREWLINE_BROWSER to use another, or to "off". */
 const BROWSER_CANDIDATES = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
 
@@ -359,11 +385,12 @@ export function browserServer(cwd: string, identity: Identity | null, env: NodeJ
     return {};
   }
   const out = path.join(identity ? identity.home : cwd, '.crewline-browser');
+  const [command, ...before] = [...(identity ? browserLimits() : []), process.execPath];
   return {
     browser: {
       type: 'stdio' as const,
-      command: process.execPath,
-      args: [cli, '--headless', '--isolated', '--browser', 'chromium', '--executable-path', exe,
+      command,
+      args: [...before, cli, '--headless', '--isolated', '--browser', 'chromium', '--executable-path', exe,
         // The container has no user namespaces for Chromium's own sandbox; the agent's system user is the limit.
         '--no-sandbox',
         // file:// pages (a mockup in the clone) are allowed; the agent can already read those files.
