@@ -266,11 +266,11 @@ export class Store {
     return rows.map(toCheck);
   }
 
-  /** Whether a check hit its time limit in each of its last runs, counted since this version of it was approved. */
+  /** Whether a check hit its time limit in each of its last runs, counted since this version of it was approved. Runs cut off by a restart or a stop don't count. */
   async checkStuck(check: Check, runs: number): Promise<boolean> {
     const rows = await this.db.query(
       `select a.detail from audit_log a join project_checks c on c.id = $1
-       where a.action = 'check.run' and a.target = c.project_id and starts_with(a.detail, c.name || ' on ') and a.at >= coalesce(c.decided_at, c.created_at)
+       where a.action = 'check.run' and a.target = c.project_id and starts_with(a.detail, c.name || ' on ') and a.detail not like '%(exit code null)' and a.at >= coalesce(c.decided_at, c.created_at)
        order by a.id desc limit $2`, [check.id, runs]);
     return rows.length === runs && rows.every((r: Row) => /: stopped after \d+ minutes$/.test(r.detail));
   }

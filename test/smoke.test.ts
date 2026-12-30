@@ -843,7 +843,8 @@ test('named checks: agents propose, an owner approves, any agent runs them on a 
   const hitLimit = () => server.runtime.store.audit(coder.id, 'check.run', 'app', 'slow on main: stopped after 5 minutes');
   await hitLimit(); await hitLimit();
   assert.equal(await server.runtime.store.checkStuck(slowCheck, 3), false, 'twice could be bad luck');
-  await hitLimit();
+  await server.runtime.store.audit(coder.id, 'check.run', 'app', 'slow on main: failed (exit code null)');
+  await hitLimit(); // One cut off by a restart in between says nothing.
   await assert.rejects(tool(coder, 'run_check').handler(ctx(coder), { name: 'slow' }), /was not run: it hit its 5-minute limit the last 3 times[^]*propose_check/);
   assert.match(await tool(coder, 'list_checks').handler(ctx(coder), {}), /`slow`[^\n]*don't run it as it is/);
   assert.match(await tool(coder, 'run_check').handler(ctx(coder), { name: 'slow', again: true }), /passed in \d+s/);
