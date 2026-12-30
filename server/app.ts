@@ -393,7 +393,7 @@ export async function buildApp(cfg: Config): Promise<App> {
     }
     if (body.runTimeoutMinutes !== undefined) {
       const n = Number(body.runTimeoutMinutes);
-      if (!Number.isInteger(n) || n < 5 || n > 240) throw new HttpError(400, 'The time limit must be from 5 to 240 minutes.');
+      if (!Number.isInteger(n) || n < 5 || n > 240) throw new HttpError(400, 'How often to check on long work must be from 5 to 240 minutes.');
       patch.runTimeoutMinutes = n;
     }
     if (body.archiveDoneAfterDays !== undefined) {

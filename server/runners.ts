@@ -227,7 +227,9 @@ export class ClaudeRunner implements AgentRunner {
       ),
     });
     const skills = input.skills ?? [];
-    const builtins = [...(input.canWrite ? CODE_TOOLS : READ_TOOLS), ...(skills.length ? ['Skill'] : [])];
+    // A look at another agent's run judges its steps: no files, no shell, no browser.
+    const look = input.kind === 'lookin';
+    const builtins = look ? [] : [...(input.canWrite ? CODE_TOOLS : READ_TOOLS), ...(skills.length ? ['Skill'] : [])];
     const controller = new AbortController();
     input.signal.addEventListener('abort', () => controller.abort(), { once: true });
 
@@ -247,7 +249,7 @@ export class ClaudeRunner implements AgentRunner {
         systemPrompt: { type: 'preset', preset: 'claude_code', append: input.systemAppend + projectInstructions(input.cwd) },
         ...permissionOptions(input.agent, builtins, input.canWrite),
         // Check-ins read the board and never open a page, so they start without a browser and think less.
-        mcpServers: { crewline, ...(input.kind === 'checkin' ? {} : browserServer(input.cwd, input.identity)) },
+        mcpServers: { crewline, ...(input.kind === 'checkin' || look ? {} : browserServer(input.cwd, input.identity)) },
         ...(input.kind === 'checkin' ? { effort: 'low' as const } : {}),
         ...(input.identity ? { hooks: browserHooks(input.identity.uid) } : {}),
         maxTurns: input.maxTurns,
@@ -471,6 +473,10 @@ export class SimulatedRunner implements AgentRunner {
       if (input.kind === 'timeout') {
         await input.call('update_verify_steps', { steps: 'Run the smoke tests on staging; run the full e2e suite with timeout_minutes 15 only for big changes. (simulated)', reason: 'The full suite took the whole time box. (simulated)' });
         await input.call('post_message', { text: 'Report: the full suite took the whole time box, so I changed the steps. (simulated)' });
+        return done('');
+      }
+      if (input.kind === 'lookin') {
+        await input.call('judge_run', { going_in_circles: false, why: 'It is working through the task. (simulated)' });
         return done('');
       }
       if (input.kind === 'stalled') {

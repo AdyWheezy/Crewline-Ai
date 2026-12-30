@@ -17,7 +17,7 @@ function modelDetail(value) {
   const m = modelInfo(value);
   return m ? `<span class="model-detail"><span class="usage-pill u-${m.usage}">${USAGE[m.usage]}</span>${esc(m.use)}.</span>` : '<span class="model-detail">A model id from your Claude plan.</span>';
 }
-const RUN_KIND = { chat: 'Reply', work: 'Work', changes: 'Changes', review: 'Review', plan: 'Planning', agent: 'Agent chat', ops: 'SSH result', checkin: 'Check-in', stalled: 'Stuck card', verify: 'Verify', timeout: 'Time-out report', checks: 'Checks setup' };
+const RUN_KIND = { chat: 'Reply', work: 'Work', changes: 'Changes', review: 'Review', plan: 'Planning', agent: 'Agent chat', ops: 'SSH result', checkin: 'Check-in', stalled: 'Stuck card', lookin: 'Progress check', verify: 'Verify', timeout: 'Time-out report', checks: 'Checks setup' };
 const RUN_STATUS = { queued: 'Queued', running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
 const I = {
   menu: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>',
@@ -1639,7 +1639,7 @@ function settingsHTML() {
         + row('st-checkin', 'Check in when work stalls', `When nothing is running but cards are waiting, ${pm} looks at what should start next. At most every 10 minutes per project.`, sw('st-checkin')))}
       ${card('Agents', 'Capacity and limits for agent runs.',
         row('st-max', 'Agents at once', 'More at once finishes sooner but uses your Claude limits faster.', num('st-max', 1, 10, ''))
-        + row('st-timeout', 'Time limit per run', 'A run that goes past this is stopped and marked failed.', num('st-timeout', 5, 240, 'minutes'))
+        + row('st-timeout', 'Check on long work every', "The Project Manager looks in on work that is still going after this long, and stops it if it's going in circles. An agent that does nothing at all for this long is stopped.", num('st-timeout', 5, 240, 'minutes'))
         + row('st-model', 'Default model', `Used for new agents; each agent can change it. ${modelDetail(ui.drafts['st-model'])}`, modelSelect('st-model', 'st-model', ui.drafts['st-model']))
         + row('st-fallback', 'When a model reaches its usage limit', 'The run carries on with the model you pick, in the same conversation, and the thread says so. Useful when your plan limits your largest model separately.', `<select id="st-fallback" data-draft-select="st-fallback"><option value="">Stop the run</option>${modelList().map((m) => `<option value="${esc(m.id)}"${ui.drafts['st-fallback'] === m.id ? ' selected' : ''}>Carry on with ${esc(m.name)}</option>`).join('')}${ui.drafts['st-fallback'] && !modelList().some((m) => m.id === ui.drafts['st-fallback']) ? `<option value="${v('st-fallback')}" selected>Carry on with ${v('st-fallback')}</option>` : ''}</select>`)
         + row('st-resume', 'Carry on after a restart', 'When Crewline restarts for an update or after a crash, agents that were working go back in the queue and continue where they stopped. When off, their runs fail.', sw('st-resume')))}

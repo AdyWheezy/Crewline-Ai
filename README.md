@@ -317,7 +317,8 @@ Locally, agents run as your own user, without the per-agent sandbox the Docker i
 ## How agents work
 
 - **Who wakes up.** A new thread in a project goes to the Project Manager. Mentioning an agent (`@Atlas`, `@ProjectManager`) goes to that agent. A message in a card's thread goes to the agent assigned to the card. A reply goes to the agent that last spoke in the thread.
-- **The queue.** At most a set number of runs go at once (3 by default), each with a time limit. You can change both in Settings, and stop any run from the card or the agent's profile. Each agent works on one thing at a time, and answers messages alongside it, so a question doesn't wait for a long task. The Project Manager also works on several projects at once: one run per project (a review in one project doesn't hold up a check-in in another), plus one for conversations outside projects. Runs in the same project still wait their turn, in order.
+- **The queue.** At most a set number of runs go at once (3 by default). You can change that in Settings, and stop any run from the card or the agent's profile. Each agent works on one thing at a time, and answers messages alongside it, so a question doesn't wait for a long task. The Project Manager also works on several projects at once: one run per project (a review in one project doesn't hold up a check-in in another), plus one for conversations outside projects. Runs in the same project still wait their turn, in order.
+- **Long work.** Work isn't cut off for taking long. Every 30 minutes, the Project Manager looks at what a run has been doing and says in the thread whether it's getting somewhere. If it's going in circles, the run is stopped and the Project Manager decides what to do differently. An agent that does nothing at all for 30 minutes is stopped straight away, and so is one the Project Manager couldn't check on by the next look, an hour in. You can change the 30 minutes in Settings. A Dev-Ops verify pass has a fixed time instead.
 - **What each agent can do.** Every agent gets Crewline's own tools: post messages, read the board and threads, create and update cards. Workers can also `submit_for_review`. Only the lead can `assign_and_start`, `approve_card`, `request_changes` and `flag_for_human`. No agent can move a card to Done itself. Agents that write code also get Claude Code's file and shell tools inside their own clone. The lead and other agents get read-only access to the code.
 - **Your team.** Add, edit, pause or remove agents from the sidebar and their profiles: name, role, model, instructions, whether they write code, and how many turns a run may take. New agents report to the Project Manager.
 
@@ -507,7 +508,7 @@ In Docker, the server runs as root inside the container with most privileges dro
 | `SECRET_KEY_FILE` | `./data/secret.key` | The key that encrypts tokens and SSH keys saved in the app. In Docker it lives on the `secrets` volume. |
 | `CREWLINE_BROWSER` | automatic | Path to the browser agents drive, or `off`. |
 
-The number of agents at once, the run time limit, the default model and whether every merge needs your approval are set in the app, under Settings.
+The number of agents at once, how often long work is checked on, the default model and whether every merge needs your approval are set in the app, under Settings.
 
 ## How it's put together
 

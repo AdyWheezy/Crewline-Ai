@@ -202,6 +202,8 @@ export class Checks {
       const [cmd, args, shell] = identity
         ? ['nice', ['-n', '10', ...git.sandbox.as(identity), 'bash', '-c', check.command], false]
         : [check.command, [] as string[], true];
+      // A check says nothing until it ends, and has a time limit of its own.
+      this.runtime.heard(run.id, check.timeoutMinutes * 60_000);
       const out = await runCommand(cmd, args, { cwd: dir, env, shell, timeoutMs: check.timeoutMinutes * 60_000, signal: this.runtime.signalFor(run.id) });
       return { name: check.name, branch, exitCode: out.exitCode, timedOut: out.timedOut, seconds: Math.round((Date.now() - started) / 1000), output: out.output, sha: checkout.sha };
     } finally {

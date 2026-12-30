@@ -25,8 +25,8 @@ export type ToolDef = {
   name: string;
   description: string;
   shape: z.ZodRawShape;
-  /** local: every agent that runs inside Crewline (not remote agents). */
-  who: 'all' | 'lead' | 'worker' | 'remote' | 'ops' | 'local';
+  /** local: every agent that runs inside Crewline (not remote agents). lookin: only while the lead checks on a long run. */
+  who: 'all' | 'lead' | 'worker' | 'remote' | 'ops' | 'local' | 'lookin';
   handler: (ctx: ToolCtx, args: any) => Promise<string>;
 };
 
@@ -425,6 +425,16 @@ export const TOOLS: ToolDef[] = [
     handler: async (ctx, a) => ctx.runtime.finishVerify(await mustCard(ctx, a.card_id), ctx.agent.id, !!a.passed, a.notes),
   },
   {
+    name: 'judge_run',
+    description: 'Say whether the work you were asked to check on is getting somewhere or going in circles. Going in circles stops it, and you then decide what happens to its card.',
+    shape: {
+      going_in_circles: z.boolean().describe('true stops the work. Only when it repeats itself without learning anything new; slow or long work is false.'),
+      why: z.string().min(10).max(500).describe('One or two plain sentences people will read: what it has got done, or what it keeps repeating.'),
+    },
+    who: 'lookin',
+    handler: async (ctx, a) => ctx.runtime.judgeRun(ctx.agent, ctx.run, a.going_in_circles, a.why),
+  },
+  {
     name: 'wait_for_task',
     description: 'Get your next task from Crewline, waiting up to wait_seconds (default 45) for one to arrive. If you already have a task in progress, it returns that one again.',
     shape: { wait_seconds: z.number().int().min(1).max(90).optional() },
@@ -440,7 +450,11 @@ export const TOOLS: ToolDef[] = [
   },
 ];
 
-export function toolsFor(agent: Agent): ToolDef[] {
+/** What a look at a long run may use: reading, and its one answer. */
+const LOOK_TOOLS = ['judge_run', 'read_thread', 'view_diff'];
+
+export function toolsFor(agent: Agent, kind = ''): ToolDef[] {
+  if (kind === 'lookin') return TOOLS.filter((t) => LOOK_TOOLS.includes(t.name));
   return TOOLS.filter((t) =>
     t.who === 'all'
     || (t.who === 'lead' && agent.isLead)

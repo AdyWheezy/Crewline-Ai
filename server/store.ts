@@ -840,9 +840,9 @@ export class Store {
   /** The newest Claude Code session this agent had on this card or thread, to resume. */
   async lastSession(agentId: string, cardId: string | null, scope: string, parent: number | null): Promise<string | null> {
     const rows = cardId
-      ? await this.db.query<{ session_id: string }>(`select session_id from runs where agent_id = $1 and card_id = $2 and session_id is not null order by id desc limit 1`, [agentId, cardId])
+      ? await this.db.query<{ session_id: string }>(`select session_id from runs where agent_id = $1 and card_id = $2 and kind <> 'lookin' and session_id is not null order by id desc limit 1`, [agentId, cardId])
       : await this.db.query<{ session_id: string }>(
-        `select session_id from runs where agent_id = $1 and card_id is null and scope = $2 and parent_id is not distinct from $3 and session_id is not null order by id desc limit 1`,
+        `select session_id from runs where agent_id = $1 and card_id is null and kind <> 'lookin' and scope = $2 and parent_id is not distinct from $3 and session_id is not null order by id desc limit 1`,
         [agentId, scope, parent],
       );
     return rows[0]?.session_id ?? null;
