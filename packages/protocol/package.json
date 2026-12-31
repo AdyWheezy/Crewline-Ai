@@ -1,0 +1,3 @@
+{ "name": "@crewline/protocol", "version": "2.0.0-alpha.0", "private": true, "license": "MIT", "type": "module",
+  "exports": { ".": "./src/index.ts", "./commands": "./src/commands.ts", "./agent-tools": "./src/agentTools.ts" },
+  "dependencies": { "zod": "^4.6.7" } }

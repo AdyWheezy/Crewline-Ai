@@ -1,8 +1,0 @@
-#!/bin/sh
-# Starts Claude Code as one agent's own unprivileged user.
-# The Crewline server runs as root inside the container so that agents cannot read its
-# environment (database password, GitHub token) or each other's files. It passes:
-#   CREWLINE_AGENT_UID  the numeric user for this agent
-#   CLAUDE_REAL_BIN     the Claude Code binary bundled with the Agent SDK
-# nice: whatever an agent runs gives way to the app itself, so the pages stay quick while agents work.
-exec nice -n 10 setpriv --reuid="$CREWLINE_AGENT_UID" --regid="$CREWLINE_AGENT_UID" --clear-groups -- "$CLAUDE_REAL_BIN" "$@"
