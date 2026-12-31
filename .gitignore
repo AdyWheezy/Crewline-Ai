@@ -3,3 +3,7 @@ data/
 .env
 *.log
 .claude/
+dist/
+test-results/
+playwright-report/
+*.tgz

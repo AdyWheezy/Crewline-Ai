@@ -2,8 +2,8 @@
  * The seams between the parts of the server. Each part is written against these, and tested with the others faked.
  * Nothing here knows about HTTP or about any one vendor.
  */
-import type { AgentProvider, Candidate, CheckDef, CheckResult, Edition, EngineId, FileChange, FileDiff, Launcher, McpServerSpec, Member, Project, ProjectSuggestion, FolderList, Run, Step, Task } from '@crewline/protocol';
-import type { CommandInput, CommandName, CommandOutput } from '@crewline/protocol/commands';
+import type { AgentProvider, Candidate, CheckDef, CheckResult, Edition, EngineId, FileChange, FileDiff, Job, Launcher, McpServerSpec, Member, Project, ProjectSuggestion, FolderList, Run, Step, Task } from '@crewline/protocol';
+import type { CommandName, CommandOutput, CommandParsed } from '@crewline/protocol/commands';
 import type { Store } from './store/store.ts';
 
 export interface Config {
@@ -40,6 +40,10 @@ export interface GitService {
   folders(path?: string): Promise<FolderList>;
   /** Makes the mirror, or brings it up to date, and returns the latest commit on the branch. */
   sync(project: Project, branch?: string): Promise<string>;
+  /**
+   * Call it again for the same attempt to keep the work and hand the agent a newer version of the project's branch (`from`), under that
+   * branch's own name, so it can merge or rebase onto it. `submit` then compares with the newest version the work contains.
+   */
   createWorktree(project: Project, opts: { attemptId: string; branch: string; from: string }): Promise<Worktree>;
   /** A throwaway checkout of one exact commit, with no link back. For checks and reviews. */
   checkout(project: Project, sha: string, label: string): Promise<{ path: string; dispose(): Promise<void> }>;
@@ -106,8 +110,14 @@ export interface Supervisor {
   start(): Promise<void>;
   /** Snapshots what is running, stops the agents, and leaves everything ready to carry on. */
   stop(): Promise<void>;
-  /** Something changed. Safe to call as often as you like. */
+  /**
+   * Something changed. Safe to call as often as you like.
+   * Commands only write down what a person chose, then wake the supervisor, which works out the rest from the rows: a new job in 'planning',
+   * a decision marked 'answered' with its option, a paused or dropped job, a new builder. Work that has moved already is left alone.
+   */
   wake(): void;
+  /** Starts a job that takes a merge back out again. */
+  revert?(landingId: string, by: Member): Promise<Job>;
   stopRun(runId: string, by: Member): Promise<void>;
   /** Passes a person's words to whoever is working on it. */
   say(jobId: string, taskId: string | null, messageId: string): Promise<void>;
@@ -139,7 +149,7 @@ export interface Services {
 }
 
 export interface Caller { member: Member; via: 'browser' | 'cli' }
-export type Handlers = { [N in CommandName]?: (s: Services, input: CommandInput<N>, by: Caller) => Promise<CommandOutput<N>> | CommandOutput<N> };
+export type Handlers = { [N in CommandName]?: (s: Services, input: CommandParsed<N>, by: Caller) => Promise<CommandOutput<N>> | CommandOutput<N> };
 export class Refused extends Error {
   readonly status: 400 | 403 | 404 | 409 | 422;
   constructor(status: 400 | 403 | 404 | 409 | 422, message: string) { super(message); this.name = 'Refused'; this.status = status; }

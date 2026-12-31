@@ -15,7 +15,7 @@
     "dev": "node scripts/dev.mjs",
     "demo": "node packages/server/src/main.ts demo",
     "start": "node packages/server/src/main.ts start",
-    "test": "node --test \"packages/*/test/**/*.test.ts\"",
+    "test": "node --test --test-concurrency=6 \"packages/*/test/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/web/tsconfig.json --noEmit",
     "lint": "oxlint",
     "build": "node scripts/build.mjs",

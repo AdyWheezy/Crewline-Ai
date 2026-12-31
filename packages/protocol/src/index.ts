@@ -5,3 +5,4 @@ export * from './ids.ts';
 export * from './machine.ts';
 export * from './proof.ts';
 export type * from './results.ts';
+export * from './web.ts';

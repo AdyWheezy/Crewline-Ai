@@ -67,7 +67,7 @@ export interface Agent extends Row {
 }
 
 export interface Engine extends Row {
-  /** Same as the id. */
+  /** Which engine this is. The row has an id of its own. */
   engine: EngineId; label: string; tier: SupportTier; enabled: boolean;
   /** For custom ACP agents and local model servers. Never holds a secret. */
   config: { command?: string; args?: string[]; baseUrl?: string; provider?: string };
@@ -141,6 +141,8 @@ export interface Feedback { from: 'check' | 'review' | 'person' | 'landing' | 's
 
 export interface Attempt extends Row {
   taskId: string; n: number; branch: string; worktree: string; builderId: string; engine: EngineId;
+  /** The commit this work started from. */
+  baseSha?: string | null;
   status: 'active' | 'submitted' | 'landed' | 'superseded' | 'abandoned';
   /** Goes up whenever a run takes over. Commands from an older epoch are refused. */
   epoch: number; session: SessionRef | null; handoff: Handoff | null; snapshots: number;
