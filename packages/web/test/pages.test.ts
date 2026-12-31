@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { DEMO_REQUESTS } from '@crewline/adapters/demo';
 import { emptyState, type Agent, type Capabilities, type Engine, type Landing, type ProjectSuggestion, type State, type Task, type UsageReport } from '@crewline/protocol';
 import { cannot, engineIdFor, engineWords, howTo, isReady, joinCommand, limitWords, sortEngines, splitCommand, stoppedBy } from '../src/features/crew/engines.ts';
 import { weekWords } from '../src/features/crew/week.ts';
@@ -7,6 +8,7 @@ import { isKind } from '../src/features/history/kinds.ts';
 import { byDay, mergedList } from '../src/features/history/merged.ts';
 import { bars, named, ticks, totals } from '../src/features/history/usage.ts';
 import { examples } from '../src/features/project/examples.ts';
+import { DEMO } from '../src/features/now/ideas.ts';
 import { wrongKey } from '../src/features/settings/keys.ts';
 import { given } from '../src/features/settings/people/roles.ts';
 import { approved, draftOf, isAddress, stepFor } from '../src/features/start/steps.ts';
@@ -120,3 +122,5 @@ test('the first run starts at what is missing, and never at a step without its f
   assert.equal(stepFor('nonsense', s, null, false), 'ask');
   assert.ok(isAddress('git@example.com:a/b.git') && isAddress('https://x.y/z') && !isAddress('C:\\code\\shop') && !isAddress('/home/x'));
 });
+
+test('the demo only suggests what its scripted agents can do', () => assert.deepEqual(DEMO, DEMO_REQUESTS.map((r) => r.ask)));

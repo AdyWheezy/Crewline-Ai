@@ -7,13 +7,12 @@ import { useCan } from '../../state/ui.ts';
 import { Button } from '../../ui/Button.tsx';
 import { Strand } from '../../ui/Strand.tsx';
 import { AskBox } from '../ask/AskBox.tsx';
-
-const TRY = ['Fix a test that sometimes fails', 'Find what makes the start page slow, and make it faster', 'Bring the README up to date with the code'];
+import { DEMO, TRY } from './ideas.ts';
 
 /** Before the first job there is only one thing to do, so that is all there is. */
 export function Welcome({ project }: { project: boolean }) {
   const [, go] = useLocation(), [start, setStart] = useState(''), admin = useCan('admin'), can = useCan('member');
-  const name = useApp((s) => projects(s.data)[0]?.name);
+  const name = useApp((s) => projects(s.data)[0]?.name), ideas = useApp((s) => s.demo) ? DEMO : TRY;
   return (
     <div className="mx-auto max-w-2xl px-5 pt-[14vh] pb-16 max-sm:px-4 max-sm:pt-8">
       {!project ? <>
@@ -23,9 +22,9 @@ export function Welcome({ project }: { project: boolean }) {
       </> : <>
         <h1 className="text-title font-strong">{can ? `What do you want done in ${name}?` : `Nothing has been asked for in ${name} yet`}</h1>
         {can && <>
-          <p className="mt-2 mb-5 max-w-[60ch] text-read text-ink-2">Say it the way you would to a colleague. One small thing is a good start.</p>
+          <p className="mt-2 mb-5 max-w-[60ch] text-read text-ink-2">{ideas === DEMO ? 'The agents here follow scripts, so pick one of these. The first shows the most.' : 'Say it the way you would to a colleague. One small thing is a good start.'}</p>
           <AskBox large start={start} />
-          <ul aria-label="Ideas" className="mt-6">{TRY.map((t) => <li key={t}><button type="button" onClick={() => setStart(t)} className="w-full rounded-control border-t py-2.5 text-left text-ink-2 hover:text-ink pointer-coarse:min-h-11">{t}</button></li>)}</ul>
+          <ul aria-label="Ideas" className="mt-6">{ideas.map((t) => <li key={t}><button type="button" onClick={() => setStart(t)} className="w-full rounded-control border-t py-2.5 text-left text-ink-2 hover:text-ink pointer-coarse:min-h-11">{t}</button></li>)}</ul>
         </>}
       </>}
       <figure className="mt-12 flex items-center gap-4 text-small text-ink-3">
