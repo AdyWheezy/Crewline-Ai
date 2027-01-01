@@ -58,6 +58,7 @@ export function adminAnswers({ rows, get, set }: Tools): { [N in CommandName]?: 
     'connection.test': ({ id }) => { const c = get('connection', id), bad = !!c.problem; return set('connection', c, { ok: !bad, checkedAt: now(), problem: bad ? `${c.label} didn't accept this key.` : null }); },
     'connection.remove': ({ id }) => { get('connection', id); put([{ table: 'connection', id, gone: true }]); return null; },
     'member.invite': ({ role }) => ({ url: `https://crewline.example.com/#join=${role}-${'x'.repeat(36)}`, expiresAt: new Date(Date.now() + 7 * DAY).toISOString() }),
+    'member.invites': () => ({ invites: [{ id: '00000000000000a1', role: 'member', label: 'Noor', by: 'mem_robin', expiresAt: new Date(Date.now() + 6 * DAY).toISOString() }] }), 'member.cancelInvite': () => ({ ok: true }),
     'member.setRole': ({ id, role }) => set('member', get('member', id), { role }), 'member.disable': ({ id, disabled }) => set('member', get('member', id), { disabledAt: disabled ? now() : null }),
     'member.signInLink': () => ({ url: `https://crewline.example.com/#link=${'x'.repeat(40)}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() }),
     'history.list': ({ projectId, before, limit = 100 }) => {

@@ -35,7 +35,7 @@ export async function submitWork(ctx: Ctx, live: LiveRun, input: SubmitWork): Pr
   const sub = await git.submit(project, attempt.worktree, attempt.baseSha ?? '');
   if (sub.problems.length) return refuse(`Not handed in yet:\n${sub.problems.map((p) => `- ${p}`).join('\n')}\n\nFix that and call submit again.`);
   if (last && !last.voided && last.treeSha === sub.treeSha && task.feedback.some((f) => f.from === 'check' || f.from === 'landing')) return refuse('This is exactly the work that was sent back, with nothing changed. Fix the problem first. If the problem is somewhere else, use report_blocked and say where.');
-  const flags = await flagsFor(ctx, store.must('project', project.id), sub);
+  const { flags, flagged } = await flagsFor(ctx, store.must('project', project.id), sub);
 
   return store.tx((): Reply => {
     // Things may have moved while git was working.
@@ -48,7 +48,7 @@ export async function submitWork(ctx: Ctx, live: LiveRun, input: SubmitWork): Pr
       addMessage(w, run.jobId, taskId, { kind: 'agent', id: live.agent.id, name: live.agent.name }, input.summary);
       return w.add('candidate', {
         taskId, jobId: run.jobId, attemptId: a.id, n: store.list('candidate', 'taskId = ?', taskId).length + 1, baseSha: sub.baseSha, headSha: sub.headSha, treeSha: sub.treeSha, contractVersion: now.contractVersion,
-        summary: input.summary, files: sub.files, added: sub.added, removed: sub.removed, commits: sub.commits, flags,
+        summary: input.summary, files: sub.files, added: sub.added, removed: sub.removed, commits: sub.commits, flags, flagged,
         claims: input.claims.map((c) => ({ criterionId: c.criterionId, checkId: c.checkId || null, files: c.files.map((f) => f.replaceAll('\\', '/').replace(/^\.\//, '')), note: c.note })), startHere: input.startHere, voided: false,
       });
     });

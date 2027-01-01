@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Change } from './events.ts';
-import type { Agent, AgentRole, Attempt, Candidate, Connection, Engine, Job, LogEntry, Member, Project, ProjectSuggestion, Role, SearchHit, Settings, Step, UsageReport, Doctor, FileDiff, FolderList, Task } from './results.ts';
+import type { Agent, AgentRole, Attempt, Candidate, Connection, Engine, Invite, Job, LogEntry, Member, Project, ProjectSuggestion, Role, SearchHit, Settings, Step, UsageReport, Doctor, FileDiff, FolderList, Task } from './results.ts';
 
 /**
  * Every action and every question, defined once. POST /api/<name> is made from this list, and so are the
@@ -88,6 +88,8 @@ export const COMMANDS = {
   // people
   'me.update': def<Member>()('do', 'viewer', 'Change your own name', z.object({ name: line(60) })),
   'member.invite': def<{ url: string; expiresAt: string }>()('do', 'admin', 'Make a link for one person', z.object({ role: z.enum(['admin', 'member', 'viewer']), label: text(60).default('') })),
+  'member.invites': def<{ invites: Invite[] }>()('ask', 'admin', 'Invites that nobody has used yet', none),
+  'member.cancelInvite': def<{ ok: true }>()('do', 'admin', 'Make an invite stop working', z.object({ id: z.string().length(16).regex(/^[a-f0-9]+$/) })),
   'member.setRole': def<Member>()('do', 'admin', 'Change what someone may do', z.object({ id, role: z.enum(['admin', 'member', 'viewer']) })),
   'member.disable': def<Member>()('do', 'admin', 'Remove someone, or let them back in', z.object({ id, disabled: z.boolean() })),
   'member.signInLink': def<{ url: string; expiresAt: string }>()('do', 'admin', 'A one-time link for someone who is locked out', z.object({ id })),
@@ -95,7 +97,7 @@ export const COMMANDS = {
 
 export type CommandName = keyof typeof COMMANDS;
 /** Only in the team version. The single-owner version refuses them. */
-export const TEAM_COMMANDS: readonly CommandName[] = ['member.invite', 'member.setRole', 'member.disable', 'member.signInLink'];
+export const TEAM_COMMANDS: readonly CommandName[] = ['member.invite', 'member.invites', 'member.cancelInvite', 'member.setRole', 'member.disable', 'member.signInLink'];
 export type CommandInput<N extends CommandName> = z.input<(typeof COMMANDS)[N]['input']>;
 export type CommandParsed<N extends CommandName> = z.output<(typeof COMMANDS)[N]['input']>;
 export type CommandOutput<N extends CommandName> = (typeof COMMANDS)[N] extends Def<z.ZodType, infer O> ? O : never;

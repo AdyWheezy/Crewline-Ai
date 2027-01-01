@@ -7,7 +7,7 @@ import type { Processes } from '../launch/index.ts';
 import { lineRedactor } from '../auth/redact.ts';
 import { Refused, type CheckRunner, type Config, type GitService } from '../ports.ts';
 import { Digest } from './digest.ts';
-import { LogFile, forgetLogs, readLog } from './logFile.ts';
+import { LogFile, forgetLogs, forgetTemps, readLog } from './logFile.ts';
 import { PackageCache, recipeFor } from './packages.ts';
 import { shellCommand } from './shell.ts';
 import { Slots } from './slots.ts';
@@ -39,7 +39,7 @@ export class LocalChecks implements CheckRunner {
     this.#slots = new Slots(options.atOnce ?? Math.floor(availableParallelism() / 2));
     this.#packages = new PackageCache(options.config.dataDir);
     this.#logs = join(options.config.dataDir, 'logs', 'checks');
-    const forgetting = forgetLogs(this.#logs, KEEP_LOGS_DAYS).finally(() => this.#tidying.delete(forgetting));
+    const forgetting = Promise.all([forgetLogs(this.#logs, KEEP_LOGS_DAYS), forgetTemps(options.processes.users ? join(options.config.dataDir, 'checks') : tmpdir())]).finally(() => this.#tidying.delete(forgetting));
     this.#tidying.add(forgetting);
   }
 

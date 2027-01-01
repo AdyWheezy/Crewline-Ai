@@ -11,7 +11,7 @@ const project = (more: object = {}, checkWith: object = {}) => ({ id: 'prj_1', t
 async function flags(change: Record<string, string>, p = project()): Promise<string[]> {
   const git = smallGit('.', START), base = await git.sync(p), head = await git.overlay(p, base, (git.person(change), await git.sync(p)), Object.keys(change));
   const files = (await git.diff(p, base, head)).files as unknown as Candidate['files'];
-  return (await flagsFor({ s: { git } } as unknown as Ctx, p, { baseSha: base, headSha: head, files })).sort();
+  return (await flagsFor({ s: { git } } as unknown as Ctx, p, { baseSha: base, headSha: head, files })).flags.sort();
 }
 const pkg = (more: object): Record<string, string> => ({ 'package.json': JSON.stringify({ ...PKG, ...more }) });
 
@@ -49,13 +49,18 @@ describe('what stands out about a change', () => {
     assert.deepEqual(await flags({ 'package-lock.json': '{"x":1}' }, calm), ['check-config']);
   });
   test('what nobody could read does, however few lines it has', async () => {
-    const git = smallGit('.', START), p = project(), base = await git.sync(p), big = (patch: string | null, path = 'src/data.js', binary = false) => flagsFor({ s: { git: { ...git, diff: async () => ({ truncated: false, files: [{ path, oldPath: null, change: 'added', added: 1, removed: 0, binary, generated: false, patch }] }) } } } as unknown as Ctx, p, { baseSha: base, headSha: base, files: [{ path, change: 'added', added: 1, removed: 0 }] });
+    const git = smallGit('.', START), p = project(), base = await git.sync(p), big = async (patch: string | null, path = 'src/data.js', binary = false) => (await flagsFor({ s: { git: { ...git, diff: async () => ({ truncated: false, files: [{ path, oldPath: null, change: 'added', added: 1, removed: 0, binary, generated: false, patch }] }) } } } as unknown as Ctx, p, { baseSha: base, headSha: base, files: [{ path, change: 'added', added: 1, removed: 0 }] })).flags;
     assert.deepEqual(await big(null), ['large'], 'too large to show');
     assert.deepEqual(await big(`diff --git a/x b/x\n+${'x'.repeat(100_000)}\n`), ['large']);
     assert.deepEqual(await big(`diff --git a/x b/x\n+${'x'.repeat(1000)}\n`), []);
     assert.deepEqual(await big(null, 'a.bin', true), ['binary']);
     assert.deepEqual(await big('diff --git a/lib b/lib\nindex 1111111..2222222 160000\n-Subproject commit 1111111\n+Subproject commit 2222222\n', 'lib'), ['dependency'], 'code from another repository');
     assert.deepEqual(await big('diff --git a/x b/x\nindex 1111111..2222222 100644\n+index 1..2 160000\n'), [], 'and not a file that only mentions it');
+  });
+  test('says which files it is about', async () => {
+    const git = smallGit('.', START), p = project(), base = await git.sync(p), head = await git.overlay(p, base, (git.person({ 'vite.config.ts': 'x', 'billing/a.js': 'y', 'src/b.js': 'z' }), await git.sync(p)), ['vite.config.ts', 'billing/a.js', 'src/b.js']);
+    const { flagged } = await flagsFor({ s: { git } } as unknown as Ctx, p, { baseSha: base, headSha: head, files: (await git.diff(p, base, head)).files as unknown as Candidate['files'] });
+    assert.deepEqual(flagged, { 'check-config': ['vite.config.ts'], 'protected-path': ['billing/a.js'] });
   });
   test('existing tests and protected paths, in any case', async () => {
     assert.deepEqual(await flags({ 'test/old.js': 'y' }), ['tests-changed']);

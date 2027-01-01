@@ -6,7 +6,7 @@ import { RelativeTime } from '../../../ui/RelativeTime.tsx';
 import { noteLooked } from '../changes/notes.ts';
 import { TaskLine } from '../TaskLine.tsx';
 import { useView } from '../view.ts';
-import { flagWords } from '../words.ts';
+import { flagFiles, flagWords } from '../words.ts';
 import { Checks } from './Checks.tsx';
 import { Evidence } from './Evidence.tsx';
 import { SecondOpinion } from './SecondOpinion.tsx';
@@ -31,6 +31,8 @@ export function Review() {
   );
 }
 
+const FlagFiles = ({ files }: { files: string[] }) => (files.length ? <>: {files.slice(0, 3).map((f, i) => <span key={f}>{i > 0 && ', '}<code className="break-all">{f}</code></span>)}{files.length > 3 && ` and ${files.length - 3} more`}</> : null);
+
 /** Why this stopped for a person, and what the agent took for granted. */
 function WhyAsked() {
   const { focus, shown } = useView(), d = focus.decision, c = shown.candidate!, flags = flagWords(c);
@@ -42,7 +44,7 @@ function WhyAsked() {
   if (!reason && !flags.length && !assumed) return null;
   return (
     <div className="mt-3 flex max-w-[66ch] flex-col gap-1 text-ui text-ink-2">
-      {flags.length > 0 && <p><strong className="text-ink">Look closely.</strong> {flags.join('. ')}.</p>}
+      {flags.length > 0 && <p><strong className="text-ink">Look closely.</strong> {c.flags.map((f, i) => <span key={f}>{flags[i]}<FlagFiles files={flagFiles(c, f)} />. </span>)}</p>}
       {reason && <p>{reason}</p>}
       {assumed && <p className="whitespace-pre-line">{assumed}</p>}
     </div>

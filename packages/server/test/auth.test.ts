@@ -69,6 +69,25 @@ test('guessing a password is slowed down', async () => {
   } finally { await s.close(); }
 });
 
+test('open invites can be seen and cancelled, and say nothing that opens them', async () => {
+  const s = await open({ edition: 'team' });
+  try {
+    const owner = s.person('owner'), admin = s.person('admin'), member = s.person('member');
+    const { url } = await s.call('member.invite', { role: 'member', label: 'Kim' }, admin.cookie), secret = url.split('#join=')[1]!, join = { secret, name: 'Kim', email: 'kim@example.com', password: GOOD };
+    const { url: other } = await s.call('member.invite', { role: 'viewer', label: 'Lee' }, admin.cookie);
+    const { invites } = await s.call('member.invites', {}, owner.cookie), kim = invites.find((i) => i.label === 'Kim')!;
+    assert.deepEqual([invites.length, kim.role, kim.by], [2, 'member', admin.member.id]); assert.ok(!JSON.stringify(invites).includes(secret));
+    for (const [name, input] of [['member.invites', {}], ['member.cancelInvite', { id: kim.id }]] as const) assert.equal((await s.post(`/api/${name}`, input, member.cookie)).status, 403);
+    await s.call('member.cancelInvite', { id: kim.id }, admin.cookie);
+    assert.equal((await s.post('/auth/join', join)).status, 403);
+    assert.equal((await s.post('/api/member.cancelInvite', { id: kim.id }, admin.cookie)).status, 404);
+    assert.equal((await s.post('/auth/join', { ...join, secret: other.split('#join=')[1]! })).status, 200, 'the others still work');
+    assert.equal((await s.call('member.invites', {}, owner.cookie)).invites.length, 0);
+    const { url: high } = await s.call('member.invite', { role: 'admin' }, owner.cookie), [boss] = (await s.call('member.invites', {}, admin.cookie)).invites;
+    assert.ok(high); assert.equal(boss!.role, 'admin');
+  } finally { await s.close(); }
+});
+
 test('an invite makes one person with the role it was made for', async () => {
   const s = await open({ edition: 'team' });
   try {

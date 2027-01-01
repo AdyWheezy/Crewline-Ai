@@ -45,9 +45,8 @@ export async function prove(ctx: Ctx, taskId: string, signal: AbortSignal): Prom
     if (signal.aborted || !stillProving(ctx, candidate) || checksKey(store.must('project', project.id)) !== checksKey(project)) return;
   }
   const now = store.must('project', project.id), made = store.must('candidate', candidate.id), alone = undo ? { ok: true } : landsAlone(ctx, now, task, made);
-  // A small change that was seen to fail without the work and pass with it doesn't need a second opinion. Anything less does, if somebody is there to give one.
-  const plain = task.contract.risk === 'low' && !made.flags.length && evidenceFor(ctx, now, task, made).every((r) => r.state === 'shown' && r.proven);
-  const review = !undo && !plain && reviewers(ctx, now, task).length > 0;
+  // The builder wrote the test too, so somebody else always reads the work, if there is somebody. What Crewline saw counts besides.
+  const review = !undo && reviewers(ctx, now, task).length > 0;
   moveTask(ctx, taskId, { type: 'checks.passed', review, autoLand: alone.ok }, {
     type: 'checks.passed', text: state === 'none' ? 'There are no checks to run' : `${results.length === 1 ? `${results[0]!.name} passed` : 'Every check passed'}${results.some((r) => r.flaky) ? ', on the second try' : ''}`,
     patch: { activity: review ? 'Waiting for the review' : alone.ok ? 'Waiting to be merged' : 'Ready for you', activityAt: store.now().toISOString() },

@@ -57,6 +57,15 @@ export async function forgetLogs(dir: string, days: number, now = Date.now()): P
   }
 }
 
+/** A check that was killed couldn't remove its temporary folder. Another Crewline may be using the same place, so only old ones go. */
+export async function forgetTemps(dir: string, now = Date.now()): Promise<void> {
+  for (const name of await readdir(dir).catch(() => [])) {
+    if (!/^crewline-check-\w{6}$/.test(name)) continue;
+    const path = join(dir, name);
+    if (now - await stat(path).then((s) => s.mtimeMs, () => now) > 86_400_000) await rm(path, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 export async function readLog(dir: string, logId: string): Promise<{ text: string; truncated: boolean } | null> {
   if (!NAME.test(logId)) return null;
   try {

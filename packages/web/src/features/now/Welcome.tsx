@@ -26,7 +26,7 @@ export function Welcome({ project }: { project: boolean }) {
       </> : <>
         <h1 className="text-title font-strong">{can ? `What do you want done in ${name}?` : `Nothing has been asked for in ${name} yet`}</h1>
         {can && <>
-          <p className="mt-2 mb-5 max-w-[60ch] text-read text-ink-2">{ideas === DEMO ? 'The agents here follow scripts, so pick one of these. The first shows the most.' : 'Say it the way you would to a colleague. One small thing is a good start.'}</p>
+          <p className="mt-2 mb-5 max-w-[60ch] text-read text-ink-2">{ideas === DEMO ? "The agents here follow scripts, so pick one of these. Start with the first: one test fails in this project, and until that is fixed the tests can't show much." : 'Say it the way you would to a colleague. One small thing is a good start.'}</p>
           <NoEngine className="mb-4" />
           <AskBox large start={start} onMade={wide ? (id) => go(to.job(id)) : undefined} />
           <ul aria-label="Ideas" className="mt-6">{ideas.map((t) => <li key={t}><button type="button" onClick={() => setStart(t)} className="w-full rounded-control border-t py-2.5 text-left text-ink-2 hover:text-ink pointer-coarse:min-h-11">{t}</button></li>)}</ul>

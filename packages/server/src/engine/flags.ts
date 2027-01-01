@@ -27,27 +27,28 @@ const POINTER = /^(?:(?:new|deleted) file mode|index \S+) 160000$/m;
 export const isConfig = (path: string): boolean => DOTFILE.test(path) || TOP_CONFIG.test(path) || matchesAny(CONFIG, path);
 
 /** What a person should know before this is merged. Read from the change itself and the project as it is now, never from what the agent says about it. */
-export async function flagsFor(ctx: Ctx, project: Project, c: Pick<Candidate, 'baseSha' | 'headSha' | 'files'>): Promise<Flag[]> {
-  const out = new Set<Flag>(), { git } = ctx.s, diff = await git.diff(project, c.baseSha, c.headSha);
+export async function flagsFor(ctx: Ctx, project: Project, c: Pick<Candidate, 'baseSha' | 'headSha' | 'files'>): Promise<{ flags: Flag[]; flagged: Partial<Record<Flag, string[]>> }> {
+  const out = new Set<Flag>(), flagged: Partial<Record<Flag, string[]>> = {}, { git } = ctx.s, diff = await git.diff(project, c.baseSha, c.headSha);
   const patches = new Map<string, FileDiff>(diff.files.map((f) => [f.path, f])), json = new Map<string, Packages>(), asks = project.checkWith.dependencies;
   for (const f of c.files) if (/(?:^|\/)package\.json$/i.test(f.path)) json.set(f.path, packages(await git.file(project, c.baseSha, patches.get(f.path)?.oldPath ?? f.path), await git.file(project, c.headSha, f.path)));
   const named = await namedByChecks(ctx, project, c.baseSha);
   for (const f of c.files) {
+    const flag = (name: Flag): void => { out.add(name); const at = flagged[name] ??= []; if (at.length < 20 && !at.includes(f.path)) at.push(f.path); };
     const patch = patches.get(f.path), both = [f.path, patch?.oldPath ?? f.path], test = both.some((p) => isTest(project.testPaths, p)), lock = matchesAny(LOCKFILES, f.path);
-    if (f.change !== 'added' && test) out.add('tests-changed');
-    if (both.some((p) => matchesAny(project.checkWith.protectedPaths, p))) out.add('protected-path');
-    if (json.get(f.path)?.other || (!lock && both.some((p) => isConfig(p) || (!test && named(p))))) out.add('check-config');
-    if (patch?.binary) out.add('binary');
+    if (f.change !== 'added' && test) flag('tests-changed');
+    if (both.some((p) => matchesAny(project.checkWith.protectedPaths, p))) flag('protected-path');
+    if (json.get(f.path)?.other || (!lock && both.some((p) => isConfig(p) || (!test && named(p))))) flag('check-config');
+    if (patch?.binary) flag('binary');
     const elsewhere = lock || POINTER.test(patch?.patch ?? '');
-    if (asks && (elsewhere || json.get(f.path)?.dependencies || matchesAny(MANIFESTS, f.path))) out.add('dependency');
+    if (asks && (elsewhere || json.get(f.path)?.dependencies || matchesAny(MANIFESTS, f.path))) flag('dependency');
     // It says where the code comes from that the checks run with, so somebody looks at it also where new packages are fine.
-    if (elsewhere && !asks) out.add('check-config');
+    if (elsewhere && !asks) flag('check-config');
   }
   // A lockfile comes with its own thousands of lines, which say nothing about how much there is to read.
   const read = c.files.filter((f) => !matchesAny(LOCKFILES, f.path));
   if (read.reduce((n, f) => n + f.added + f.removed, 0) > LARGE.lines || read.length > LARGE.files || read.reduce((n, f) => n + length(patches.get(f.path)), 0) > LARGE.chars) out.add('large');
   if (!project.checks.some((x) => x.required && x.approvedBy)) out.add('no-checks');
-  return [...out];
+  return { flags: [...out], flagged };
 }
 
 /** The rules that each work was last looked at with, in this life of the server. */
@@ -62,9 +63,9 @@ export async function lookAgain(ctx: Ctx, candidateId: string): Promise<void> {
   looked.set(ctx, seen);
   // The work itself never changes, so the same rules say the same about it.
   while (seen.get(candidateId) !== rules()) {
-    const before = rules(), flags = await flagsFor(ctx, store.must('project', projectId), candidate), now = store.must('candidate', candidateId);
+    const before = rules(), { flags, flagged } = await flagsFor(ctx, store.must('project', projectId), candidate), now = store.must('candidate', candidateId);
     if (before !== rules()) continue;
-    if ([...flags].sort().join() !== [...now.flags].sort().join()) store.commit({ type: 'candidate.flags', text: 'What stands out about this work has changed', projectId, jobId: now.jobId, taskId: now.taskId }, (w) => w.set('candidate', now, { flags }));
+    if ([...flags].sort().join() !== [...now.flags].sort().join()) store.commit({ type: 'candidate.flags', text: 'What stands out about this work has changed', projectId, jobId: now.jobId, taskId: now.taskId }, (w) => w.set('candidate', now, { flags, flagged }));
     if (seen.size > 500) seen.clear();
     seen.set(candidateId, before);
   }

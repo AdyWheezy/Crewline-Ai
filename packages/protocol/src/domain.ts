@@ -184,6 +184,8 @@ export interface Candidate extends Row {
   taskId: string; jobId: string; attemptId: string; n: number; baseSha: string; headSha: string; treeSha: string; contractVersion: number;
   summary: string; files: { path: string; change: FileState; added: number; removed: number }[];
   added: number; removed: number; commits: number; flags: Flag[];
+  /** The files behind a flag, where it is about files. */
+  flagged?: Partial<Record<Flag, string[]>>;
   /** What the builder says proves each criterion. Crewline checks it; on its own it proves nothing. */
   claims: { criterionId: string; checkId: string | null; files: string[]; note: string }[];
   /** Files worth reading first, chosen by the builder. */

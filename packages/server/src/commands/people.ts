@@ -19,6 +19,15 @@ export const people = ({ accounts, url }: Outside): Handlers => ({
     return { url: `${url()}/#join=${secret}`, expiresAt };
   },
 
+  'member.invites': () => ({ invites: accounts.links.invites() }),
+  'member.cancelInvite'(s, { id }, by) {
+    const invite = accounts.links.invites().find((i) => i.id === id);
+    if (!invite) throw new Refused(404, 'That invite was used or has ended already.');
+    if (RANK[invite.role] > RANK[by.member.role]) throw new Refused(403, 'Only the owner can do that.');
+    accounts.links.cancelInvite(id);
+    return { ok: true as const };
+  },
+
   'member.setRole'(s, { id, role }, by) {
     const them = below(s, id, by);
     if (RANK[role] < RANK[them.role]) accounts.links.dropBy(id);

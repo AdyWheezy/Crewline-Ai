@@ -1,3 +1,4 @@
+import type { Role } from './domain.ts';
 import type { Flag, FileState, LogEventLite } from './lite.ts';
 export type { Agent, AgentRole, Attempt, Candidate, Connection, Engine, Job, Member, Project, Role, Settings, Step, Task } from './domain.ts';
 
@@ -15,6 +16,8 @@ export interface FileDiff {
   /** Unified diff of this one file. Null when it's binary or too large. */
   patch: string | null;
 }
+/** An invite nobody has used yet. Its id can't open anything. */
+export interface Invite { id: string; role: Exclude<Role, 'owner'>; label: string; by: string; expiresAt: string }
 export interface SearchHit { kind: 'job' | 'task' | 'message' | 'project' | 'agent'; id: string; jobId: string | null; projectId: string | null; title: string; snippet: string; at: string }
 export interface UsageLine { key: string; label: string; input: number; cacheRead: number; cacheWrite: number; output: number; costUsd: number | null; runs: number }
 export interface UsageReport {

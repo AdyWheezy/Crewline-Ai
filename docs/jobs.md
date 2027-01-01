@@ -71,7 +71,7 @@ A second agent reads the change and looks for defects. It can't approve or refus
 
 A reviewer can name an approved check, with one test file after it if that helps. Crewline runs no other command for it. It shows you what the reviewer says instead, and the work doesn't merge by itself.
 
-Small, low-risk work skips the review when Crewline saw a check fail without the change and pass with it, for each thing you asked for. What counts as too little is under [Proof](#proof).
+Every change is reviewed, if your crew has somebody other than the builder who can do it. Without a reviewer, small work can still merge by itself when Crewline saw a check fail without the change and pass with it, for each thing you asked for. What counts as too little is under [Proof](#proof).
 
 ## When it gets stuck
 

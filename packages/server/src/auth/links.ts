@@ -41,6 +41,12 @@ export class Links {
     return !!this.#store.one('select 1 from link where hash = ? and kind = ? and usedAt is null and expiresAt > ?', this.#hash(kind, secret), kind, this.#store.now().toISOString());
   }
   dropFor(memberId: string): void { this.#store.run(`delete from link where kind = 'link' and json_extract(doc, '$.memberId') = ?`, memberId); }
+  /** Invites that still work. The id is the start of the hash, which says nothing about the secret. */
+  invites(): { id: string; role: Exclude<Role, 'owner'>; label: string; by: string; expiresAt: string }[] {
+    return this.#store.all<{ hash: string; doc: string; expiresAt: string }>(`select hash, doc, expiresAt from link where kind = 'join' and usedAt is null and expiresAt > ? order by expiresAt`, this.#store.now().toISOString())
+      .map(({ hash, doc, expiresAt }) => { const { role, label, by } = JSON.parse(doc) as Extract<LinkDoc, { kind: 'join' }>; return { id: hash.slice(0, 16), role, label, by, expiresAt }; });
+  }
+  cancelInvite(id: string): void { this.#store.run(`delete from link where kind = 'join' and usedAt is null and substr(hash, 1, 16) = ?`, id); }
   /** Everything this person handed out that nobody has used yet. */
   dropBy(memberId: string): void { this.#store.run(`delete from link where usedAt is null and json_extract(doc, '$.by') = ?`, memberId); }
 }

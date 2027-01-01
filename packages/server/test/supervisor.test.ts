@@ -18,10 +18,10 @@ describe('the supervisor', { concurrency: 8 }, () => {
     assert.equal(ended.indexOf('run.ended'), ended.length - 1, 'a run ends once, and last');
   }));
 
-  test('a small change that is shown to work merges by itself, without a review', withCrew({ crew: ['planner', 'reviewer'], checks: { Tests: (at) => (read(at, 'b.txt') ? null : 'b.txt is missing') }, scripts: { plan: planning([{ key: 'T1', risk: 'low' }]) } }, async (c) => {
+  for (const reviewed of [true, false]) test(`a small change that is shown to work merges by itself, ${reviewed ? 'once the reviewer has read it' : 'also when there is nobody to review it'}`, withCrew({ crew: reviewed ? ['planner', 'reviewer'] : ['planner'], checks: { Tests: (at) => (read(at, 'b.txt') ? null : 'b.txt is missing') }, scripts: { plan: planning([{ key: 'T1', risk: 'low' }]) } }, async (c) => {
     c.ask();
     const t = await c.phase('done');
-    assert.equal(c.store.list('review').length, 0);
+    assert.equal(c.store.list('review').filter((r) => r.status === 'done').length, reviewed ? 1 : 0);
     assert.equal(c.store.list('decision').length, 0);
     assert.equal(c.store.list('landing')[0]!.rule, 'Small, low risk, and shown to work');
     assert.equal(c.store.list('landing')[0]!.approvedBy, null);

@@ -24,6 +24,8 @@ export function caveats(rows: readonly EvidenceRow[], candidate: Candidate, proj
     failed.length ? `${list([...new Set(failed)])} failed, but isn't required` : ''].filter(Boolean);
 }
 export const flagWords = (c: Candidate): string[] => c.flags.map((f) => FLAG_TEXT[f]);
+/** Which files a flag is about. Not for the size, where naming them says nothing. */
+export const flagFiles = (c: Candidate, flag: Candidate['flags'][number]): string[] => (flag === 'large' ? [] : c.flagged?.[flag] ?? []);
 
 /** What a reviewer said, in one sentence that agrees with why the work waits. */
 export function remarks(findings: readonly Finding[]): string {
