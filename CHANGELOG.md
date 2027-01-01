@@ -22,7 +22,7 @@ Crewline was written again from the beginning. It starts empty, beside version 1
 
 ### Known limits
 
-- The engine adapters have been tested against stand-ins, not with live accounts.
+- Claude has done one small job with a real account. Codex and OpenCode have only been tested against stand-ins.
 - It has only been run on Windows 11, not on Linux or macOS.
 - It is not on npm, and the container image has not been built yet.
 - Nothing can be brought over from version 1.

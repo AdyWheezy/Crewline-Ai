@@ -12,6 +12,7 @@ import { examples } from '../src/features/project/examples.ts';
 import { DEMO } from '../src/features/now/ideas.ts';
 import { wrongKey } from '../src/features/settings/keys.ts';
 import { given } from '../src/features/settings/people/roles.ts';
+import { notReady } from '../src/features/crew/look.ts';
 import { approved, draftOf, isAddress, stepFor, withSetup } from '../src/features/start/steps.ts';
 
 const NOW = Date.parse('2026-03-10T12:00:00Z'), day = 86_400_000, at = (ago: number): string => new Date(NOW - ago).toISOString();
@@ -21,6 +22,10 @@ const engine = (id: string, more: Partial<Engine> = {}, probe: Partial<NonNullab
   probe: { installed: true, version: '1', auth: 'subscription', models: [], problems: [], capabilities: able, ...probe }, ...more,
 } as unknown as Engine);
 
+test('only engines that could have become ready are looked at again', () => {
+  const list = [engine('claude', {}, { auth: 'signed-out' }), engine('codex', {}, { installed: false }), engine('opencode'), engine('goose', { enabled: false }, { auth: 'signed-out' }), engine('demo', {}, { auth: 'signed-out' })];
+  assert.deepEqual(notReady(list).map((e) => e.id), ['claude', 'codex']);
+});
 test('an engine is only called ready when an agent could start on it', () => {
   assert.equal(engineWords(engine('a')).word, 'Ready');
   assert.equal(isReady(engine('a', {}, { auth: 'signed-out' })), false);

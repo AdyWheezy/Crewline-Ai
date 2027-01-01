@@ -6,7 +6,7 @@ An engine is the program that runs an agent. Crewline starts the one installed o
 
 | Level | Engines | What it means today |
 | --- | --- | --- |
-| Supported | Claude, Codex, OpenCode | Each has an adapter that passes the same tests against a stand-in for the real program. None has been tried with a live account yet |
+| Supported | Claude, Codex, OpenCode | Each has an adapter that passes the same tests against a stand-in for the real program. Claude has done one small job with a real account. Codex and OpenCode haven't been tried with one yet |
 | Experimental | Everything else | It should work through the Agent Client Protocol. Nobody has checked each program |
 
 Crewline warns you when a program is outside the versions in the sections below. If you try an engine for real, please tell us how it went with the "Engine report" form.
@@ -30,7 +30,7 @@ Saved keys are encrypted. Crewline tests a key by asking the service for its lis
 | Install on macOS and Linux | `curl -fsSL https://claude.ai/install.sh \| bash` |
 | Sign in | `claude auth login` |
 | Versions | 2.1.302 or newer, before 2.2 |
-| Models | The list comes from the program. You can also type a full model name |
+| Models | The list comes from the program, so new ones appear once you update it. You can also type a full model name |
 
 - You need a paid Claude plan or a Console account.
 - Its settings files and the repository's `CLAUDE.md` are not loaded. Agents do read `AGENTS.md`. Put other instructions in the project's settings.

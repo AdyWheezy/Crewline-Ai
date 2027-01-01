@@ -1,39 +1,17 @@
 import type { Engine } from '@crewline/protocol';
 import { IconRefresh } from '@tabler/icons-react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link } from 'wouter';
 import { cx } from '../../lib/cx.ts';
 import { list } from '../../lib/format.ts';
 import { to } from '../../routes.ts';
-import { act } from '../../state/act.ts';
 import { useApp } from '../../state/hooks.ts';
-import { app } from '../../state/store.ts';
 import { Button } from '../../ui/Button.tsx';
 import { howTo, isReady, sortEngines } from '../crew/engines.ts';
 import { EngineRow } from '../crew/EngineRow.tsx';
+import { useLook } from '../crew/look.ts';
 import { Command, LINK, Out } from '../settings/parts.tsx';
 import { Head } from './Head.tsx';
-
-const SOON = 5000;
-/**
- * Looks at every engine that can't work yet. It starts programs but never a model, so it costs nothing. It also looks by itself
- * when somebody comes back to this page, because they were most likely away to install one.
- */
-function useLook(): { busy: boolean; looked: boolean; look: () => void } {
-  const [busy, setBusy] = useState(false), [looked, setLooked] = useState(false), last = useRef(0);
-  const look = useCallback((): void => {
-    last.current = Date.now();
-    setBusy(true);
-    const waiting = Object.values(app.getState().data.engine).filter((e) => e.enabled && e.engine !== 'demo' && !isReady(e));
-    void Promise.all(waiting.map((e) => act('engine.check', { engine: e.engine }, { quiet: true }))).finally(() => { setBusy(false); setLooked(true); });
-  }, []);
-  useEffect(() => {
-    const back = (): void => { if (document.visibilityState === 'visible' && Date.now() - last.current > SOON) look(); };
-    window.addEventListener('focus', back);
-    return () => window.removeEventListener('focus', back);
-  }, [look]);
-  return { busy, looked, look };
-}
 
 /** What can do the work on this computer, and how to get one going when nothing can. */
 export function Engines({ onNext }: { onNext: () => void }) {

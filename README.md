@@ -7,7 +7,7 @@ Direct a crew of coding agents from any vendor: you ask for something, they buil
   <img alt="Crewline in a browser. On the left, the jobs that need you and the ones that are moving. On the right, one job with the decision it waits for at the bottom." src="docs/images/review-light.png">
 </picture>
 
-> **This is an alpha.** The adapters for Claude, Codex and OpenCode are tested against stand-ins, not yet with live accounts. Other engines are experimental. Crewline has only been run on Windows 11 so far, not on Linux or macOS.
+> **This is an alpha.** Claude has done one small job with a real account. Codex and OpenCode are only tested against stand-ins so far. Other engines are experimental. Crewline has only been run on Windows 11 so far, not on Linux or macOS.
 
 ## Why it exists
 

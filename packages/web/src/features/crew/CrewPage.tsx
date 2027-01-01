@@ -17,6 +17,7 @@ import { AgentSheet } from './AgentSheet.tsx';
 import { CustomSheet } from './CustomSheet.tsx';
 import { engineWords, isCustom, isReady, modelName, sortEngines, stoppedBy } from './engines.ts';
 import { EngineRow } from './EngineRow.tsx';
+import { useLook } from './look.ts';
 import { ModelServerSheet } from './ModelServerSheet.tsx';
 import { roleBeside } from './roles.ts';
 import { weekWords } from './week.ts';
@@ -28,6 +29,7 @@ const GRID = 'sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1.6fr
 export default function CrewPage({ id }: CrewPageProps) {
   const [, go] = useLocation(), data = useApp((s) => s.data), demo = useApp((s) => s.demo), admin = useCan('admin'), owner = useCan('owner') && !demo;
   const [start, setStart] = useState<{ engine?: string; model?: string }>();
+  useLook(true);
   const agents = crew(data).toSorted((a, b) => ORDER.indexOf(a.role) - ORDER.indexOf(b.role)), { found, missing } = sortEngines(Object.values(data.engine), demo);
   const close = (): void => { setStart(undefined); go(to.crew()); }, add = (engine: string, model?: string): void => { setStart({ engine, model }); go(to.crew('new'), { replace: true }); };
   const agent = id ? data.agent[id] : undefined, engine = id?.startsWith('acp:') ? engineOf(data, id) : undefined;

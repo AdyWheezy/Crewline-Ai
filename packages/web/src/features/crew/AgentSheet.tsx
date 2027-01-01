@@ -71,7 +71,7 @@ export function AgentSheet({ agent, start, onClose }: { agent: Agent | null; sta
         {fixed ? null : (
           <Field label="Model" hint={free ? 'Pick one, or type the exact name.' : !models.length ? 'Crewline finds the models once the engine is ready.' : undefined}>
             {({ id }) => <Combobox key={engineId} id={id} free={free || !models.length} value={model} onChange={(m) => { setModel(m); setEffort(''); }} empty={free ? 'Press Tab to use what you typed' : 'No model has that name'}
-              choices={[{ value: '', label: 'Usual model', hint: `Whatever ${engine?.label ?? 'the engine'} uses by itself` }, ...models.map((m) => ({ value: m.id, label: m.label, hint: [m.label === m.id ? null : m.id, m.contextTokens ? `${Math.round(m.contextTokens / 1000)}k tokens of room` : null].filter(Boolean).join(', ') || undefined }))]} />}
+              choices={[{ value: '', label: 'Usual model', hint: `Whatever ${engine?.label ?? 'the engine'} uses by itself. New models come with updates of its program` }, ...models.map((m) => ({ value: m.id, label: m.label, hint: [m.label === m.id ? null : m.id, m.contextTokens ? `${Math.round(m.contextTokens / 1000)}k tokens of room` : null].filter(Boolean).join(', ') || undefined }))]} />}
           </Field>
         )}
         {efforts.length > 0 && (
