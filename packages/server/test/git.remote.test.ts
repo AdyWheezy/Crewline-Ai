@@ -137,16 +137,16 @@ test('a pull request is opened once, whatever happens in between', async () => {
   const pulls = createPulls({ github: (name) => (name === h.host ? { token: TOKEN, api: `${h.url}/api/v3` } : null), remoteOf: (x) => k.git.remoteOf(x), log: () => {} }), pr = { ...p, landing: 'pull_request' as const };
   assert.equal(await pulls.available(pr), true);
   hook.after = (url) => { if (!url.endsWith('/pulls')) return; hook.after = undefined; return 'drop'; };
-  await assert.rejects(pulls.open(pr, 'crewline/x', 'Title', 'Body', '<!-- crewline:t1 -->'), /couldn't reach/);
-  const one = await pulls.open(pr, 'crewline/x', 'Title', 'Body', '<!-- crewline:t1 -->');
+  await assert.rejects(pulls.open(pr, 'crewline/x', 'main', 'Title', 'Body', '<!-- crewline:t1 -->'), /couldn't reach/);
+  const one = await pulls.open(pr, 'crewline/x', 'main', 'Title', 'Body', '<!-- crewline:t1 -->');
   assert.deepEqual([one.number, h.pulls.length, h.pulls[0]!.body, (h.pulls[0]!.base as { ref: string }).ref], [1, 1, 'Body\n\n<!-- crewline:t1 -->', 'main']);
   assert.deepEqual(await pulls.state(pr, one.url), { state: 'open', sha: 'f'.repeat(40) });
   Object.assign(h.pulls[0]!, { state: 'closed', merged_at: 'now', merge_commit_sha: 'a'.repeat(40) });
   assert.deepEqual(await pulls.state(pr, one.url), { state: 'merged', sha: 'a'.repeat(40) });
-  assert.equal((await pulls.open(pr, 'crewline/renamed', 'Title', 'Body', '<!-- crewline:t1 -->')).number, 1);
+  assert.equal((await pulls.open(pr, 'crewline/renamed', 'main', 'Title', 'Body', '<!-- crewline:t1 -->')).number, 1);
   // Closed by a person without merging: a new one is a new one.
   Object.assign(h.pulls[0]!, { merged_at: null });
-  assert.deepEqual([(await pulls.state(pr, one.url)).state, (await pulls.open(pr, 'crewline/x', 'Title', 'Body', '<!-- crewline:t1 -->')).number], ['closed', 2]);
+  assert.deepEqual([(await pulls.state(pr, one.url)).state, (await pulls.open(pr, 'crewline/x', 'main', 'Title', 'Body', '<!-- crewline:t1 -->')).number], ['closed', 2]);
   await assert.rejects(pulls.state(pr, 'https://evil.example/acme/pulls/pull/1'), /isn't a pull request in this project/);
   await assert.rejects(pulls.state(pr, `${url}er/pull/1`), /isn't a pull request in this project/);
 });

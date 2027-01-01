@@ -1,4 +1,4 @@
-import type { Decision } from '@crewline/protocol';
+import type { Decision, Job, Task } from '@crewline/protocol';
 import type { CommandInput } from '@crewline/protocol/commands';
 import { useState } from 'react';
 import { act } from '../../../state/act.ts';
@@ -23,6 +23,10 @@ export function keepFocus(opener?: string): void {
   const at = (opener && document.querySelector<HTMLElement>(`[data-decide] ${opener}`)) || document.querySelector<HTMLElement>('[data-scroller] [role=tabpanel]');
   at?.focus({ preventScroll: true });
 }
+
+/** What “Carry on” does: the whole job when that is paused, and otherwise only the one task somebody stopped. */
+export const carryOnWith = (job: Pick<Job, 'id' | 'paused'>, task: Pick<Task, 'id'>): ['job.pause', CommandInput<'job.pause'>] | ['task.resume', CommandInput<'task.resume'>] =>
+  job.paused ? ['job.pause', { id: job.id, paused: false }] : ['task.resume', { id: task.id }];
 
 /** Sends an answer, and forgets what was written only once it has arrived. */
 export function useAnswer(d: Decision): { busy: boolean; answer: (option: string, more?: More) => Promise<boolean> } {

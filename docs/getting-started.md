@@ -27,13 +27,12 @@ To get a `crewline` command that works in any folder, run this in the same place
 npm install --global ./packages/crewline
 ```
 
-The command uses the files in this folder, so keep the folder. The rest of these pages write `crewline`. Without the command, write this instead, in the same folder:
+The command uses the files in this folder, so keep the folder. The rest of these pages write `crewline`. Without the command, write `npm start --` instead, in the same folder:
 
 ```
-node packages/crewline/bin/crewline.cjs
+npm start -- doctor
+npm start -- --port 5000
 ```
-
-For example, `node packages/crewline/bin/crewline.cjs doctor`. To give `npm start` a flag, put `--` first: `npm start -- --port 5000`.
 
 ## Try the demo
 

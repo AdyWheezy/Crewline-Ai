@@ -1,15 +1,15 @@
 import { ZERO } from '@crewline/protocol';
 import { attachmentParts } from './attach.ts';
-import { planPrompt } from './brief.ts';
+import { hasRead, planPrompt } from './brief.ts';
 import { builders, engineProblem, usable } from './building.ts';
-import { allowMore, jobRoom, usedUp } from './budget.ts';
-import { gaveUp, launch, opKey, tooSoon, type Ctx } from './context.ts';
+import { aboutDaily, allowMore, jobRoom, usedUp } from './budget.ts';
+import { RESTARTS, gaveUp, keepsDying, launch, opKey, tooSoon, type Ctx } from './context.ts';
 import { OPT, actorOf, answerText } from './decisions.ts';
 import { onePlan, toPlan } from './planRules.ts';
 import { agentActor, addMessage, moveTask, once, raise, targetOf, type NewDecision, engineRow } from './rows.ts';
 import { runAgent } from './runs.ts';
 import { count, oneLine } from './text.ts';
-import type { Agent, Decision, Job, Plan, Project } from './types.ts';
+import type { Agent, Decision, Job, Plan, Project, PromptPart } from './types.ts';
 
 const REMIND = 'You stopped without handing in a plan. Call submit_plan now with the best plan you have. One task is fine.';
 /** Planning is a help, not a gate: after this many failures the job goes on without it. */
@@ -35,10 +35,10 @@ export function stepJob(ctx: Ctx, job: Job): void {
   const planner = pickPlanner(ctx, job, project), title = titleOf(job);
   if (!planner) return start(ctx, job, onePlan(job.ask, title, 1), null);
   const failed = failures(ctx, job);
-  if (failed >= TRIES) return propose(ctx, job, onePlan(job.ask, title, (job.plan?.version ?? 0) + 1), "The planner couldn't make a plan, so this is the whole request as one task.");
+  if (failed) return propose(ctx, job, onePlan(job.ask, title, (job.plan?.version ?? 0) + 1), `${failed}, so this is the whole request as one task.`);
   const room = jobRoom(ctx, job, 'plan');
   // Only spoken for by agents that are still working: it goes on when they are done.
-  if (!room.ok) { if (usedUp(ctx, job)) askJob(ctx, job, { kind: 'budget', title: 'There is no budget to plan this', detail: room.why, options: [OPT.more, OPT.cancel] }); return; }
+  if (!room.ok) { if (usedUp(ctx, job)) askJob(ctx, job, { kind: 'budget', title: 'There is no budget to plan this', detail: room.why, options: [OPT.more, OPT.cancel], payload: aboutDaily(ctx, job.id) }); return; }
   if (!tooSoon(ctx, opKey('plan', job.id))) launch(ctx, 'plan', job.id, (signal) => makePlan(ctx, job.id, planner, signal));
 }
 
@@ -50,10 +50,12 @@ function solved(ctx: Ctx, job: Job, d: Decision): boolean {
 const expire = (ctx: Ctx, job: Job, d: Decision): void => { ctx.store.commit({ type: 'decision.expired', text: 'That is sorted out, so the job carries on', ...scope(job) }, (w) => w.set('decision', d, { status: 'expired' })); ctx.wake(); };
 const askJob = (ctx: Ctx, job: Job, d: NewDecision): void => { ctx.store.commit({ type: 'decision.requested', text: d.title, ...scope(job) }, (w) => raise(w, scope(job), d)); };
 
-/** Runs that failed since a person last said something about the plan. */
-function failures(ctx: Ctx, job: Job): number {
+/** Why it is no use to ask for a plan again. Counts the runs since a person last said something about it. */
+function failures(ctx: Ctx, job: Job): string | null {
   const since = jobDecisions(ctx, job).find((d) => d.status === 'answered')?.answer?.at ?? '';
-  return ctx.store.list('run', `jobId = ? and json_extract(doc, '$.kind') = 'plan' and status = 'ended'`, job.id).filter((r) => (r.startedAt ?? '') > since && !['limit', 'interrupted', 'cancelled', 'auth'].includes(r.outcome ?? '')).length;
+  const runs = ctx.store.list('run', `jobId = ? and json_extract(doc, '$.kind') = 'plan' and status = 'ended' order by id desc`, job.id).filter((r) => (r.startedAt ?? '') > since);
+  if (keepsDying(runs)) return `Crewline stopped ${RESTARTS} times in a row while this was being planned`;
+  return runs.filter((r) => !['limit', 'interrupted', 'cancelled', 'auth'].includes(r.outcome ?? '')).length >= TRIES ? "The planner couldn't make a plan" : null;
 }
 
 export function someBuilder(ctx: Ctx, job: Job, project: Project): Agent | null {
@@ -77,17 +79,20 @@ async function makePlan(ctx: Ctx, jobId: string, planner: Agent, signal: AbortSi
   const sha = await git.sync(project, targetOf(project, job)), folder = await git.checkout(project, sha, `plan-${job.id}`);
   try {
     const said = jobDecisions(ctx, job).filter((d) => d.status === 'answered' && ['question', 'plan'].includes(d.kind)).reverse().map((d) => ({ question: d.kind === 'plan' ? 'About the plan' : d.title, answer: d.kind === 'plan' ? d.answer!.text ?? '' : answerText(d) })).filter((s) => s.answer);
-    const messages = store.list('message', `jobId = ? order by id`, job.id).filter((m) => m.from.kind === 'person' && m.delivery !== null && m.text !== job.ask), spoken = messages.map((m) => ({ question: 'In the talk', answer: m.text }));
-    const attached = await attachmentParts(ctx, [...job.attachments, ...messages.flatMap((m) => m.attachments)]), before = store.must('job', jobId);
+    const inTalk = () => store.list('message', `jobId = ? order by id`, job.id).filter((m) => m.from.kind === 'person' && m.delivery !== null && m.text !== job.ask);
+    // Files take a moment to read, and a person may say something meanwhile.
+    let messages = inTalk(), attached: PromptPart[];
+    for (;;) { attached = await attachmentParts(ctx, [...job.attachments, ...messages.flatMap((m) => m.attachments)]); const now = inTalk(); if (now.length === messages.length) break; messages = now; }
+    const before = store.must('job', jobId), spoken = messages.filter((m) => !said.some((s) => s.answer.includes(m.text))).map((m) => ({ question: 'In the talk', answer: m.text }));
     if (signal.aborted || before.state !== 'planning' || before.paused) return;
-    const r = await runAgent(ctx, { kind: 'plan', job, agent: planner, cwd: folder.path, access: 'read-only', remind: REMIND,
+    const r = await runAgent(ctx, { kind: 'plan', job, agent: planner, cwd: folder.path, access: 'read-only', remind: REMIND, also: (w) => hasRead(ctx, w, job, null),
       prompt: [{ type: 'text', text: planPrompt(job, project, [...said, ...spoken]) }, ...attached] }, signal);
     const now = store.must('job', jobId);
     if (now.state !== 'planning') return;
     if (r.live.plan) return handIn(ctx, now, r.live.plan, planner);
     if (r.outcome === 'auth') askJob(ctx, now, { kind: 'environment', runId: r.run.id, title: `${planner.name} can't plan right now`, detail: r.error ?? 'Its engine is signed out.', options: [{ ...OPT.retry, label: 'Check again' }, OPT.cancel], suggested: 'retry' });
     else if (r.outcome === 'limit') ctx.notBefore.set(opKey('plan', jobId), r.retryAt ? Date.parse(r.retryAt) : ctx.now() + ctx.time.limitMs);
-    else if (r.outcome === 'budget') askJob(ctx, now, { kind: 'budget', title: 'The budget ran out while planning', detail: r.error ?? '', options: [OPT.more, OPT.cancel] });
+    else if (r.outcome === 'budget') askJob(ctx, now, { kind: 'budget', title: 'The budget ran out while planning', detail: r.error ?? '', options: [OPT.more, OPT.cancel], payload: aboutDaily(ctx, now.id) });
     else if (r.outcome !== 'interrupted') ctx.notBefore.set(opKey('plan', jobId), ctx.now() + ctx.time.backoffMs);
   } finally { await folder.dispose().catch(() => {}); }
 }

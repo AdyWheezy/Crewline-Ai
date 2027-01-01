@@ -55,12 +55,12 @@ export const jobs: Handlers = {
     return made;
   },
 
-  async 'job.say'(s, { jobId, taskId, text, attachments }, by) {
+  async 'job.say'(s, { jobId, taskId, text, intent, attachments }, by) {
     const j = s.store.must('job', jobId);
     if (taskId && s.store.must('task', taskId).jobId !== jobId) throw new Refused(422, "That task isn't part of this job.");
     const files = await attach(s, attachments);
     const message = s.store.commit({ type: 'job.message', text: `${by.member.name} wrote in the job`, actor: actor(by), projectId: j.projectId, jobId, taskId: taskId ?? null },
-      (w) => w.add('message', { jobId, taskId: taskId ?? null, from: { kind: 'person', id: by.member.id, name: by.member.name }, text, attachments: files, delivery: 'queued' }));
+      (w) => w.add('message', { jobId, taskId: taskId ?? null, from: { kind: 'person', id: by.member.id, name: by.member.name }, text, attachments: files, ...(intent ? { intent } : {}), delivery: 'queued' }));
     await s.supervisor.say(jobId, taskId ?? null, message.id);
     return null;
   },

@@ -1,6 +1,6 @@
-import type { Member } from '@crewline/protocol';
+import { RANK, type Member } from '@crewline/protocol';
 import { Refused, type Caller, type Handlers, type Services } from '../ports.ts';
-import { RANK, actor, type Outside } from './shared.ts';
+import { actor, type Outside } from './shared.ts';
 
 /** You can only manage people below you. Otherwise an admin could sign in as the owner. */
 function below(s: Services, id: string, by: Caller): Member {
@@ -21,20 +21,21 @@ export const people = ({ accounts, url }: Outside): Handlers => ({
 
   'member.setRole'(s, { id, role }, by) {
     const them = below(s, id, by);
+    if (RANK[role] < RANK[them.role]) accounts.links.dropBy(id);
     return s.store.commit({ type: 'member.changed', text: `${them.name} is now ${role === 'admin' ? 'an admin' : `a ${role}`}`, actor: actor(by) }, (w) => w.set('member', them, { role }));
   },
 
   'member.disable'(s, { id, disabled }, by) {
     const them = below(s, id, by);
     const now = s.store.commit({ type: 'member.changed', text: disabled ? `Removed ${them.name}` : `Let ${them.name} back in`, actor: actor(by) }, (w) => w.set('member', them, { disabledAt: disabled ? s.store.now().toISOString() : null }));
-    if (disabled) { accounts.links.dropFor(id); accounts.sessions.endAll(id); }
+    if (disabled) { accounts.links.dropFor(id); accounts.links.dropBy(id); accounts.sessions.endAll(id); }
     return now;
   },
 
   'member.signInLink'(s, { id }, by) {
     const them = below(s, id, by);
     if (them.disabledAt) throw new Refused(422, `Let ${them.name} back in first.`);
-    const { secret, expiresAt } = accounts.signInLink(id);
+    const { secret, expiresAt } = accounts.signInLink(id, by.member.id);
     return { url: `${url()}/#link=${secret}`, expiresAt };
   },
 });

@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
-const LIMIT = { 'First load, scripts': 185, 'First load, styles': 14, 'With a job open, scripts': 265, 'Showing changes, scripts': 125, 'The package, packed': 2000, 'The package, unpacked': 9000 }, MOST_FILES = 250;
+const LIMIT = { 'First load, scripts': 130, 'First load, styles': 14, 'With a job open, scripts': 265, 'Showing changes, scripts': 125, 'The package, packed': 2000, 'The package, unpacked': 9000 }, MOST_FILES = 250;
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url))), web = join(root, 'packages', 'web', 'dist');
 const manifest = JSON.parse(readFileSync(join(web, '.vite', 'manifest.json'), 'utf8'));

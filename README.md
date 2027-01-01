@@ -63,7 +63,7 @@ Models in Ollama or LM Studio run through OpenCode. You can mix engines, for exa
 1. **Plan.** Bigger requests become up to seven tasks. Each says what must be true at the end, and how that will be shown. You can change the plan before it starts.
 2. **Build.** Each task has one agent, one folder and one branch. Agents ask when only you can decide.
 3. **Prove.** Crewline runs your checks in a clean copy of that commit. If they fail, the agent gets the output and tries again, a limited number of times.
-4. **Review.** A second agent looks for real defects. When it names a command that fails, Crewline runs that command itself.
+4. **Review.** A second agent looks for real defects. When it says that a check fails, Crewline runs that check itself.
 5. **Merge.** Crewline combines the work with the latest version, runs the checks again, and only then moves your branch.
 
 By default, small and low-risk work that is shown to work merges by itself, and the rest waits for you. You can choose to approve every merge. Any merge can be undone. See [Jobs](docs/jobs.md).

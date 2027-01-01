@@ -6,9 +6,8 @@ import { PHONE, useMedia } from '../../lib/media.ts';
 import { notify } from '../../lib/notify.ts';
 import { tabTitle } from '../../lib/title.ts';
 import { PATTERN, placeOf, to, type CrewPageProps, type HistoryPageProps, type JobPageProps, type ProjectPageProps, type SettingsPageProps, type StartPageProps } from '../../routes.ts';
-import { usePrefs, useTold } from '../../state/hooks.ts';
+import { usePrefs } from '../../state/hooks.ts';
 import { prefs, setPrefs } from '../../state/prefs.ts';
-import { needsCount } from '../../state/select.ts';
 import { app } from '../../state/store.ts';
 import { listenForKeys, openMenu, ui, useKeys } from '../../state/ui.ts';
 import { asking } from '../../ui/confirm.ts';
@@ -18,7 +17,7 @@ import { EmptyLine } from '../../ui/Quiet.tsx';
 import { stepRow } from '../../ui/Row.tsx';
 import { focusAsk } from '../ask/focus.ts';
 import { Desk } from './Desk.tsx';
-import { BottomBar, DemoBanner, LinkLine, TopBar } from './Bars.tsx';
+import { BottomBar, DemoBanner, LinkLine, TopBar, useNeeds } from './Bars.tsx';
 
 const load = {
   jobs: () => import('../jobs/JobsPage.tsx'), crew: () => import('../crew/CrewPage.tsx'), history: () => import('../history/HistoryPage.tsx'), settings: () => import('../settings/SettingsPage.tsx'),
@@ -87,7 +86,7 @@ function OnTop() {
 
 /** On Now a job may be open beside the list, but the page is still Now. */
 function useTabTitle(now: boolean): void {
-  const title = useStore(ui, (s) => (now ? 'Now' : s.title)), needs = useTold((s, now) => needsCount(s.data, now));
+  const title = useStore(ui, (s) => (now ? 'Now' : s.title)), needs = useNeeds();
   useEffect(() => { document.title = tabTitle(title, needs); }, [title, needs]);
 }
 
@@ -101,7 +100,7 @@ function useNotifications(go: (path: string) => void): void {
         seen.add(d.id);
         const job = d.jobId ? s.data.job[d.jobId] : null;
         // On a shared server, only the person who asked for the work hears about it.
-        if (d.status === 'open' && prefs.getState().notify && (!job || job.ownerId === s.me?.id)) notify(d, job?.title ?? 'Needs you', () => go(job ? to.job(job.id) : to.now()));
+        if (d.status === 'open' && prefs.getState().notify && s.me?.role !== 'viewer' && (!job || job.ownerId === s.me?.id)) notify(d, job?.title ?? 'Needs you', () => go(job ? to.job(job.id) : to.now()));
       }
     });
   }, [go]);

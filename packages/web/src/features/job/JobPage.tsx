@@ -74,7 +74,7 @@ function Open({ id, asked, loading, problem, again }: { id: string; asked?: stri
   // Two boxes to write in, one above the other, would leave you guessing which one answers.
   const asksForWords = !!focus.decision?.allowText && asks !== 'land' && asks !== 'plan';
   const view = useMemo<View>(() => ({ job, project, focus, shown, tab, tabs, loading, can, scroller, go, turnTo }), [job, project, focus, shown.candidate, shown.newer, tab, tabs, loading, can, go, turnTo]);
-  const items = tabs.map((t) => ({ value: t, label: LABEL[t], count: t === 'changes' ? shown.candidate?.files.length : t === 'talk' ? talked : undefined, you: (t === 'plan' && asks === 'plan') || (t === 'review' && (asks === 'land' || asks === 'dispute')) }));
+  const items = tabs.map((t) => ({ value: t, label: LABEL[t], count: t === 'changes' ? shown.candidate?.files.length : t === 'talk' ? talked : undefined, you: can && ((t === 'plan' && asks === 'plan') || (t === 'review' && (asks === 'land' || asks === 'dispute'))) }));
   // Messages stay above what you write and decide with, however tall that is.
   const foot = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;

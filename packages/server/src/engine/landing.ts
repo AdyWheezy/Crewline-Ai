@@ -1,10 +1,11 @@
-import { checksState, mayLandAlone } from '@crewline/protocol';
+import { checksState } from '@crewline/protocol';
 import { baseOf, check, checksKey, failedText, isStale, required } from './checking.ts';
 import { gaveUp, launch, opKey, tooSoon, type Ctx } from './context.ts';
 import { holdTask } from './building.ts';
 import { OPT } from './decisions.ts';
 import { freeze, mayLandWhileFrozen, unfreezeAfterFix } from './frozen.ts';
-import { evidenceFor } from './proving.ts';
+import { lookAgain } from './flags.ts';
+import { landsAlone } from './proving.ts';
 import { openPull, watchPull } from './pulls.ts';
 import { decisionsFor, isUndo, moveTask, setActivity, targetOf, unheard, where } from './rows.ts';
 import { list, oneLine } from './text.ts';
@@ -14,6 +15,8 @@ const OPEN = `status not in ('landed', 'ejected')`;
 export const openLanding = (ctx: Ctx, taskId: string): Landing | undefined => ctx.store.list('landing', `taskId = ? and ${OPEN} order by id desc`, taskId)[0];
 /** A pull request is asked about again and again, and its host may be away for a while. This many failures in a row are about half an hour. */
 const PULL_TRIES = 12;
+/** Somebody using Git in their own folder is nearly always done within this many tries, which take a good half minute. */
+const BUSY_TRIES = 4;
 const step = (ctx: Ctx, task: Task, l: Landing, patch: Partial<Landing>, text: string): Landing =>
   ctx.store.commit({ type: `landing.${patch.status ?? 'changed'}`, text, ...where(task) }, (w) => w.set('landing', ctx.store.must('landing', l.id), patch));
 
@@ -44,7 +47,7 @@ function queue(ctx: Ctx, project: Project, task: Task): void {
   if (unheard(task) && queued?.status !== 'pushing') return sendBack(ctx, task);
   if (queued?.candidateId === task.candidateId) return;
   const candidate = ctx.store.must('candidate', task.candidateId!), yes = decisionsFor(ctx, task.id, 'land').find((d) => d.status === 'answered' && d.candidateId === candidate.id && d.answer?.option === 'merge');
-  const alone = mayLandAlone(project, task, candidate, evidenceFor(ctx, project, task, candidate)), undo = isUndo(ctx, candidate.id);
+  const alone = landsAlone(ctx, project, task, candidate), undo = isUndo(ctx, candidate.id);
   if (!stillAllowed(ctx, task, Boolean(yes) || undo)) return;
   const reviewed = ctx.store.list('review', 'candidateId = ?', candidate.id).some((r) => r.status === 'done');
   const rule = yes ? 'Approved by a person' : undo ? 'Asked for by a person' : reviewed ? alone.why : alone.why.replace('Checks and review passed', 'Checks passed');
@@ -61,7 +64,7 @@ function stillAllowed(ctx: Ctx, task: Task, approved: boolean): boolean {
   if (approved) return true;
   const project = ctx.store.must('project', task.projectId), candidate = ctx.store.must('candidate', task.candidateId!);
   if (isStale(ctx, project, candidate)) { moveTask(ctx, task.id, { type: 'proof.stale' }, { type: 'checks.changed', text: 'The checks have changed, so they run again' }); return false; }
-  const alone = mayLandAlone(project, task, candidate, evidenceFor(ctx, project, task, candidate));
+  const alone = landsAlone(ctx, project, task, candidate);
   if (!alone.ok) moveTask(ctx, task.id, { type: 'approval.needed' }, { type: 'landing.needs_approval', text: `A person has to approve this first: ${alone.why.charAt(0).toLowerCase()}${alone.why.slice(1)}` });
   return alone.ok;
 }
@@ -88,7 +91,8 @@ export async function land(ctx: Ctx, landingId: string, signal: AbortSignal): Pr
     if (await git.contains(project, l.target, l.combinedSha)) return landed(ctx, l, l.combinedSha);
   }
   if (l.status === 'pushing') l = step(ctx, task, l, { status: 'queued', combinedSha: null }, 'It had not arrived, so it is merged again');
-  if (!mayGoOn(ctx, l)) return;
+  if (!l.approvedBy) await lookAgain(ctx, candidate.id);
+  if (signal.aborted || !mayGoOn(ctx, l)) return;
   if (project.landing === 'pull_request') return openPull(ctx, l, signal);
 
   l = step(ctx, task, l, { status: 'combining', combinedSha: null, reason: null }, 'Combining it with the latest version');
@@ -96,7 +100,8 @@ export async function land(ctx: Ctx, landingId: string, signal: AbortSignal): Pr
   const made = await git.combine(project, candidate.headSha, message(task, store.must('job', task.jobId).num, project), l.target);
   if (signal.aborted) return;
   if (!made.ok) return eject(ctx, l, `It clashes with newer work in ${list(made.conflict.slice(0, 5))}.`, conflictText(ctx, l, candidate, made.conflict));
-  if (made.sha === made.base) return landed(ctx, l, made.sha);
+  // It is in already, so somebody merged it by hand. The tip may be newer work of theirs: what came in is this.
+  if (made.sha === made.base) return landed(ctx, l, candidate.headSha);
 
   l = step(ctx, task, l, { status: 'proving', expectedBase: made.base, combinedSha: made.sha }, 'Checking it together with the latest version');
   const results: CheckResult[] = [];
@@ -110,20 +115,32 @@ export async function land(ctx: Ctx, landingId: string, signal: AbortSignal): Pr
   if (state.state === 'fail') return failedTogether(ctx, l, project, task, made.base, state.failed, signal);
 
   // The checks take a while, and people don't stand still meanwhile.
+  if (!l.approvedBy) await lookAgain(ctx, candidate.id);
   if (signal.aborted || !mayGoOn(ctx, l)) return;
   if (checksKey(store.must('project', project.id)) !== checksKey(project)) { step(ctx, task, l, { status: 'queued', combinedSha: null }, 'The checks have changed, so they run again'); return; }
   store.tx(() => { store.planEffect(pushKey(made.sha), 'push', { landing: l.id, branch: l.target }); l = step(ctx, task, l, { status: 'pushing' }, `Merging into ${l.target}`); });
   const pushed = await git.push(project, made.sha, l.target, made.base);
   if (pushed.ok) return landed(ctx, l, made.sha);
   // An answer can get lost on the way back. The branch knows better.
-  if (pushed.reason !== 'dirty') { await git.sync(project, l.target); if (await git.contains(project, l.target, made.sha)) return landed(ctx, l, made.sha); }
+  if (pushed.reason !== 'dirty' && pushed.reason !== 'busy') { await git.sync(project, l.target); if (await git.contains(project, l.target, made.sha)) return landed(ctx, l, made.sha); }
   if (pushed.reason === 'moved') {
     step(ctx, task, l, { status: 'queued', combinedSha: null }, `${l.target} has moved on, so it is combined again`);
     moveTask(ctx, task.id, { type: 'base.moved' }, { type: 'landing.base_moved', text: (to) => (to.hold ? to.hold.reason : `${l.target} has moved on, so it is combined again`) });
     return;
   }
   if (pushed.reason === 'offline') throw new Error(pushed.detail);
-  blocked(ctx, l, pushed.reason === 'dirty' ? 'Your own folder has changes that would be overwritten.' : `${l.target} can't be changed.`, pushed.detail);
+  const key = `busy:${l.id}`, n = (ctx.errors.get(key)?.n ?? 0) + 1;
+  if (pushed.reason === 'busy' && n < BUSY_TRIES) {
+    ctx.errors.set(key, { n, last: pushed.detail, about: null });
+    ctx.notBefore.set(opKey('land', project.id), ctx.now() + ctx.time.backoffMs * 2 ** (n - 1));
+    step(ctx, task, l, { status: 'queued', combinedSha: null }, 'Your own folder is in use, so it is tried again in a moment');
+    setActivity(ctx, task.id, 'Waiting, because your own folder is in use');
+    return;
+  }
+  ctx.errors.delete(key);
+  const [title, reason] = pushed.reason === 'dirty' ? [`“${task.title}” can't be merged over your own changes`, 'Your own folder has changes that would be overwritten.']
+    : pushed.reason === 'busy' ? [`“${task.title}” has to wait, because your own folder is in use`, 'Your own folder is in use.'] : [undefined, `${l.target} can't be changed.`];
+  blocked(ctx, l, reason, pushed.detail, title);
 }
 
 const message = (task: Task, num: number, project: Project): string => `${oneLine(task.title, 100)}\n\n${project.key}-${num}`;
@@ -164,12 +181,12 @@ export function eject(ctx: Ctx, l: Landing, reason: string, told: string): void 
 }
 
 /** Trouble that has nothing to do with the work. */
-export function blocked(ctx: Ctx, l: Landing, reason: string, detail: string): void {
+export function blocked(ctx: Ctx, l: Landing, reason: string, detail: string, title?: string): void {
   const task = ctx.store.must('task', l.taskId);
   if (task.phase !== 'landing' || task.hold) return;
   ctx.store.tx(() => {
     step(ctx, task, l, { status: 'ejected', reason }, reason);
-    moveTask(ctx, task.id, { type: 'held', hold: 'environment', reason }, { type: 'task.held', text: reason, decision: () => ({ kind: 'environment', title: `“${task.title}” can't be merged right now`, detail: [reason, detail, 'The work itself is fine and stays approved.'].filter(Boolean).join('\n\n'), options: [OPT.retry, OPT.drop], suggested: 'retry' }) });
+    moveTask(ctx, task.id, { type: 'held', hold: 'environment', reason }, { type: 'task.held', text: reason, decision: () => ({ kind: 'environment', title: title ?? `“${task.title}” can't be merged right now`, detail: [reason, detail, 'The work itself is fine and stays approved.'].filter(Boolean).join('\n\n'), options: [OPT.retry, OPT.drop], suggested: 'retry' }) });
   });
 }
 

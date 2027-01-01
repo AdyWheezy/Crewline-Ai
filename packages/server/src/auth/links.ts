@@ -2,7 +2,7 @@ import type { Role } from '@crewline/protocol';
 import type { Store } from '../store/store.ts';
 import { digest, newCode, newSecret, plainCode } from './secrets.ts';
 
-export type LinkDoc = { kind: 'link'; memberId: string } | { kind: 'join'; role: Exclude<Role, 'owner'>; label: string; by: string } | { kind: 'setup' };
+export type LinkDoc = { kind: 'link'; memberId: string; by?: string } | { kind: 'join'; role: Exclude<Role, 'owner'>; label: string; by: string } | { kind: 'setup' };
 const LASTS = { link: 15 * 60_000, join: 7 * 86_400_000, setup: 86_400_000 };
 
 /** Links and codes that work once. Only their hash is kept. */
@@ -41,4 +41,6 @@ export class Links {
     return !!this.#store.one('select 1 from link where hash = ? and kind = ? and usedAt is null and expiresAt > ?', this.#hash(kind, secret), kind, this.#store.now().toISOString());
   }
   dropFor(memberId: string): void { this.#store.run(`delete from link where kind = 'link' and json_extract(doc, '$.memberId') = ?`, memberId); }
+  /** Everything this person handed out that nobody has used yet. */
+  dropBy(memberId: string): void { this.#store.run(`delete from link where usedAt is null and json_extract(doc, '$.by') = ?`, memberId); }
 }

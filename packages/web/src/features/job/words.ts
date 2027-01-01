@@ -1,8 +1,8 @@
-import { checksState, face, FLAG_TEXT, isBlocking, type Candidate, type Decision, type EvidenceRow, type Job, type Landing, type Project, type State, type Task } from '@crewline/protocol';
+import { checksState, face, FLAG_TEXT, isBlocking, isDoubt, type Candidate, type Decision, type EvidenceRow, type Finding, type Job, type Landing, type Project, type State, type Task } from '@crewline/protocol';
 import { list } from '../../lib/format.ts';
 import { count } from '../../lib/time.ts';
 import { engineName, landingsByTask, resultsByTask, tasksOf } from '../../state/select.ts';
-import { taskLine } from '../../state/say.ts';
+import { taskLine, undoing } from '../../state/say.ts';
 
 export const personName = (s: State, id: string | null | undefined, meId: string | undefined): string => (id === meId ? 'you' : (id && s.member[id]?.name) || 'someone');
 const cap = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1);
@@ -20,10 +20,18 @@ export function crewLine(s: State, job: Job, tasks: readonly Task[]): string {
 export function caveats(rows: readonly EvidenceRow[], candidate: Candidate, project: Project | undefined, s: State): string[] {
   const missing = rows.filter((r) => r.state !== 'shown').length;
   const failed = Object.values(s.check_result).filter((r) => r.taskId === candidate.taskId && r.treeSha === candidate.treeSha && (r.status === 'fail' || r.status === 'timeout') && !project?.checks.find((c) => c.id === r.checkId)?.required).map((r) => r.name);
-  return [missing ? (rows.length === 1 ? "What you asked for isn't shown to work" : `${missing} of the ${rows.length} things you asked for ${missing === 1 ? "isn't" : "aren't"} shown to work`) : '',
+  return [missing ? (rows.length === 1 ? "What you asked for isn't shown to work" : missing === rows.length ? `None of the ${rows.length} things you asked for is shown to work` : `${missing} of the ${rows.length} things you asked for ${missing === 1 ? "isn't" : "aren't"} shown to work`) : '',
     failed.length ? `${list([...new Set(failed)])} failed, but isn't required` : ''].filter(Boolean);
 }
 export const flagWords = (c: Candidate): string[] => c.flags.map((f) => FLAG_TEXT[f]);
+
+/** What a reviewer said, in one sentence that agrees with why the work waits. */
+export function remarks(findings: readonly Finding[]): string {
+  if (!findings.length) return 'Nothing to remark on.';
+  const stop = findings.filter((f) => isBlocking(f) && !f.waivedBy).length, judge = findings.filter(isDoubt).length;
+  const rest = [stop && `${stop} in the way of merging`, judge && (findings.length === 1 ? 'for you to judge' : `${judge} for you to judge`)].filter(Boolean);
+  return `${count(findings.length, 'remark')}, ${rest.length ? rest.join(', ') : 'none in the way of merging'}.`;
+}
 
 /** What stands between a task and a merge, one line for each thing. */
 export function standsInTheWay(s: State, task: Task, candidate: Candidate | null, project: Project | undefined): string[] {
@@ -38,13 +46,14 @@ export function standsInTheWay(s: State, task: Task, candidate: Candidate | null
 }
 
 export interface Told { title: string; about: string | null; landing?: Landing }
+const SINCE = { done: ', and undone since', going: ', and being undone' };
 /** The state of a task's merge, for the bar at the bottom. */
 export function mergeState(s: State, task: Task, now: number, meId: string | undefined): Told | null {
   const all = landingsByTask(s)[task.id] ?? [], last = all.at(-1), target = last?.target ?? s.project[task.projectId]?.defaultBranch ?? 'main';
   if (task.phase === 'done') {
-    const landing = all.findLast((l) => l.status === 'landed');
+    const landing = all.findLast((l) => l.status === 'landed'), back = undoing(s, landing);
     const by = landing ? (landing.approvedBy ? `${cap(personName(s, landing.approvedBy, meId))} approved it.` : `Merged on its own: ${landing.rule.charAt(0).toLowerCase()}${landing.rule.slice(1)}.`) : null;
-    return { title: landing?.revertedBy ? `Merged into ${target}, and undone since` : `Merged into ${target}`, about: by, landing };
+    return { title: `Merged into ${target}${back ? SINCE[back] : ''}`, about: by, landing };
   }
   if (task.phase !== 'landing' || task.hold) return null;
   if (last?.status === 'pr_open') return { title: 'The pull request is open', about: 'It counts as merged once it is merged there.', landing: last };

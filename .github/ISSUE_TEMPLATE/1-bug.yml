@@ -40,7 +40,7 @@ body:
     id: doctor
     attributes:
       label: What the doctor says
-      description: What `crewline doctor` prints, or `node packages/crewline/bin/crewline.cjs doctor` in Crewline's folder. It can name folders on your computer, so look through it first.
+      description: What `crewline doctor` prints, or `npm start -- doctor` in Crewline's folder. It can name folders on your computer, so look through it first.
       render: text
     validations:
       required: true

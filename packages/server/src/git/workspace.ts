@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import type { Project } from '@crewline/protocol';
 import { Refused, type Worktree } from '../ports.ts';
 import { TooMuch, copyObjects, packsIn, readHead } from './carry.ts';
-import { UPLOAD_PACK, removeFolder, type Mirrors } from './mirror.ts';
+import { UPLOAD_PACK, move, removeFolder, type Mirrors } from './mirror.ts';
 import { branchRef, crewRef, isSha, safeId, split0 } from './names.ts';
 import { AUTOCRLF, GitError, slashes, type Config, type GitOptions } from './run.ts';
 
@@ -67,7 +67,7 @@ export class Workspaces {
   /** The folder is there already: keep the work, and bring in the newest version of the branch it will merge into. */
   async #update(project: Project, path: string, known: Known, from: string): Promise<Worktree> {
     const git = join(path, '.git'), head = await readHead(path);
-    for (const lock of ['index.lock', 'HEAD.lock']) await rm(join(git, lock), { force: true });
+    await unlock(git);
     if (head && !known.bases.includes(from) && (await this.#m.git.run(['for-each-ref', '--contains', from, '--count=1', 'refs/heads/'], this.#m.bare(project)))) {
       for (const part of [git, join(git, 'objects'), join(git, 'objects', 'pack'), join(git, 'refs'), join(git, 'refs', 'heads')])
         if (!(await lstat(part)).isDirectory()) throw new Refused(409, 'The Git data in the agent\'s folder is damaged.');
@@ -80,6 +80,8 @@ export class Workspaces {
     return { path, branch: known.branch, baseSha: known.baseSha };
   }
 
+  async unlock(project: Project, worktree: string): Promise<void> { await this.#find(project, worktree); await unlock(join(worktree, '.git')); }
+
   /** The branch a commit is the tip of, so the agent finds its base under a familiar name. */
   async #nameFor(project: Project, sha: string): Promise<string> {
     const names = (await this.#m.git.run(['for-each-ref', '--points-at', sha, '--format=%(refname:lstrip=2)', 'refs/heads/'], this.#m.bare(project))).split('\n').filter(Boolean);
@@ -89,7 +91,7 @@ export class Workspaces {
   /** A new repository holding one line of history from the mirror, with no remote and no templates. Returns what the disk supports. */
   async #build(project: Project, dir: string, o: { sha: string; branch: string | null; base?: { name: string; sha: string }; depth?: number; files?: boolean }): Promise<Config> {
     const { git } = this.#m, bare = slashes(this.#m.paths(project.id).bare), config = join(dir, '.git', 'config');
-    await mkdir(dirname(dir), { recursive: true });
+    await mkdir(dir, { recursive: true, mode: 0o700 });
     await git.run(['init', '--quiet', '--template=', '-b', o.branch ?? 'checkout', `--object-format=${o.sha.length === 64 ? 'sha256' : 'sha1'}`, slashes(dir)]);
     const made = await readFile(config, 'utf8');
     const probe = ['filemode', 'symlinks', 'ignorecase', 'precomposeunicode'].flatMap((k) => { const v = new RegExp(`^\\s*${k} = (\\w+)`, 'm').exec(made)?.[1]; return v ? [[`core.${k}`, v]] : []; }) as Config;
@@ -190,7 +192,7 @@ export class Workspaces {
     await this.#m.setRef(project, name, sha);
     const now = (await this.#read(project, known.attemptId)) ?? known;
     await this.#write(project, { ...now, last: { tree, head }, refs: [...new Set([...now.refs, name])] });
-    return sha;
+    return tree;
   }
 
   /** Puts the files and the branch back as they were. Ignored files and very large ones are left alone. */
@@ -209,7 +211,7 @@ export class Workspaces {
         await removeFolder(join(worktree, '.git'));
         await move(join(fresh, '.git'), join(worktree, '.git'));
       } finally { await temp.dispose().catch(() => {}); }
-    } else for (const lock of ['index.lock', 'HEAD.lock']) await rm(join(worktree, '.git', lock), { force: true });
+    } else await unlock(join(worktree, '.git'));
     await this.scan(project, known, worktree, head);
     await this.#m.git.run(['read-tree', '--reset', '-u', tree], this.#view(project, known, worktree));
     const latest = (await this.#read(project, known.attemptId)) ?? known;
@@ -254,7 +256,7 @@ export class Workspaces {
   }
   async #write(project: Project, known: Known): Promise<void> {
     const { state } = this.#m.paths(project.id), file = join(state, `${known.attemptId}.json`);
-    await mkdir(state, { recursive: true });
+    await mkdir(state, { recursive: true, mode: 0o700 });
     await writeFile(`${file}.new`, JSON.stringify(known));
     await move(`${file}.new`, file);
   }
@@ -269,21 +271,31 @@ export class Workspaces {
 export class Damaged extends Error { constructor(message: string) { super(message); this.name = 'Damaged'; } }
 export type { Known };
 
+const isFolder = (path: string): Promise<boolean> => lstat(path).then((s) => s.isDirectory(), () => false);
+/** Removes the locks of a git that was ended halfway. Only while no agent works in the folder. No branch can have a name that ends like this. */
+async function unlock(gitDir: string): Promise<void> {
+  const clear = async (dir: string, deeper: boolean): Promise<void> => {
+    // Never through a link: it could lead to locks that somebody else is using. Node's own recursion follows some of them.
+    if (!(await isFolder(dir))) return;
+    for (const name of await readdir(dir)) {
+      const path = join(dir, name);
+      if (deeper && await isFolder(path)) await clear(path, true);
+      else if (name.endsWith('.lock')) await rm(path, { force: true }).catch(() => {});
+    }
+  };
+  await clear(gitDir, false);
+  await clear(join(gitDir, 'refs'), true);
+}
+
 /** Writes a branch into a repository we may not run git in. */
 async function putRef(gitDir: string, branch: string, sha: string): Promise<void> {
   branchRef(branch);
-  const file = join(gitDir, 'refs', 'heads', ...branch.split('/'));
+  const parts = branch.split('/'), file = join(gitDir, 'refs', 'heads', ...parts);
+  for (let i = 1; i < parts.length; i++) {
+    const dir = join(gitDir, 'refs', 'heads', ...parts.slice(0, i));
+    if (existsSync(dir) && !(await isFolder(dir))) throw new Refused(409, 'The Git data in the agent\'s folder is damaged.');
+  }
   await mkdir(dirname(file), { recursive: true });
   await writeFile(`${file}.lock`, `${sha}\n`, { flag: 'wx' });
   await move(`${file}.lock`, file);
-}
-
-/** Virus scanners on Windows hold new files open for a moment, and a rename fails until they let go. */
-async function move(from: string, to: string): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    try { return await rename(from, to); } catch (err) {
-      if (attempt >= 8 || !['EPERM', 'EBUSY', 'EACCES'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
-      await new Promise((done) => setTimeout(done, 50 * 2 ** Math.min(attempt, 4)));
-    }
-  }
 }

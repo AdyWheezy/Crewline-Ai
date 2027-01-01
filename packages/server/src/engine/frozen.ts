@@ -14,8 +14,12 @@ export function freeze(ctx: Ctx, project: Project, branch: string, failed: Check
   const reason = `${list(failed.map((f) => f.name))} fails on ${branch}, so nothing is merged until that is sorted out.`;
   ctx.store.commit({ type: 'project.frozen', text: reason, projectId: project.id }, (w) => { w.set('project', now, { frozenReason: reason }); raise(w, { projectId: project.id }, ask(ctx, now, branch, `${reason}\n\n${failed.map(failedText).join('\n\n')}`)); });
 }
-/** Undoing it was asked for, and that job wasn't stopped before it got there. */
-const undone = (ctx: Ctx, l: Landing): boolean => l.revertedBy !== null && ctx.store.get('job', l.revertedBy)?.state !== 'dropped';
+/** Undoing it was asked for, that job wasn't stopped before it got there, and it hasn't been undone itself. */
+function undone(ctx: Ctx, l: Landing): boolean {
+  if (l.revertedBy === null || ctx.store.get('job', l.revertedBy)?.state === 'dropped') return false;
+  const back = ctx.store.list('landing', `projectId = ? and status = 'landed'`, l.projectId).find((x) => ctx.store.get('task', x.taskId)?.jobId === l.revertedBy);
+  return !back || !undone(ctx, back);
+}
 const lastLanding = (ctx: Ctx, projectId: string, branch: string): Landing | undefined => ctx.store.list('landing', `projectId = ? and status = 'landed' order by id desc limit 50`, projectId).filter((l) => l.target === branch && !undone(ctx, l) && l.combinedSha).sort((a, b) => ((a.landedAt ?? '') < (b.landedAt ?? '') ? 1 : -1))[0];
 const ask = (ctx: Ctx, project: Project, branch: string, detail: string) => ({
   kind: 'frozen' as const, title: `${branch} is broken in ${project.name}`, detail, payload: { branch },
@@ -75,13 +79,13 @@ export async function undo(ctx: Ctx, landingId: string, by: Pick<Member, 'id' | 
   if (l.status !== 'landed' || !l.combinedSha) throw new Refused(409, 'Only something that was merged can be undone.');
   if (undone(ctx, l)) throw new Refused(409, 'That was undone already.');
   const builder = store.get('agent', was.builderId) ?? store.list('agent').find((a) => a.role === 'builder');
-  const made = await git.revertCommit(project, l.combinedSha, `${title}\n\nThis reverses ${l.combinedSha}.`, l.target), files = made.ok ? (await git.diff(project, made.base, made.sha)).files : [];
+  const { baseSha, headSha } = store.must('candidate', l.candidateId), made = await git.revertCommit(project, l.combinedSha, `${title}\n\nThis reverses ${l.combinedSha}.`, l.target, { base: baseSha, head: headSha }), files = made.ok ? (await git.diff(project, made.base, made.sha)).files : [];
   return store.tx(() => {
     if (undone(ctx, store.must('landing', l.id))) throw new Refused(409, 'That was undone already.');
     let taskId: string | null = null, attemptId = '', candidateId = '';
     const job = store.commit({ type: 'job.created', text: `${by.name} asked to undo “${was.title}”`, actor: personActor(by), projectId: project.id, jobId: was.jobId, taskId: was.id }, (w) => {
       const goal = `Take “${was.title}” back out of ${l.target}, and keep everything that was merged after it.`;
-      const row = newJob(ctx, w, project, by.id, title, made.ok ? goal : `${goal}\n\nIt can't be reversed automatically, because later work changed the same places: ${made.conflict.join(', ')}. The merge to reverse is ${l.combinedSha}.`, made.ok && builder ? { state: 'active', baseBranch: l.target } : { baseBranch: l.target, planMode: 'never' });
+      const row = newJob(ctx, w, project, by.id, title, made.ok ? goal : `${goal}\n\nIt can't be reversed automatically, because later work changed the same places: ${made.conflict.join(', ')}. ${l.combinedSha === headSha ? `To see what to reverse, run: git diff ${baseSha} ${headSha}` : l.prUrl ? `It came in with the pull request ${l.prUrl}, up to commit ${l.combinedSha}.` : `The merge to reverse is ${l.combinedSha}.`}`, made.ok && builder ? { state: 'active', baseBranch: l.target } : { baseBranch: l.target, planMode: 'never' });
       w.set('landing', store.must('landing', l.id), { revertedBy: row.id });
       if (!made.ok || !builder) return row;
       const acceptance = [{ id: 'A1', text: goal, proof: 'person' as const }], contract = { goal, acceptance, outOfScope: [], expectedPaths: [], provides: [], consumes: [], risk: 'normal' as const };

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { AgentProvider, AgentSession, Capabilities, Host, Launcher, Probe, SessionSpec } from '@crewline/protocol';
 import { notInstalled, versionProblem } from '../shared/failure.ts';
 import { runBriefly } from '../shared/process.ts';
-import { findProgram, parseVersion, type Program } from '../shared/program.ts';
+import { findProgram, parseVersion, wingetDirs, type Program } from '../shared/program.ts';
 import { obj } from '../shared/text.ts';
 import { EngineError } from '../shared/wire.ts';
 import { openApprovals, type Approvals } from './approvals.ts';
@@ -35,7 +35,7 @@ export interface ClaudeOptions {
 /** Drives the person's own, unmodified Claude Code program, through its documented command line. */
 export function createClaudeProvider(options: ClaudeOptions = {}): AgentProvider {
   const dirs = options.dirs ?? [join(homedir(), '.local', 'bin'), ...(process.env.APPDATA ? [join(process.env.APPDATA, 'npm')] : ['/usr/local/bin'])];
-  const find = (env: Record<string, string>): Program | null => options.program ?? findProgram('claude', env, dirs);
+  const find = (env: Record<string, string>): Program | null => options.program ?? findProgram('claude', env, [...dirs, ...wingetDirs('Anthropic.ClaudeCode', env)]);
   const install = process.platform === 'win32' ? 'winget install Anthropic.ClaudeCode' : 'curl -fsSL https://claude.ai/install.sh | bash';
 
   return {

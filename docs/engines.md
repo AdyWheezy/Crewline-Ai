@@ -61,7 +61,6 @@ Saved keys are encrypted. Crewline tests a key by asking the service for its lis
 | Versions | 2.x |
 | Models | Those of the providers you signed in to, and local ones |
 
-- The older package `opencode-ai` installs version 1, which is too old.
 - Settings a repository brings along are not loaded.
 - To let it use a key you saved in Crewline, choose the key in the menu beside OpenCode, under Crew.
 

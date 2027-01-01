@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useLocation } from 'wouter';
+import { WIDE, useMedia } from '../../lib/media.ts';
 import { to } from '../../routes.ts';
 import { useApp } from '../../state/hooks.ts';
 import { projects } from '../../state/select.ts';
@@ -12,7 +13,7 @@ import { NoEngine } from './NoEngine.tsx';
 
 /** Before the first job there is only one thing to do, so that is all there is. */
 export function Welcome({ project }: { project: boolean }) {
-  const [, go] = useLocation(), [start, setStart] = useState(''), admin = useCan('admin'), can = useCan('member');
+  const [, go] = useLocation(), wide = useMedia(WIDE), [start, setStart] = useState(''), admin = useCan('admin'), can = useCan('member');
   const name = useApp((s) => projects(s.data)[0]?.name), ideas = useApp((s) => s.demo) ? DEMO : TRY;
   return (
     <div className="mx-auto max-w-2xl px-5 pt-[14vh] pb-16 max-sm:px-4 max-sm:pt-8">
@@ -27,7 +28,7 @@ export function Welcome({ project }: { project: boolean }) {
         {can && <>
           <p className="mt-2 mb-5 max-w-[60ch] text-read text-ink-2">{ideas === DEMO ? 'The agents here follow scripts, so pick one of these. The first shows the most.' : 'Say it the way you would to a colleague. One small thing is a good start.'}</p>
           <NoEngine className="mb-4" />
-          <AskBox large start={start} />
+          <AskBox large start={start} onMade={wide ? (id) => go(to.job(id)) : undefined} />
           <ul aria-label="Ideas" className="mt-6">{ideas.map((t) => <li key={t}><button type="button" onClick={() => setStart(t)} className="w-full rounded-control border-t py-2.5 text-left text-ink-2 hover:text-ink pointer-coarse:min-h-11">{t}</button></li>)}</ul>
         </>}
       </>}

@@ -19,7 +19,8 @@ const PLACES = [
   { id: 'now', label: 'Now', href: to.now(), icon: IconLayoutList }, { id: 'jobs', label: 'Jobs', href: to.jobs(), icon: IconList },
   { id: 'crew', label: 'Crew', href: to.crew(), icon: IconUsers }, { id: 'history', label: 'History', href: to.history(), icon: IconHistory },
 ] as const;
-const useNeeds = (): number => useTold((s, now) => needsCount(s.data, now));
+/** Only for somebody who may decide. Nothing waits for a person who can just look. */
+export const useNeeds = (): number => { const can = useCan('member'); return useTold((s, now) => (can ? needsCount(s.data, now) : 0)); };
 
 export function TopBar({ place }: { place: Place }) {
   const needs = useNeeds();

@@ -192,7 +192,7 @@ export async function crew(o: KitOptions = {}) {
     },
     phase: (phase: Task['phase'], id?: string) => until(`phase ${phase}`, () => { const t = id ? store.must('task', id) : tasks()[0]; return t?.phase === phase && !t.hold && t; }),
     held: (kind: string, id?: string) => until(`held ${kind}`, () => { const t = id ? store.must('task', id) : tasks()[0]; return t?.hold?.kind === kind && t; }),
-    main: (f: string): string | null => { if (small) return small.file(f); try { return git(repo, 'show', `main:${f}`); } catch { return null; } },
+    main: (f: string): string | null => { if (small) return small.main(f); try { return git(repo, 'show', `main:${f}`); } catch { return null; } },
     merges: (): number => small?.merges() ?? Number(git(repo, 'rev-list', '--count', '--merges', 'main')),
     async restart(): Promise<void> { await supervisor.stop(); store.close(); boot(); await supervisor.start(); },
     /** What a person does in the browser, through the same handlers. */

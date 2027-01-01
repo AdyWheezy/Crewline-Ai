@@ -139,7 +139,7 @@ describe('two people', { concurrency: 6 }, () => {
 describe('trouble while merging', { concurrency: 6 }, () => {
   test('holds the task it is about, and the others go on', async () => {
     const bad = new Set<string>();
-    await withCrew({ mayFail: true, crew: ['planner'], scripts: { plan: planning([{ key: 'one', risk: 'low' }, { key: 'two', risk: 'low' }]), build: makes((said) => ({ [said.includes('Do one') ? 'one.txt' : 'two.txt']: 'x\n' })) },
+    await withCrew({ mayFail: true, crew: ['planner', 'reviewer'], scripts: { plan: planning([{ key: 'one', risk: 'low' }, { key: 'two', risk: 'low' }]), build: makes((said) => ({ [said.includes('Do one') ? 'one.txt' : 'two.txt']: 'x\n' })) },
       git: before('combine', (_p, head) => { if (bad.has(head)) throw new Error('This one is cursed'); }) }, async (c) => {
       c.store.onEvent((e) => { if (e.type !== 'candidate.made') return; const x = c.store.list('candidate').find((y) => y.files.some((f) => f.path === 'one.txt')); if (x) bad.add(x.headSha); });
       c.ask('Both');

@@ -8,7 +8,7 @@ const wait = (ms = 80): Promise<void> => new Promise((done) => setTimeout(done, 
 describe('pausing and dropping', { concurrency: 6 }, () => {
   test('carrying on with a job leaves alone what a person stopped one by one', async () => {
     let go = false;
-    await withCrew({ crew: ['planner'], scripts: { plan: planning([{ key: 'one', risk: 'low' }, { key: 'two', risk: 'low' }]), build: async (agent) => { await waitUntil(agent, () => go); return makes({ [`${agent.cwd.slice(-6)}.txt`]: 'x\n' })(agent); } } }, async (c) => {
+    await withCrew({ crew: ['planner', 'reviewer'], scripts: { plan: planning([{ key: 'one', risk: 'low' }, { key: 'two', risk: 'low' }]), build: async (agent) => { await waitUntil(agent, () => go); return makes({ [`${agent.cwd.slice(-6)}.txt`]: 'x\n' })(agent); } } }, async (c) => {
       const job = c.ask('Both');
       await c.answer('plan', 'start');
       await c.until('both work', () => c.store.list('run', `status = 'running'`).filter((r) => r.kind === 'build').length === 2);

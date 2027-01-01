@@ -79,13 +79,13 @@ export async function toolEndpoint(style: 'json' | 'stream' = 'json'): Promise<E
 }
 
 export interface Ran { events: AgentEvent[]; outcome: TurnOutcome; calls: Endpoint['calls'] }
-export async function runOnce(provider: AgentProvider, cwd: string, brief: unknown, patch: Partial<SessionSpec> = {}, onEvent: (e: AgentEvent) => void = () => {}): Promise<Ran> {
+export async function runOnce(provider: AgentProvider, cwd: string, brief: unknown, patch: Partial<SessionSpec> = {}, onEvent: (e: AgentEvent) => void = () => {}, stop = new AbortController().signal): Promise<Ran> {
   const endpoint = await toolEndpoint(cwd.length % 2 ? 'json' : 'stream');
   endpoint.answer = (tool) => ({ text: tool === 'get_brief' ? JSON.stringify(brief) : 'Received.' });
   const session = await provider.open({ runId: 'run_1', cwd, instructions: '', access: 'workspace-write', mcpServers: [endpoint.spec], env: quickEnv(), launch, ...patch },
     { decide: async () => ({ allow: true }) }, new AbortController().signal);
   const events: AgentEvent[] = [];
-  for await (const event of session.prompt([{ type: 'text', text: 'Start with get_brief.' }], new AbortController().signal)) { events.push(event); onEvent(event); }
+  for await (const event of session.prompt([{ type: 'text', text: 'Start with get_brief.' }], stop)) { events.push(event); onEvent(event); }
   await session.close();
   await endpoint.close();
   const last = events.at(-1);

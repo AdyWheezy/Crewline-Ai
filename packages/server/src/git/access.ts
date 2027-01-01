@@ -23,7 +23,7 @@ export function parseAddress(input: string): Address {
     return finish('ssh', url.hostname, url.pathname.slice(1), url.href);
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return bad('Crewline can use https and ssh addresses.');
-  if (url.username || url.password) bad('Leave the password or token out of the address. Add it under Connections instead, where it is kept encrypted.');
+  if (url.username || url.password) bad('Leave the password or token out of the address. Add it under Keys instead, where it is kept encrypted.');
   if (url.pathname.length < 2) bad('That address has no repository in it. Try something like https://github.com/owner/repo.');
   return finish(url.protocol === 'https:' ? 'https' : 'http', url.host, url.pathname.slice(1), `${url.origin}${url.pathname.replace(/\/+$/, '')}`);
 }

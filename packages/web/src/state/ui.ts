@@ -1,4 +1,4 @@
-import type { Role } from '@crewline/protocol';
+import { RANK, roleFor, type Decision, type Role } from '@crewline/protocol';
 import { createStore } from 'zustand/vanilla';
 import { useEffect, useRef } from 'react';
 import type { KeyMap } from '../lib/keys.ts';
@@ -37,6 +37,11 @@ export function useKeys(map: KeyMap, { on = true, base = false } = {}): void {
   useEffect(() => (on ? keys.add(() => now.current, base) : undefined), [on, base]);
 }
 
-const RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2, owner: 3 };
 /** Whether this person may do something that needs at least `role`. */
 export const useCan = (role: Role): boolean => useApp((s) => !!s.me && RANK[s.me.role] >= RANK[role]);
+/** Why this person can't choose an answer, or null when they can. The server holds the same line. */
+export const whyNot = (role: Role | undefined, d: Decision, option: string): string | null => {
+  const need = roleFor(d, option);
+  return role && RANK[role] >= RANK[need] ? null : need === 'member' ? 'You can look, but not decide' : `Only an ${need} can choose this`;
+};
+export const useWhyNot = (): ((d: Decision, option: string) => string | null) => { const role = useApp((s) => s.me?.role); return (d, option) => whyNot(role, d, option); };

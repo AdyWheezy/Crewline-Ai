@@ -18,7 +18,7 @@ describe('scenarios', { concurrency: 6 }, () => {
 
   // Each of the two is right. Only together are they wrong, and only the merged version can show it.
   const together: Checks = { Tests: (at) => (existsSync(join(at, 'x.txt')) && existsSync(join(at, 'y.txt')) && !existsSync(join(at, 'both.txt')) ? 'x and y do not work together' : null) };
-  test('two tasks that pass alone and fail together are not both merged', withCrew({ real: true, crew: ['planner'], checks: together, scripts: {
+  test('two tasks that pass alone and fail together are not both merged', withCrew({ real: true, crew: ['planner', 'reviewer'], checks: together, scripts: {
     plan: async (agent) => planning([{ key: agent.prompt.includes('Add x') ? 'x' : 'y', risk: 'low' }])(agent),
     build: async (agent) => {
       // A session that carries on isn't told its task again, so it looks at what it made.
@@ -43,7 +43,7 @@ describe('scenarios', { concurrency: 6 }, () => {
     assert.equal(c.open().length, 0, 'nobody had to be asked');
   }));
 
-  test('work that clashes goes back with what it clashes with', withCrew({ real: true, crew: ['planner'], scripts: {
+  test('work that clashes goes back with what it clashes with', withCrew({ real: true, crew: ['planner', 'reviewer'], scripts: {
     plan: async (agent) => planning([{ key: agent.prompt.includes('Say hi') ? 'hi' : 'yo', risk: 'low' }])(agent),
     build: async (agent) => {
       const word = agent.prompt.includes('Do hi') ? 'hi' : 'yo';

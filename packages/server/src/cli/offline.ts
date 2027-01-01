@@ -13,6 +13,7 @@ import { Processes } from '../launch/index.ts';
 import type { Config } from '../ports.ts';
 import { Store } from '../store/store.ts';
 import { findRunning, isRunning } from './instance.ts';
+import { commandFor } from './program.ts';
 
 /** What the program can do without being the server, also while the server runs. */
 export const databaseOf = (config: Pick<Config, 'dataDir'>): string => join(config.dataDir, 'crewline.db');
@@ -45,9 +46,9 @@ export async function lookOver(config: Config): Promise<Doctor> {
 }
 
 /** A new way in for somebody who can already use this computer. */
-export function newLink(config: Pick<Config, 'dataDir' | 'edition'>, email?: string): { url: string; name: string } {
+export function newLink(config: Pick<Config, 'dataDir' | 'edition' | 'demo' | 'program'>, email?: string): { url: string; name: string } {
   const running = isRunning(config.dataDir) ? findRunning(config.dataDir) : null;
-  if (!running) throw new ConfigError(`Crewline isn't running. Start it first with "crewline".`);
+  if (!running) throw new ConfigError(`Crewline isn't running with the data in ${config.dataDir}. Start it first with: ${commandFor(config, config.demo ? 'demo' : '')}\nIf it runs with another folder, name that one with --data.`);
   const store = new Store(databaseOf(config));
   try {
     const accounts = new Accounts(store, config);

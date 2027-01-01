@@ -1,15 +1,12 @@
 import { existsSync } from 'node:fs';
 import { snapshotRef } from './building.ts';
-import type { Ctx } from './context.ts';
+import { CUT_OFF, RESTARTS, keepsDying, type Ctx } from './context.ts';
 import { OPT } from './decisions.ts';
 import { holdTask } from './building.ts';
-import { wasDone, where } from './rows.ts';
+import { decisionsFor, wasDone, where } from './rows.ts';
 import { say } from './say.ts';
 import { problem } from './text.ts';
 import type { Run } from './types.ts';
-
-const RESTARTS = 3;
-export const CUT_OFF = 'Crewline stopped while this was running.';
 
 /**
  * Puts the records right after a stop or a crash, before anything new starts. Nothing here guesses: runs that were
@@ -17,6 +14,8 @@ export const CUT_OFF = 'Crewline stopped while this was running.';
  * The programs a crash left behind have been ended before this, by whoever started them.
  */
 export async function recover(ctx: Ctx): Promise<void> {
+  // First what may be in the way of a person: a merge into their own folder that was cut off.
+  for (const p of ctx.store.list('project')) await ctx.s.git.settle(p).catch((err: unknown) => ctx.s.log('warn', 'Could not clear up after an interrupted merge', { project: p.id, error: problem(err) }));
   const { store } = ctx, cut = store.list('run', `status != 'ended'`), at = store.now().toISOString();
   store.tx(() => {
     for (const run of cut) store.commit({ type: 'run.ended', text: `${run.agentName} was cut off`, projectId: run.projectId, jobId: run.jobId, taskId: run.taskId }, (w) => {
@@ -50,11 +49,11 @@ async function saveWork(ctx: Ctx, run: Run): Promise<void> {
   }
 }
 
-/** Work that is running each time Crewline dies may be what kills it. */
+/** Work that is running each time Crewline dies may be what kills it. Counted from the last time a person said to try again. */
 function limitRestarts(ctx: Ctx, run: Run): void {
   const task = ctx.store.get('task', run.taskId ?? '');
   if (!task || task.phase !== 'building' || task.hold) return;
-  const recent = ctx.store.list('run', `taskId = ? and json_extract(doc, '$.kind') = 'build' order by id desc limit ?`, task.id, RESTARTS);
-  if (recent.length === RESTARTS && recent.every((r) => r.outcome === 'interrupted' && r.error === CUT_OFF))
+  const since = decisionsFor(ctx, task.id, 'stuck').find((d) => d.status === 'answered')?.answer?.at ?? '';
+  if (keepsDying(ctx.store.list('run', `taskId = ? and json_extract(doc, '$.kind') = 'build' order by id desc limit ?`, task.id, RESTARTS).filter((r) => (r.startedAt ?? '') > since)))
     holdTask(ctx, task, 'stuck', `Crewline stopped ${RESTARTS} times in a row while this was running, so it may be the cause.`, { kind: 'stuck', title: `Try “${task.title}” again?`, detail: `Crewline stopped ${RESTARTS} times in a row while this was running, so it may be the cause. The work so far is saved.`, options: [OPT.retry, OPT.hint, OPT.drop], allowText: true });
 }

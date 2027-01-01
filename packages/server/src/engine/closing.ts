@@ -10,6 +10,8 @@ export function closeJob(ctx: Ctx, job: Job): void {
   const done = tasks.filter((t) => t.phase === 'done'), text = summary(ctx, tasks);
   ctx.store.commit({ type: done.length ? 'job.done' : 'job.dropped', text: done.length ? `“${job.title}” is done` : `“${job.title}” was stopped`, projectId: job.projectId, jobId: job.id }, (w) => {
     w.set('job', job, { state: done.length ? 'done' : 'dropped', summary: text, doneAt: ctx.store.now().toISOString() });
+    // There is no next turn any more.
+    for (const m of ctx.store.list('message', `jobId = ? and json_extract(doc, '$.delivery') = 'next-turn'`, job.id)) w.set('message', m, { delivery: null });
     addMessage(w, job.id, null, CREWLINE, text);
   });
 }

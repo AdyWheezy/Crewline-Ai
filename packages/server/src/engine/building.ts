@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { newId } from '@crewline/protocol';
-import { buildPrompt, handoffFrom } from './brief.ts';
+import { buildPrompt, handoffFrom, hasRead } from './brief.ts';
 import { attachmentParts } from './attach.ts';
 import { opKey, type Ctx } from './context.ts';
 import { OPT } from './decisions.ts';
@@ -34,7 +34,8 @@ export async function build(ctx: Ctx, taskId: string, signal: AbortSignal): Prom
   const result = await runAgent(ctx, {
     kind: 'build', job, task: now, attempt, agent, cwd: attempt.worktree, access: accessOf(ctx, agent), resume, remind: REMIND,
     prompt: [{ type: 'text', text: prompt }, ...attached],
-    snapshot: async () => (await ctx.s.git.snapshot(project, attempt.worktree, snapshotRef(attempt.id))) !== null,
+    snapshot: () => ctx.s.git.snapshot(project, attempt.worktree, snapshotRef(attempt.id)),
+    also: (w) => hasRead(ctx, w, job, taskId),
   }, signal);
   const row = store.must('attempt', attempt.id);
   // The session is kept as soon as there is one, so that the next turn can carry on in it.
@@ -79,7 +80,7 @@ async function place(ctx: Ctx, project: Project, job: Job, task: Task, agent: Ag
   const row = attempt, there = Boolean(row.worktree) && existsSync(row.worktree);
   // Sent back from merging: the agent needs the newest version of the branch beside its own work to sort it out.
   const bringNewest = async (): Promise<void> => { if (task.feedback.some((f) => f.from === 'landing')) await git.createWorktree(project, { attemptId: row.id, branch: row.branch, from: await git.sync(project, targetOf(project, job)) }); };
-  if (there) { await bringNewest(); return row; }
+  if (there) { await git.unlock(project, row.worktree); await bringNewest(); return row; }
   // New, or the folder is gone: start from what was handed in last, or from where it began, then put back the last thing that was saved.
   const last = store.list('candidate', 'taskId = ? order by id desc', task.id).find((c) => c.attemptId === row.id), base = row.baseSha ?? (await git.sync(project, targetOf(project, job)));
   const tree = await git.createWorktree(project, { attemptId: row.id, branch: row.branch, from: last?.headSha ?? base, base });

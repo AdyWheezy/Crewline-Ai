@@ -1,11 +1,12 @@
-import { checksState, evidence, mayLandAlone, type EvidenceRow } from '@crewline/protocol';
+import { checksState, evidence, mayLandAlone, runsTests, testsIn, withoutTree, type EvidenceRow } from '@crewline/protocol';
 import { baseOf, check, checksKey, failedText, required } from './checking.ts';
 import type { Ctx } from './context.ts';
-import { OPT } from './decisions.ts';
+import { OPT, latestReview } from './decisions.ts';
+import { lookAgain } from './flags.ts';
 import { isUndo, moveTask, setActivity, wasDone } from './rows.ts';
 import { reviewers } from './reviewing.ts';
-import { list, oneLine } from './text.ts';
-import type { Candidate, CheckResult, Project, Task } from './types.ts';
+import { list, oneLine, problem } from './text.ts';
+import type { Candidate, CheckDef, CheckResult, Project, Task } from './types.ts';
 
 /** The task can be dropped, stopped or sent back at any moment while its checks run. */
 function stillProving(ctx: Ctx, candidate: Candidate): boolean {
@@ -35,12 +36,18 @@ export async function prove(ctx: Ctx, taskId: string, signal: AbortSignal): Prom
   }
   if (state === 'fail') return failedChecks(ctx, project, task, candidate, failed, signal);
 
-  const rows = evidenceFor(ctx, project, task, candidate);
   // Reversing a merge is exactly what a person asked for, so passing the checks is all it needs.
-  const undo = isUndo(ctx, candidate.id), alone = undo ? { ok: true } : mayLandAlone(project, task, candidate, rows);
-  // A small change that is shown to work doesn't need a second opinion. Neither does one that nobody is there to give.
-  const plain = task.contract.risk === 'low' && !candidate.flags.length && rows.every((r) => r.state === 'shown');
-  const review = !undo && !plain && reviewers(ctx, project, task).length > 0;
+  const undo = isUndo(ctx, candidate.id);
+  if (!undo) {
+    await tryWithout(ctx, project, task, candidate, signal);
+    if (signal.aborted) return;
+    await lookAgain(ctx, candidate.id);
+    if (signal.aborted || !stillProving(ctx, candidate) || checksKey(store.must('project', project.id)) !== checksKey(project)) return;
+  }
+  const now = store.must('project', project.id), made = store.must('candidate', candidate.id), alone = undo ? { ok: true } : landsAlone(ctx, now, task, made);
+  // A small change that was seen to fail without the work and pass with it doesn't need a second opinion. Anything less does, if somebody is there to give one.
+  const plain = task.contract.risk === 'low' && !made.flags.length && evidenceFor(ctx, now, task, made).every((r) => r.state === 'shown' && r.proven);
+  const review = !undo && !plain && reviewers(ctx, now, task).length > 0;
   moveTask(ctx, taskId, { type: 'checks.passed', review, autoLand: alone.ok }, {
     type: 'checks.passed', text: state === 'none' ? 'There are no checks to run' : `${results.length === 1 ? `${results[0]!.name} passed` : 'Every check passed'}${results.some((r) => r.flaky) ? ', on the second try' : ''}`,
     patch: { activity: review ? 'Waiting for the review' : alone.ok ? 'Waiting to be merged' : 'Ready for you', activityAt: store.now().toISOString() },
@@ -48,7 +55,40 @@ export async function prove(ctx: Ctx, taskId: string, signal: AbortSignal): Prom
 }
 
 export function evidenceFor(ctx: Ctx, project: Project, task: Task, candidate: Candidate): EvidenceRow[] {
-  return evidence(task.contract, candidate, project.checks, ctx.store.list('check_result', 'taskId = ? order by id', task.id), ctx.store.list('review', 'candidateId = ? order by id', candidate.id));
+  return evidence(task.contract, candidate, project.checks, ctx.store.list('check_result', 'taskId = ? order by id', task.id), ctx.store.list('review', 'candidateId = ? order by id', candidate.id), project.testPaths);
+}
+/** Whether this exact work may merge with nobody asked, as far as Crewline has seen for itself by now. */
+export const landsAlone = (ctx: Ctx, project: Project, task: Task, candidate: Candidate): { ok: boolean; why: string } =>
+  mayLandAlone(project, task, candidate, evidenceFor(ctx, project, task, candidate), latestReview(ctx, { id: task.id, candidateId: candidate.id }));
+
+/**
+ * A test that passes without the work shows nothing about it. So the same checks run on the code as it was, by itself and with only
+ * the new tests added. Once somebody has to look anyway, this is only worth the time where a test was asked for.
+ */
+async function tryWithout(ctx: Ctx, project: Project, task: Task, candidate: Candidate, signal: AbortSignal): Promise<void> {
+  const tests = testsIn(candidate, project.testPaths), wanted = task.contract.acceptance.map((c) => c.proof), alone = project.checkWith.preset !== 'everything' && task.contract.risk !== 'high' && !candidate.flags.length;
+  const base = (def: CheckDef): Promise<CheckResult> => check(ctx, project, task, def, baseOf(candidate.baseSha), signal);
+  let only: Promise<string> | null = null;
+  const needsWork = async (def: CheckDef): Promise<boolean> => {
+    const sha = await (only ??= ctx.s.git.overlay(project, candidate.baseSha, candidate.headSha, tests));
+    if (signal.aborted) return false;
+    setActivity(ctx, task.id, 'Crewline is trying the new test without the change');
+    return (await check(ctx, project, task, def, { on: 'without', sha, tree: withoutTree(candidate, project.testPaths), whole: candidate.headSha }, signal)).status === 'fail';
+  };
+  try {
+    for (const def of required(project)) {
+      const runs = tests.length > 0 && runsTests(def);
+      if (wanted.includes('test') && runs ? await needsWork(def) : alone && wanted.includes(`check:${def.id}`)) {
+        // What failed has to be the new test, and not something that was failing already.
+        const before = await base(def);
+        if (!signal.aborted && before.status === 'pass' && runs && !wanted.includes('test')) await needsWork(def);
+      }
+      if (signal.aborted) return;
+    }
+  } catch (err) {
+    // Then nobody can tell, and the evidence says so.
+    ctx.s.log('warn', 'The new tests could not be tried without the change', { task: task.id, error: problem(err) });
+  }
 }
 
 /** A check that fails without the change too says nothing about the change. */

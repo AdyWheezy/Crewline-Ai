@@ -45,7 +45,7 @@ describe('landing', { concurrency: 6 }, () => {
     })();
   });
 
-  test('merges wait their turn, one after the other', withCrew({ crew: ['planner'], scripts: { plan: async (agent) => planning([{ key: `t${/file (\w+)/.exec(agent.prompt)![1]}`, risk: 'low' }])(agent), build: async (agent) => makes({ [`${/Do (\w+)/.exec(agent.prompt)![1]}.txt`]: 'x\n' })(agent) } }, async (c) => {
+  test('merges wait their turn, one after the other', withCrew({ crew: ['planner', 'reviewer'], scripts: { plan: async (agent) => planning([{ key: `t${/file (\w+)/.exec(agent.prompt)![1]}`, risk: 'low' }])(agent), build: async (agent) => makes({ [`${/Do (\w+)/.exec(agent.prompt)![1]}.txt`]: 'x\n' })(agent) } }, async (c) => {
     for (const n of ['a', 'b', 'c']) c.ask(`file ${n}`);
     await c.until('all are done', () => c.tasks().length === 3 && c.tasks().every((t) => t.phase === 'done'));
     for (const n of ['a', 'b', 'c']) assert.equal(c.main(`t${n}.txt`), 'x');
@@ -125,7 +125,7 @@ describe('landing', { concurrency: 6 }, () => {
   test('with pull requests, the host merges and Crewline waits', async () => {
     const opened: string[] = [];
     let state: { state: 'open' | 'merged' | 'closed'; sha: string | null } = { state: 'open', sha: null };
-    await withCrew({ project: { landing: 'pull_request' }, git: (g) => ({ ...g, pushBranch: async () => ({ ok: true }) }), pulls: { available: async () => true, open: async (_p, branch, title, body, marker) => { opened.push(`${branch}|${title}|${body}|${marker}`); return { url: 'https://example.com/pr/1', number: 1 }; }, state: async () => state } }, async (c) => {
+    await withCrew({ project: { landing: 'pull_request' }, git: (g) => ({ ...g, pushBranch: async () => ({ ok: true }) }), pulls: { available: async () => true, open: async (_p, branch, _into, title, body, marker) => { opened.push(`${branch}|${title}|${body}|${marker}`); return { url: 'https://example.com/pr/1', number: 1 }; }, state: async () => state } }, async (c) => {
       c.ask('x', { planMode: 'never' });
       await c.answer('land', 'merge');
       await c.until('it is open', () => c.store.list('landing')[0]?.prUrl);

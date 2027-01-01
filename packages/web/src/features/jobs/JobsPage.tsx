@@ -10,7 +10,7 @@ import { PHONE, useMedia } from '../../lib/media.ts';
 import { to } from '../../routes.ts';
 import { useApp, useAsk, usePrefs, useTold } from '../../state/hooks.ts';
 import { openIn, projects, tasksOf } from '../../state/select.ts';
-import { decisionLine, JOB_FACE, jobFace, jobKey, jobLine, spent, strokesOf, type JobFace } from '../../state/say.ts';
+import { decisionLine, faceWord, jobFace, jobKey, jobLine, spent, strokesOf, type JobFace } from '../../state/say.ts';
 import { useCan, useKeys } from '../../state/ui.ts';
 import { Button } from '../../ui/Button.tsx';
 import { Page } from '../../ui/Page.tsx';
@@ -40,14 +40,16 @@ export default function JobsPage() {
   useKeys({ f: () => document.querySelector<HTMLInputElement>('[data-find]')?.focus() });
 
   const shown = jobs.slice(0, limit), named = !projectId && projects(data).length > 1, listed = new Set(jobs.map((j) => j.id));
+  // Nothing to sort through yet, so nothing to sort it with.
+  const blank = filter === 'all' && !who && !text && !jobs.length && !older.more;
   const inside = words ? (found.data?.hits ?? []).filter((h) => h.jobId && !listed.has(h.jobId)).slice(0, 10) : [];
   return (
     <Page wide title="Jobs" actions={can && <Button onClick={() => { go(to.now()); setTimeout(focusAsk, 60); }}>Ask for something</Button>}>
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b max-sm:-mx-4 max-sm:px-4">
+      {!blank && <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b max-sm:-mx-4 max-sm:px-4">
         <nav aria-label="Show" className="flex min-w-0 gap-5 overflow-x-auto max-sm:gap-4 [scrollbar-width:none]">
           {FILTERS.map((f) => {
             const n = f.value === 'needs_you' || f.value === 'open' ? countJobs(data, f.value, projectId) : 0;
-            return <Link key={f.value} href={view({ state: f.value })} onClick={() => setLimit(PAGE)} aria-current={f.value === filter ? 'true' : undefined} className={cx(TAB, f.value === filter ? TAB_ON : TAB_OFF, 'focus-visible:-outline-offset-2')}>{f.label}{n > 0 && <span className="num font-normal text-ink-3">{n}</span>}</Link>;
+            return <Link key={f.value} href={view({ state: f.value })} onClick={() => setLimit(PAGE)} aria-current={f.value === filter ? 'true' : undefined} className={cx(TAB, f.value === filter ? TAB_ON : TAB_OFF, 'focus-visible:-outline-offset-2')}>{f.value === 'needs_you' ? faceWord(f.value, can) : f.label}{n > 0 && <span className="num font-normal text-ink-3">{n}</span>}</Link>;
           })}
         </nav>
         <span className="flex-1 max-lg:hidden" />
@@ -60,8 +62,8 @@ export default function JobsPage() {
             {text && <button type="button" aria-label="Clear" onClick={() => setText('')} className="absolute inset-y-0 right-0 flex w-7 items-center justify-center text-ink-3 hover:text-ink pointer-coarse:w-11"><IconX size={14} /></button>}
           </div>
         </div>
-      </div>
-      {!jobs.length ? <EmptyLine>{words ? `No job matches “${words}”.` : EMPTY[filter]}</EmptyLine>
+      </div>}
+      {!jobs.length ? <EmptyLine>{words ? `No job matches “${words}”.` : filter === 'needs_you' && !can ? 'Nothing needs a decision.' : EMPTY[filter]}</EmptyLine>
         : phone ? <ul className="-mx-4 border-b">{shown.map((j) => <JobRow key={j.id} id={j.id} selected={null} named={named} />)}</ul>
           : <Table jobs={shown} named={named} team={team} />}
       <div className="flex flex-wrap items-center gap-3 py-3">
@@ -97,14 +99,14 @@ function Table({ jobs, named, team }: { jobs: Job[]; named: boolean; team: boole
 }
 const Line = memo(function Line({ job, named, team }: { job: Job; named: boolean; team: boolean }) {
   const tasks = useApp((s) => tasksOf(s.data, job.id)), face = useApp((s) => jobFace(s.data, job)), asking = useApp((s) => openIn(s.data, job.id).length > 0);
-  const number = useApp((s) => jobKey(s.data, job)), project = useApp((s) => s.data.project[job.projectId]?.name), owner = useApp((s) => s.data.member[job.ownerId]?.name.split(' ')[0]);
+  const can = useCan('member'), number = useApp((s) => jobKey(s.data, job)), project = useApp((s) => s.data.project[job.projectId]?.name), owner = useApp((s) => s.data.member[job.ownerId]?.name.split(' ')[0]);
   const line = useTold(({ data }, now) => (face === 'needs_you' && openIn(data, job.id)[0] ? decisionLine(data, openIn(data, job.id)[0]!) : face === 'working' || face === 'waiting' ? jobLine(data, job, now).text : '')), took = useNow((now) => spent(job, now)), used = tokens(job.usage);
   return (
     <tr className="relative border-t hover:bg-hover has-[[data-row]:focus-visible]:outline-2 has-[[data-row]:focus-visible]:-outline-offset-2 has-[[data-row]:focus-visible]:outline-link">
       <td className={TD}><Strand strokes={strokesOf(job, tasks, asking)} width={112} /></td>
       <td className={cx(TD, 'num text-small text-ink-3 max-lg:hidden')}>{number}</td>
       <td className={TD}><Link href={to.job(job.id)} data-row="" className="font-mid outline-none after:absolute after:inset-0 after:content-['']">{job.title}</Link>{line && <span className="block text-small text-ink-3">{line}</span>}</td>
-      <td className={cx(TD, 'whitespace-nowrap')}><span className={cx('inline-flex items-center gap-2', face === 'needs_you' ? 'font-mid' : 'text-ink-2')}><StateMark mark={MARK[face]} />{JOB_FACE[face]}</span></td>
+      <td className={cx(TD, 'whitespace-nowrap')}><span className={cx('inline-flex items-center gap-2', face === 'needs_you' ? 'font-mid' : 'text-ink-2')}><StateMark mark={MARK[face]} />{faceWord(face, can)}</span></td>
       {named && <td className={cx(TD, 'text-ink-2 max-lg:hidden')}>{project}</td>}{team && <td className={cx(TD, 'text-ink-2 max-lg:hidden')}>{owner}</td>}
       <td className={cx(TD, 'num text-right text-small text-ink-3 max-lg:pr-0')}><RelativeTime at={job.createdAt} /></td><td className={cx(TD, 'num text-right text-small whitespace-nowrap text-ink-3 max-lg:hidden')}>{face === 'done' ? took : ''}</td>
       <td className={cx(TD, 'pr-0 text-right text-small text-ink-3 max-lg:hidden')}>{used ? short(used) : ''}</td>

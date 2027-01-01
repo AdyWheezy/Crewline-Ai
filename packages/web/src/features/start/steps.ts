@@ -9,6 +9,8 @@ export interface Draft { source: string; found: ProjectSuggestion; name: string;
 
 export const draftOf = (source: string, found: ProjectSuggestion): Draft =>
   ({ source, found, name: found.name, setup: found.setup ?? '', setupOn: !!found.setup, checks: found.checks.map((c) => ({ ...c, on: true })) });
+/** Writing a setup command is saying yes to it. Nobody has to find a box to tick as well. */
+export const withSetup = (d: Draft, setup: string): Draft => ({ ...d, setup, setupOn: !!setup.trim() });
 /** What was approved, ready to send. Only what is ticked and has a command. */
 export function approved(d: Draft): { setup?: string; checks: { name: string; command: string }[] } {
   const used = new Set<string>(), checks: { name: string; command: string }[] = [];

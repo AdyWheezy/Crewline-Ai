@@ -1,5 +1,5 @@
 import { FLAG_TEXT, LIMITS, isBlocking, verdict, type HoldKind } from '@crewline/protocol';
-import { allowMore, jobRoom } from './budget.ts';
+import { aboutDaily, allowMore, jobRoom } from './budget.ts';
 import { liveFor, type Ctx } from './context.ts';
 import { decisionsFor, moveTask, once, personActor, raise, setStandardDecision, wasDone, where, type NewDecision, engineRow } from './rows.ts';
 import { clip, oneLine } from './text.ts';
@@ -25,7 +25,7 @@ function standard(ctx: Ctx, task: Task): NewDecision | null {
     case 'stuck': return { kind: 'stuck', title: `“${task.title}” is stuck`, detail: [reason, last ? `The last thing it was told:\n${clip(last.text, 1500)}` : ''].filter(Boolean).join('\n\n'), options: [OPT.retry, OPT.hint, OPT.drop], suggested: 'hint', allowText: true };
     case 'dispute': return { kind: 'dispute', title: `The builder and the reviewer disagree about “${task.title}”`, detail: `${reason}\n\n${disputeText(ctx, task)}`, options: [OPT.builder, OPT.reviewer, OPT.hint, OPT.drop], allowText: true };
     case 'environment': return { kind: 'environment', title: `“${task.title}” can't go on`, detail: reason, options: [OPT.retry, OPT.drop], suggested: 'retry' };
-    case 'budget': return { kind: 'budget', title: `“${task.title}” has used its budget`, detail: `${reason} The work so far is kept.`, options: [OPT.more, OPT.drop] };
+    case 'budget': return { kind: 'budget', title: `“${task.title}” has used its budget`, detail: `${reason} The work so far is kept.`, options: [OPT.more, OPT.drop], payload: aboutDaily(ctx, task.jobId) };
     case 'question': return { kind: 'question', title: `A question about “${task.title}”`, detail: reason, options: [], allowText: true };
     case 'permission': return { kind: 'permission', title: `An agent needs permission for “${task.title}”`, detail: reason, options: [OPT.allow, OPT.allowTask, OPT.deny], allowText: true };
     default: return null;
@@ -79,7 +79,9 @@ export function settleHold(ctx: Ctx, task: Task): void {
   ctx.store.commit({ type: 'decision.requested', text: `Asked again: ${hold.reason}`, ...where(task) }, (w) => { const d = standard(ctx, task); if (d) raise(w, where(task), { candidateId: task.candidateId, ...d }); });
 }
 
-function release(ctx: Ctx, task: Task, to: 'same' | 'building', text: string, by?: Decision['answer'], patch: Partial<Task> = {}, feedback: Omit<Feedback, 'at'>[] = []): void {
+function release(ctx: Ctx, task: Task, to: 'same' | 'building', text: string, by?: Decision['answer'], patch: Partial<Task> = {}, words: Omit<Feedback, 'at'>[] = []): void {
+  // Said along with a choice to go on as it is. It must not undo that choice by sending the work back.
+  const handedIn = !['draft', 'ready', 'building'].includes(task.phase), feedback = to === 'same' && handedIn ? words.map((f) => ({ ...f, note: true as const })) : words;
   moveTask(ctx, task.id, { type: 'released', to, byPerson: Boolean(by) }, { type: 'task.released', text, ...(by ? { actor: actorOf(ctx, by.by) } : {}), patch, feedback });
 }
 export const actorOf = (ctx: Ctx, memberId: string) => personActor({ id: memberId, name: ctx.store.get('member', memberId)?.name ?? 'Someone' });
@@ -134,7 +136,7 @@ function apply(ctx: Ctx, task: Task, d: Decision): void {
     }
     default: {
       // Only the merge itself was in trouble, not the work, so the merge is tried again.
-      const same = task.phase === 'landing' && option === 'retry' && (task.counters.moved >= LIMITS.moved || !task.feedback.length);
+      const same = task.phase === 'landing' && option === 'retry' && (task.counters.moved >= LIMITS.moved || !task.feedback.some((f) => !f.note));
       const gone = task.dependsOn.filter((id) => ctx.store.get('task', id)?.phase !== 'dropped');
       return release(ctx, task, same ? 'same' : 'building', option === 'hint' ? 'A hint was given' : 'Trying again', by, { dependsOn: gone }, words);
     }

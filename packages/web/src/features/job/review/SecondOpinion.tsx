@@ -1,6 +1,5 @@
 import { isBlocking, type Candidate, type Finding, type Review } from '@crewline/protocol';
 import { useState } from 'react';
-import { count } from '../../../lib/time.ts';
 import { act } from '../../../state/act.ts';
 import { useApp, useAppList } from '../../../state/hooks.ts';
 import { engineName } from '../../../state/select.ts';
@@ -11,7 +10,7 @@ import { StateMark } from '../../../ui/StateMark.tsx';
 import { FIELD } from '../../../ui/TextField.tsx';
 import { cx } from '../../../lib/cx.ts';
 import { useView } from '../view.ts';
-import { personName } from '../words.ts';
+import { personName, remarks } from '../words.ts';
 import { useReviews } from './evidence.ts';
 
 /** What another agent made of it. Advice from a model, so it is never mixed with what Crewline checked itself. */
@@ -22,7 +21,7 @@ export function SecondOpinion({ candidate }: { candidate: Candidate }) {
   if (loading && !last) return null;
   const twins = last && builder === last.engine ? ' It runs on the same engine as the builder.' : '';
   return (
-    <Section title="Second opinion" className="mt-8" about={last?.status === 'done' ? `${who} looked at this work. ${last.findings.length ? `${count(last.findings.length, 'remark')}, ${blockers(last) ? `${blockers(last)} in the way of merging` : 'none in the way of merging'}.` : 'Nothing to remark on.'}${twins}` : undefined}>
+    <Section title="Second opinion" className="mt-8" about={last?.status === 'done' ? `${who} looked at this work. ${remarks(last.findings)}${twins}` : undefined}>
       {!last ? <EmptyLine>{focus.task?.phase === 'proving' ? `${who ?? 'A reviewer'} looks at it once the checks have passed.` : 'Nobody else has looked at this version.'}</EmptyLine>
         : last.status === 'running' ? <EmptyLine>{who} is looking at it now.</EmptyLine> : last.status === 'failed' ? <EmptyLine>{who} couldn't finish the review.</EmptyLine>
           : last.findings.length > 0 && <ul className="mt-1 border-b">{last.findings.map((f) => <Item key={f.id} f={f} review={last} live />)}</ul>}
@@ -35,12 +34,11 @@ export function SecondOpinion({ candidate }: { candidate: Candidate }) {
     </Section>
   );
 }
-const blockers = (r: Review): number => r.findings.filter((f) => isBlocking(f) && !f.waivedBy).length;
 
 function Item({ f, review, live }: { f: Finding; review: Review; live?: boolean }) {
   const { go, can } = useView(), stops = isBlocking(f), [why, setWhy] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const by = useApp((s) => (f.waivedBy ? personName(s.data, f.waivedBy, s.me?.id) : ''));
-  const proof = f.evidence.kind === 'failing_command' ? (f.confirmed ? 'Crewline ran it too, and it fails.' : f.confirmed === false ? "Crewline ran it too, and it didn't fail." : "Crewline hasn't run it.") : '';
+  const proof = f.evidence.kind === 'failing_command' ? (f.confirmed ? 'Crewline ran it too, and it fails.' : f.confirmed === false ? "Crewline ran it too, and it didn't fail." : "Crewline hasn't run it, so this is for you to judge.") : '';
   const waive = async (): Promise<void> => {
     if (!why?.trim()) return;
     setBusy(true);

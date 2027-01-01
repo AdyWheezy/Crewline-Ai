@@ -18,7 +18,7 @@ import { CustomSheet } from './CustomSheet.tsx';
 import { engineWords, isCustom, isReady, modelName, sortEngines, stoppedBy } from './engines.ts';
 import { EngineRow } from './EngineRow.tsx';
 import { ModelServerSheet } from './ModelServerSheet.tsx';
-import { ROLE } from './roles.ts';
+import { roleBeside } from './roles.ts';
 import { weekWords } from './week.ts';
 
 const ORDER = ['builder', 'reviewer', 'planner'];
@@ -63,10 +63,10 @@ export default function CrewPage({ id }: CrewPageProps) {
 function AgentRow({ agent: a, open }: { agent: Agent; open: boolean }) {
   const data = useApp((s) => s.data), engine = engineOf(data, a.engine), report = useAsk('usage.report', { days: 7 }).data;
   const week = useTold((s, now) => weekWords(s.data, a, report, now));
-  const model = [modelName(engine, a.model), a.effort && `${a.effort} effort`].filter(Boolean).join(', ');
+  const role = roleBeside(a), model = [modelName(engine, a.model), a.effort && `${a.effort} effort`].filter(Boolean).join(', ');
   return (
     <li className={`relative border-t px-3 py-3 max-sm:px-4 sm:py-2.5 has-[[data-row]:focus-visible]:outline-2 has-[[data-row]:focus-visible]:-outline-offset-2 has-[[data-row]:focus-visible]:outline-link ${open ? 'bg-sheet' : 'hover:bg-hover'} ${GRID}`}>
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2"><Link href={to.crew(a.id)} data-row="" className="font-mid outline-none after:absolute after:inset-0 after:content-['']">{a.name}</Link><p className="text-small text-ink-3">{ROLE[a.role].name}</p></div>
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2"><Link href={to.crew(a.id)} data-row="" className="font-mid outline-none after:absolute after:inset-0 after:content-['']">{a.name}</Link>{role && <p className="text-small text-ink-3">{role}</p>}</div>
       <p className="min-w-0 max-sm:mt-1 max-sm:text-small max-sm:text-ink-2">{engine?.label ?? a.engine}<span className="text-ink-3">, {model.replace(/^Usual/, 'usual')}</span></p>
       <div className="min-w-0 max-sm:mt-1"><Doing agent={a} /></div>
       <p className="text-small text-ink-3 max-sm:mt-1">{week && <span className="sm:hidden">Last seven days: </span>}{week}</p>

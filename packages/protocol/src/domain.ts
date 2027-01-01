@@ -137,7 +137,9 @@ export interface Task extends Row {
   feedback: Feedback[];
   doneAt: string | null; landedSha: string | null;
 }
-export interface Feedback { from: 'check' | 'review' | 'person' | 'landing' | 'system'; text: string; at: string; files?: Attachment[] }
+export interface Feedback { from: 'check' | 'review' | 'person' | 'landing' | 'system'; text: string; at: string; files?: Attachment[];
+  /** Good to know, but no reason to send back work that is handed in already. */
+  note?: true }
 
 export interface Attempt extends Row {
   taskId: string; n: number; branch: string; worktree: string; builderId: string; engine: EngineId;
@@ -192,8 +194,11 @@ export type FileState = 'added' | 'modified' | 'deleted' | 'renamed';
 
 export interface CheckResult extends Row {
   projectId: string; taskId: string; checkId: string; checkVersion: number; name: string; treeSha: string;
-  /** 'candidate' the branch by itself, 'combined' merged with the latest default branch, 'base' the default branch alone. */
-  on: 'candidate' | 'combined' | 'base';
+  /**
+   * 'candidate' the branch by itself, 'combined' merged with the latest default branch, 'base' the default branch alone,
+   * 'without' the code as it was with only the new tests added, where a test that shows something has to fail.
+   */
+  on: 'candidate' | 'combined' | 'base' | 'without';
   status: 'queued' | 'running' | 'pass' | 'fail' | 'timeout' | 'error'; flaky: boolean; reused: boolean;
   exitCode: number | null; ms: number | null; tail: string | null; logId: string | null;
 }
@@ -202,7 +207,7 @@ export interface Finding {
   id: string; severity: 'blocking' | 'advice'; file: string | null; line: number | null; claim: string;
   evidence: { kind: 'failing_command' | 'criterion' | 'reasoning'; detail: string };
   topic: 'correctness' | 'security' | 'data-loss' | 'other';
-  /** Whether Crewline could reproduce a failing command itself. */
+  /** Whether Crewline saw the command fail itself. Null when it may not or could not run it, so a person has to judge. */
   confirmed: boolean | null;
   answer: { kind: 'fixed' | 'disputed'; why: string } | null;
   waivedBy: string | null;
@@ -230,7 +235,9 @@ export interface Decision extends Row {
   suggested: string | null; allowText: boolean;
   payload: { command?: string; paths?: string[]; cwd?: string; planVersion?: number; checkId?: string; resumeAt?: string;
     /** The branch that broke, or the engine that can't work, when that is what this is about. */
-    branch?: string; engine?: EngineId } | null;
+    branch?: string; engine?: EngineId;
+    /** It is the limit for the whole crew that is used up, not only what this job may use. */
+    daily?: boolean } | null;
   status: 'open' | 'answered' | 'expired'; snoozedUntil: string | null;
   answer: { option: string; text: string | null; by: string; at: string } | null;
 }
@@ -238,7 +245,9 @@ export interface Decision extends Row {
 export interface Message extends Row {
   jobId: string; taskId: string | null; from: { kind: 'person' | 'agent' | 'system'; id: string; name: string }; text: string;
   attachments: Attachment[];
-  /** For a person's note to an agent: whether it reached it, and how. */
+  /** What a person meant it as, when they said so: something to know, or something that has to change. */
+  intent?: 'note' | 'change';
+  /** For a person's note to an agent: whether it reached it, and how. Null when no agent has to read it. */
   delivery: 'queued' | 'delivered' | 'next-turn' | null;
 }
 

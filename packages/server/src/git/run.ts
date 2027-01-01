@@ -25,6 +25,8 @@ export interface GitOptions {
   /** Reads the person's own settings as well. Only for `git config`, which runs nothing. */
   personal?: boolean;
   attributes?: string;
+  /** One character for each byte of the output, for comparing files exactly. */
+  latin1?: boolean;
   timeoutMs?: number; maxBytes?: number;
 }
 export interface GitResult { code: number; out: string; err: string }
@@ -139,7 +141,7 @@ export class Git {
     return this.#watch(args, o, (chunk) => { size += chunk.length; if (size > max) return false; out.push(chunk); return true; })
       .then((r) => {
         if (size > max) throw new GitError(args[0]!, -1, 'it printed more than Crewline can hold');
-        return { ...r, out: Buffer.concat(out).toString('utf8') };
+        return { ...r, out: Buffer.concat(out).toString(o.latin1 ? 'latin1' : 'utf8') };
       });
   }
 

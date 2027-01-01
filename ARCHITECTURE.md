@@ -12,7 +12,7 @@ One Node process, one SQLite file, one WebSocket. No database server, no account
 2. **One task, one writer, one branch.** A job is split only when its parts can each be merged alone. At most seven tasks, one level deep.
 3. **Proof belongs to an exact commit.** Checks, reviews and approvals name a candidate. A new commit starts with no proof.
 4. **Every loop is counted.** Automatic retries end in a decision for a person. Nothing goes round in circles.
-5. **An agent's word is not evidence.** "Shown" appears only when Crewline ran something that shows it.
+5. **An agent's word is not evidence.** "Shown" appears only when Crewline ran something that shows it. A new test also runs on the code as it was, and has to fail there. Work that merges with nobody asked needs that, or a review.
 
 ## Words
 
@@ -36,6 +36,10 @@ has exactly one open decision. The transition table is a pure function with a te
 Merging is a queue of one per project: combine with the latest default branch, run the required checks on that exact tree, then push only
 if the branch is still where it was.
 
+In a person's own folder that means holding Git's locks for a moment. What is about to be locked is written down first, outside that folder
+(`git/cutOff.ts`). After a crash, at the next start and before the next merge, Crewline removes the locks it can show are its own and puts
+half-written files back. It never removes anybody else's.
+
 ## Packages
 
 | Package | Holds | May import |
@@ -56,6 +60,7 @@ if the branch is still where it was.
 | `engine/` | The supervisor: scheduling, runs, briefs, reviews, landing, recovery, budgets |
 | `commands/` | One handler for each entry in `protocol/src/commands.ts` |
 | `http/`, `live/`, `auth/` | The outside: requests, the socket, sign-in, secrets |
+| `cli/` | The command line, the demo's set-up, and the lock that keeps two servers out of one folder |
 
 `ports.ts` lists the interfaces between them.
 

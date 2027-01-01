@@ -10,9 +10,9 @@ export const useReviews = (candidateId: string | undefined): Review[] => useAppL
 
 /** What shows that each thing works. The rules are in the protocol, so the server and this page can't disagree. */
 export function useEvidence(c: Candidate | null): EvidenceRow[] {
-  const contract = useApp((s) => (c ? s.data.task[c.taskId]?.contract : undefined)), checks = useApp((s) => (c ? s.data.project[s.data.job[c.jobId]?.projectId ?? '']?.checks : undefined));
+  const contract = useApp((s) => (c ? s.data.task[c.taskId]?.contract : undefined)), project = useApp((s) => (c ? s.data.project[s.data.job[c.jobId]?.projectId ?? ''] : undefined)), checks = project?.checks, tests = project?.testPaths;
   const results = useResults(c?.taskId), reviews = useReviews(c?.id);
-  return useMemo(() => (c && contract && checks ? evidence(contract, c, checks, results, reviews) : NONE), [c, contract, checks, results, reviews]);
+  return useMemo(() => (c && contract && checks ? evidence(contract, c, checks, results, reviews, tests) : NONE), [c, contract, checks, results, reviews, tests]);
 }
 /** The latest result of each check for exactly this work. */
 export function useOwnResults(c: Candidate | null): Map<string, CheckResult> {

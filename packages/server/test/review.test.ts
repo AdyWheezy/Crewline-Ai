@@ -66,7 +66,7 @@ describe('reviews', { concurrency: 6 }, () => {
   });
 
   test('a failing command only counts when it fails for Crewline too', async () => {
-    for (const fails of [false, true]) await reviewed({ checks: { Tests: () => null, 'node --test': () => (fails ? 'it fails' : null) }, project: { checks: [{ id: 'chk_Tests', name: 'Tests', command: 'Tests', required: true, timeoutSec: 60, version: 1, approvedBy: 'mem_1' }] }, scripts: { review: finds({ kind: 'failing_command', detail: 'node --test' }) } }, async (c) => {
+    for (const fails of [false, true]) await reviewed({ checks: { Tests: () => null, 'node --test': () => (fails ? 'it fails' : null) }, project: { checks: ['Tests', 'node --test'].map((command, i) => ({ id: `chk_${command}`, name: command, command, required: i === 0, timeoutSec: 60, version: 1, approvedBy: 'mem_1' })) }, scripts: { review: finds({ kind: 'failing_command', detail: 'node --test' }) } }, async (c) => {
       c.ask('x', { planMode: 'never' });
       const f = (await c.until('the review', () => c.store.list('review', `json_extract(doc, '$.status') = 'done'`)[0])).findings[0]!;
       assert.equal(f.confirmed, fails);

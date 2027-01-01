@@ -22,7 +22,7 @@ const PLAN: (Choice<Prefs['planMode']> & { short: string })[] = [
 ];
 
 /** Where all work begins. One line until you write in it; then it shows where the work goes, who does it and whether you see a plan first. */
-export function AskBox({ large, start = '' }: { /** For an empty screen: always open. */ large?: boolean; start?: string }) {
+export function AskBox({ large, start = '', onMade }: { /** For an empty screen: always open. */ large?: boolean; start?: string; /** Where there is room beside the list, it shows the job that was just asked for, and not the one before it. */ onMade?: (jobId: string) => void }) {
   const [text, setText] = useState(() => draft() || start), [files, setFiles] = useState<Attached[]>([]), [open, setOpen] = useState(!!large || !!text);
   const [builder, setBuilder] = useState(''), [over, setOver] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null), form = useRef<HTMLFormElement>(null), picker = useRef<HTMLInputElement>(null);
@@ -53,13 +53,15 @@ export function AskBox({ large, start = '' }: { /** For an empty screen: always 
   const send = async (): Promise<void> => {
     const ask = text.trim();
     if (!ask) { box.current?.focus(); return; }
-    const kept = files;
+    const kept = files, at = location.href;
     setText(''); setFiles([]); saveDraft('');
     // The large box goes away with the first job. Whoever works with the keyboard goes on from the page itself.
     if (large) setTimeout(() => { if (document.activeElement === document.body) document.getElementById('main')?.focus({ preventScroll: true }); }, 100); else box.current?.focus();
     const made = await act('job.create', { projectId: project.id, ask, planMode: plan, builderId: builder || undefined, attachments: kept.map(({ name, mime, data }) => ({ name, mime, data })) });
     if (!made.ok) { setText((now) => now || ask); setFiles(kept); setOpen(true); return; }
     const job = made.value;
+    // Not for somebody who went to look at something else in the meantime.
+    if (location.href === at) onMade?.(job.id);
     toast(`${project.key}-${job.num} is under way`, { undo: () => void act('job.drop', { id: job.id }).then((r) => { if (r.ok) { toast('Taken back'); setText((now) => now || ask); setOpen(true); } }) });
   };
   const paste = (e: ClipboardEvent): void => { if (e.clipboardData.files.length) { e.preventDefault(); void add(e.clipboardData.files); } };

@@ -17,6 +17,8 @@ crewline start --team --origin https://crewline.example.com --trust-proxy --no-o
 - `--origin` is the exact address people open. Others are refused.
 - `--trust-proxy` is only right when everybody comes through the proxy.
 
+With `--origin`, Crewline never moves to another port, because the proxy wouldn't find it. If 4747 is taken, it stops and says so. Give another with `--port`, and change the proxy to match. When it starts, it prints the address the proxy should lead to.
+
 Crewline prints a link with a setup code. Open it yourself: whoever uses it first becomes the owner. It works once, for 24 hours. Starting again makes a new one.
 
 Use your system's service manager to keep Crewline running. Give it an account of its own, and a stop time of 30 seconds or more so that agents can save their work.
@@ -65,14 +67,14 @@ The `map` part belongs outside `server`. `client_max_body_size` makes room for a
 | --- | --- |
 | Viewer | See everything, and change nothing |
 | Member | Ask for work, answer, and approve merges |
-| Admin | Also change projects, checks, agents and people |
+| Admin | Also change projects, checks, agents, people and settings, say that a broken branch works again, and go past the daily budget |
 | Owner | Also set up engines and keys, because those run programs on the server |
 
 Everybody can see every project. If some people shouldn't, run a second Crewline for them.
 
 ## Invite people
 
-Go to Settings, People, "Invite someone". Choose a role, and send the link yourself, because Crewline sends no email. It works once, for 7 days.
+Go to Settings, People, "Invite someone". Choose a role, and send the link yourself, because Crewline sends no email. It works once, for 7 days, and only while you are still an admin or the owner.
 
 People sign in with their email address and a password of at least 12 characters. If somebody is locked out, an admin can make a sign-in link for them. For the owner, run this on the server:
 
@@ -90,6 +92,7 @@ docker compose logs crewline
 The log shows the setup link. To let others in, put a proxy in front, and fill in the three settings in `compose.yaml` that are commented out.
 
 - No engine is in the image unless you name it. In a file called `.env` beside `compose.yaml`, write for example `ENGINES=claude codex`.
+- `docker compose exec crewline crewline link` prints a new sign-in link for the owner.
 - There is no browser inside, so save an API key for each engine under Settings, Keys.
 - The image has Node and Git. For other languages, make an image of your own that starts with `FROM crewline`.
 - Never give the container the Docker socket or your home folder.

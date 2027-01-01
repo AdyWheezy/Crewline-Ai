@@ -27,6 +27,8 @@ export function Compose({ about }: { about: Task | null }) {
   // Talk shows it under the message itself.
   useEffect(() => { if (tab === 'talk') setSent(null); }, [tab]);
   if (job.state === 'dropped') return null;
+  // Words alone never send back what waits for a yes, so that has to be said. The bar below has the button that does.
+  const d = focus.decision, waits = !run && d ? { plan: 'The plan', land: 'The work' }[d.kind as string] : undefined;
   const to = run?.agentName, name = to ?? 'the crew', closed = job.state === 'done';
   const add = async (picked: Iterable<File>): Promise<void> => { const { added, problem } = await attach([...picked], files.length); if (added.length) setFiles((had) => [...had, ...added]); if (problem) toast(problem, { tone: 'problem' }); };
   const send = async (): Promise<void> => {
@@ -37,7 +39,7 @@ export function Compose({ about }: { about: Task | null }) {
     setBusy(false);
     if (r.ok) { saveDraft(key, { text: '' }); setFiles([]); setSent(tab === 'work' ? said : null); }
   };
-  const hint = last?.delivery ? `“${firstLine(last.text, 50)}” ${REACHED[last.delivery].replace('it', to ?? 'the agent')}.` : to ? (steers ? `${to} reads it at its next step.` : `${engine} can't be interrupted, so ${to} reads it when this turn ends.`) : closed ? 'You get an answer. Nothing is changed any more.' : 'Nobody is working right now. You get an answer, or it is read when work goes on.';
+  const hint = last?.delivery ? `“${firstLine(last.text, 50)}” ${REACHED[last.delivery].replace('it', to ?? 'the agent')}.` : waits ? `${waits} stays as it is, whatever you write here. To have it changed, press “Ask for changes”.` : to ? (steers ? `${to} reads it at its next step.` : `${engine} can't be interrupted, so ${to} reads it when this turn ends.`) : closed ? 'You get an answer. Nothing is changed any more.' : 'Nobody is working right now. You get an answer, or it is read when work goes on.';
   return (
     <form ref={form} aria-label="Send a note" onSubmit={(e) => { e.preventDefault(); void send(); }} className="shrink-0 border-t bg-sheet px-8 py-2.5 max-sm:px-4"
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }} onDragLeave={(e) => { if (!form.current?.contains(e.relatedTarget as Node)) setOver(false); }} onDrop={(e: DragEvent) => { e.preventDefault(); setOver(false); void add(e.dataTransfer.files); }}>

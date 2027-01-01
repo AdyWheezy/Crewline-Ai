@@ -1,5 +1,5 @@
 import { LIVE_PATH, type Refusal, type ServerFrame, type Snapshot } from '@crewline/protocol';
-import { ApiError, signOut, whenSignedOut, whoAmI } from '../lib/api.ts';
+import { ApiError, pageKey, signOut, whenSignedOut, whoAmI } from '../lib/api.ts';
 import { clearCache, readCache, writeCache } from '../lib/cache.ts';
 import { openLive, type Live } from './live.ts';
 import { addSteps, app, hear, load, setWriting, signedOut } from './store.ts';
@@ -23,7 +23,7 @@ function onFrames(frames: ServerFrame[]): void {
   }
 }
 
-function leave(gate: Pick<Refusal, 'next' | 'edition'> | null): void {
+function leave(gate: Pick<Refusal, 'next' | 'edition' | 'getLink'> | null): void {
   live?.close();
   live = null;
   void clearCache();
@@ -34,7 +34,7 @@ async function ask(): Promise<boolean> {
     const me = await whoAmI();
     const s = app.getState();
     if (s.me && s.me.id !== me.member.id) { void clearCache(); signedOut(null); }
-    app.setState({ me: me.member, edition: me.edition, version: me.version, demo: me.demo });
+    app.setState({ me: me.member, edition: me.edition, version: me.version, demo: me.demo, tryDemo: me.tryDemo });
     return true;
   } catch (err) {
     if (err instanceof ApiError && err.refusal?.next) { leave(err.refusal); return false; }
@@ -53,6 +53,7 @@ export async function start(): Promise<void> {
   live?.close();
   live = openLive({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${LIVE_PATH}`,
+    protocols: () => ['crewline', `key.${pageKey()}`],
     // A demo starts again from nothing, so its numbers can't be resumed. Nor can something read from storage.
     since: () => { const s = app.getState(); return s.old || s.demo ? null : s.seq; },
     onFrames,

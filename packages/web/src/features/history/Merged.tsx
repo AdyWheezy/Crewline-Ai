@@ -1,22 +1,20 @@
 import type { Change, Landing, State } from '@crewline/protocol';
 import { useMemo, useState } from 'react';
-import { Link, useLocation } from 'wouter';
+import { Link } from 'wouter';
 import { call, sayError } from '../../lib/api.ts';
 import { clock, date } from '../../lib/time.ts';
 import { to } from '../../routes.ts';
-import { act } from '../../state/act.ts';
 import { useApp } from '../../state/hooks.ts';
 import { projects } from '../../state/select.ts';
-import { jobKey } from '../../state/say.ts';
+import { jobKey, undoing } from '../../state/say.ts';
 import { app, put } from '../../state/store.ts';
-import { toast } from '../../state/toast.ts';
 import { useCan } from '../../state/ui.ts';
 import { Button } from '../../ui/Button.tsx';
-import { confirm } from '../../ui/confirm.ts';
 import { Section } from '../../ui/Page.tsx';
 import { EmptyLine, Problem } from '../../ui/Quiet.tsx';
 import { Out } from '../settings/parts.tsx';
 import { byDay, mergedList } from './merged.ts';
+import { useUndo } from './undo.ts';
 
 /** Everything that reached a project, who or what allowed it, and a way back for each. */
 export function Merged({ projectId }: { projectId: string | null }) {
@@ -58,26 +56,20 @@ function allowed(s: State, l: Landing, meId: string | null): string {
   return `Merged by itself${l.rule ? `. ${l.rule.replace(/\.$/, '')}` : ''}`;
 }
 function MergedRow({ landing: l, named }: { landing: Landing; named: boolean }) {
-  const data = useApp((s) => s.data), me = useApp((s) => s.me?.id ?? null), can = useCan('member'), [, go] = useLocation(), [busy, setBusy] = useState(false);
+  const data = useApp((s) => s.data), me = useApp((s) => s.me?.id ?? null), can = useCan('member');
   const task = data.task[l.taskId], job = task && data.job[task.jobId], size = data.candidate[l.candidateId], back = l.revertedBy ? data.job[l.revertedBy] : undefined, builder = task?.builderId ? data.agent[task.builderId]?.name : undefined;
+  const { busy, undo } = useUndo(l, task?.title ?? ''), undone = undoing(data, l);
   if (!task || !job) return null;
-  const undo = async (): Promise<void> => {
-    if (!(await confirm({ title: `Undo “${task.title}”?`, about: `Crewline makes the opposite change, runs the checks, and merges that into ${l.target}. Nothing is erased from the history.`, yes: 'Undo it' }))) return;
-    setBusy(true);
-    const r = await act('landing.revert', { landingId: l.id });
-    setBusy(false);
-    if (r.ok) toast(`Undoing “${task.title}”`, { action: { label: 'Open it', run: () => go(to.job(r.value.id)) } });
-  };
   return (
     <li className="flex items-start gap-4 border-t py-3">
       <div className="min-w-0 flex-1">
         <Link href={to.job(job.id, 'changes', { task: task.id })} className="font-mid hover:underline pointer-coarse:py-1">{task.title}</Link>
         <p className="text-small text-ink-3"><span className="sm:hidden">{clock(l.landedAt ?? l.updatedAt)}, </span>{[named && data.project[l.projectId]?.name, jobKey(data, job), builder && `built by ${builder}`].filter(Boolean).join(', ')}{size && <span className="ml-2"><span className="text-pass">+{size.added}</span> <span className="text-fail">−{size.removed}</span></span>}</p>
         <p className="text-small text-ink-2">{l.status === 'pr_open' ? 'Waiting for you to merge it on GitHub' : allowed(data, l, me)}{l.prUrl && <>. <Out href={l.prUrl}>Open the pull request</Out></>}</p>
-        {l.revertedBy && <p className="text-small text-ink-2">{back?.state === 'done' ? 'Undone' : back?.state === 'dropped' ? 'Undoing it was stopped' : 'Being undone'}{back && <> in <Link href={to.job(back.id)} className="underline underline-offset-2">{jobKey(data, back)}</Link></>}</p>}
+        {l.revertedBy && <p className="text-small text-ink-2">{undone === 'done' ? 'Undone' : undone ? 'Being undone' : 'Undoing it was stopped'}{back && <> in <Link href={to.job(back.id)} className="underline underline-offset-2">{jobKey(data, back)}</Link></>}</p>}
       </div>
       <time dateTime={l.landedAt ?? l.updatedAt} className="shrink-0 pt-1 text-small text-ink-3 max-sm:hidden">{clock(l.landedAt ?? l.updatedAt)}</time>
-      <span className="flex w-14 shrink-0 justify-end">{can && l.status === 'landed' && (!l.revertedBy || back?.state === 'dropped') && <Button size="sm" busy={busy} onClick={() => void undo()}>Undo</Button>}</span>
+      <span className="flex w-14 shrink-0 justify-end">{can && l.status === 'landed' && !undone && <Button size="sm" busy={busy} onClick={() => void undo()}>Undo</Button>}</span>
     </li>
   );
 }

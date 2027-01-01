@@ -3,11 +3,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { NO_USAGE } from '@crewline/protocol';
 import type { Writer } from '../store/store.ts';
-import { Recorder } from './activity.ts';
+import { Recorder, withoutSecrets } from './activity.ts';
 import { instructionsFor } from './brief.ts';
 import { Meter, addUsage, budgetShare, countedBefore, saveUsageDay } from './budget.ts';
 import { files, pictures } from './attach.ts';
-import type { Ctx, LiveRun } from './context.ts';
+import type { Ctx, LiveRun, Note } from './context.ts';
 import { hostFor } from './permissions.ts';
 import { agentActor, once, settings, engineRow } from './rows.ts';
 import { Watch } from './stall.ts';
@@ -21,8 +21,8 @@ export interface RunSpec {
   remind: string | null;
   /** Rows to write together with the new run. */
   also?: (w: Writer, run: Run) => void;
-  /** Called after a tool that may have changed files, and at the end. */
-  snapshot?: () => Promise<boolean>;
+  /** Called after a tool that may have changed files, and at the end. Says which files there are now, or null when nothing changed. */
+  snapshot?: () => Promise<string | null>;
 }
 export interface RunResult { run: Run; live: LiveRun; outcome: RunOutcome; failure: FailureCode | null; error: string | null; retryAt: string | null; lastText: string; steps: number }
 
@@ -51,7 +51,7 @@ export async function runAgent(ctx: Ctx, spec: RunSpec, signal: AbortSignal): Pr
     return row;
   });
   const live: LiveRun = {
-    run, agent, cwd: spec.cwd, access: spec.access, session: null, handedIn: false, plan: null, planTries: 0, review: null, notes: [], told: new Set((spec.kind === 'build' && task?.feedback || []).map((f) => f.text)), waiting: 0, answers: new Map(), stopping: null,
+    run, agent, cwd: spec.cwd, access: spec.access, session: null, handedIn: false, plan: null, planTries: 0, review: null, handing: false, notes: [], told: new Set((spec.kind === 'build' && task?.feedback || []).map((f) => f.text)), waiting: 0, answers: new Map(), stopping: null,
     stop(outcome, reason) { if (live.stopping) return; live.stopping = { outcome, reason }; abort.abort(); },
     finishSoon() { live.handedIn = true; setTimeout(() => { if (ctx.live.has(run.id)) abort.abort(); }, ctx.time.endTurnMs).unref(); },
   };
@@ -86,12 +86,13 @@ export async function runAgent(ctx: Ctx, spec: RunSpec, signal: AbortSignal): Pr
   const snapshot = async (): Promise<void> => {
     if (!spec.snapshot || snapping) return snapping ?? undefined;
     lastSnapshot = ctx.now();
-    snapping = spec.snapshot().then((changed) => { if (changed) { snapshots++; dirty = true; } }, (err: unknown) => ctx.s.log('warn', 'A snapshot failed', { run: run.id, error: problem(err) })).finally(() => { snapping = null; });
+    snapping = spec.snapshot().then((tree) => { if (tree) { snapshots++; dirty = true; watch.files(tree); } }, (err: unknown) => ctx.s.log('warn', 'A snapshot failed', { run: run.id, error: problem(err) })).finally(() => { snapping = null; });
     return snapping;
   };
 
   const inputs = new Map<string, boolean>();
-  const on = (e: AgentEvent): void => {
+  const on = (raw: AgentEvent): void => {
+    const e = withoutSecrets(ctx, raw);
     watch.heard(ctx.now());
     recorder.on(e);
     dirty = true;
@@ -126,14 +127,23 @@ export async function runAgent(ctx: Ctx, spec: RunSpec, signal: AbortSignal): Pr
     watch.heard(ctx.now());
     live.session.steer(text(`${fact} Try something different. If the work is done, commit it and hand it in. If you can't go on, use report_blocked.`)).catch(() => live.stop('stalled', fact));
   };
+  /** Nobody is stopped for taking long, only for having nothing new to show twice in a row. */
+  const checkIn = (): void => {
+    const now = watch.checkIn(ctx.now(), ctx.time.checkInMs), minutes = Math.max(1, Math.round(ctx.time.checkInMs / 60_000));
+    if (now === 'stop') live.stop('stalled', `${agent.name} was busy for ${minutes * 2} minutes with nothing new to show for it.`);
+    if (now !== 'ask') return;
+    const question = `You have been busy for ${minutes} minutes, and nothing new came of it: no new result, and no file you hadn't changed before. If you are getting somewhere, commit what works and carry on. If not, try another way, or use report_blocked and say what is in the way.`;
+    recorder.note(`Crewline checked in with ${agent.name}`, question);
+    void give(ctx, live, { messageId: null, text: question });
+  };
   const quietMs = settings(ctx).quietMinutes * 60_000;
   const timer = setInterval(() => {
     if (live.stopping || live.handedIn) return;
-    if (live.waiting) { watch.heard(ctx.now()); return; }
+    if (live.waiting) { watch.waited(ctx.now()); return; }
     const circling = watch.circling();
     if (circling) nudge(circling);
     else if (watch.silent(ctx.now(), quietMs)) nudge(`${agent.name} has shown no sign of life for ${Math.max(1, Math.round(quietMs / 60_000))} minutes.`);
-    else { save(); overBudget(); }
+    else { checkIn(); save(); overBudget(); }
   }, ctx.time.watchMs);
 
   const door = ctx.s.door.issue(run);
@@ -176,10 +186,11 @@ export async function runAgent(ctx: Ctx, spec: RunSpec, signal: AbortSignal): Pr
   }
   if (live.stopping && !live.handedIn) { outcome = live.stopping.outcome; error = live.stopping.reason; failure = null; }
   if (live.handedIn) { outcome = 'completed'; error = null; failure = null; }
+  error &&= ctx.s.vault.redact(error);
   await (snapping as Promise<void> | null);
   await snapshot();
   ctx.live.delete(run.id);
-  save({ status: 'ended', outcome, failure, error: error && ctx.s.vault.redact(error), endedAt: store.now().toISOString(), leaseUntil: null });
+  save({ status: 'ended', outcome, failure, error, endedAt: store.now().toISOString(), leaseUntil: null });
   return { run, live, outcome, failure, error, retryAt, lastText: recorder.lastText, steps: recorder.count };
 }
 
@@ -216,8 +227,23 @@ function noteLimit(ctx: Ctx, agent: Agent, e: Extract<AgentEvent, { type: 'limit
 /** Hands over what people have said since the agent last looked, and records that it arrived. */
 export function takeNotes(ctx: Ctx, live: LiveRun): { text: string; images: ReturnType<typeof pictures> } {
   const notes = live.notes.splice(0);
+  arrived(ctx, live, notes);
+  return inWords(notes);
+}
+/** Gives words to an agent that is working, if its engine can take them now. Otherwise they wait for its next tool call or turn. Counted as heard only once they have arrived. */
+export async function give(ctx: Ctx, live: LiveRun, note: Note): Promise<boolean> {
+  live.notes.push(note);
+  const session = live.session;
+  if (!session?.steer || live.handing) return false;
+  const notes = live.notes.splice(0), said = inWords(notes);
+  try { await session.steer([...text(said.text), ...said.images]); } catch { live.notes.unshift(...notes); return false; }
+  if (!ctx.stopping) arrived(ctx, live, notes);
+  return true;
+}
+const inWords = (notes: Note[]): { text: string; images: ReturnType<typeof pictures> } =>
+  ({ text: notes.map((n) => [n.messageId ? `The person you work for says:\n${n.text}` : n.text, files(n.more ?? [])].filter(Boolean).join('\n\n')).join('\n\n'), images: pictures(notes.flatMap((n) => n.more ?? [])) });
+function arrived(ctx: Ctx, live: LiveRun, notes: Note[]): void {
   for (const n of notes) live.told.add(n.text);
   const rows = notes.flatMap((n) => { const m = n.messageId ? ctx.store.get('message', n.messageId) : null; return m && m.delivery !== 'delivered' ? [m] : []; });
   if (rows.length) ctx.store.commit({ type: 'message.delivered', text: `${live.agent.name} got the message`, projectId: live.run.projectId, jobId: live.run.jobId, taskId: live.run.taskId }, (w) => rows.forEach((m) => w.set('message', m, { delivery: 'delivered' })));
-  return { text: notes.map((n) => [n.messageId ? `The person you work for says:\n${n.text}` : n.text, files(n.more ?? [])].filter(Boolean).join('\n\n')).join('\n\n'), images: pictures(notes.flatMap((n) => n.more ?? [])) };
 }

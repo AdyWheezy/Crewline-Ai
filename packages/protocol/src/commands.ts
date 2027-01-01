@@ -38,7 +38,12 @@ export const COMMANDS = {
 
   // jobs
   'job.create': def<Job>()('do', 'member', 'Ask for something', z.object({ projectId: id, ask: line(20_000), planMode: z.enum(['auto', 'always', 'never']).default('auto'), builderId: id.optional(), baseBranch: line(200).optional(), attachments: z.array(attachment).max(8).default([]) })),
-  'job.say': def<null>()('do', 'member', 'Say something in a job. It reaches whoever is working on it', z.object({ jobId: id, taskId: id.optional(), text: line(20_000), attachments: z.array(attachment).max(8).default([]) })),
+  /**
+   * 'note' is for information: it never sends back work that is handed in, starts a stopped task or answers a question.
+   * 'change' has to be followed: work that waits for a yes goes back too, and so does a plan.
+   * Left out, work that is still under way follows it, work that waits for a yes stays as it is, and a plain thank-you changes nothing.
+   */
+  'job.say': def<null>()('do', 'member', 'Say something in a job. It reaches whoever is working on it', z.object({ jobId: id, taskId: id.optional(), text: line(20_000), intent: z.enum(['note', 'change']).optional(), attachments: z.array(attachment).max(8).default([]) })),
   'job.rename': def<Job>()('do', 'member', 'Rename a job', z.object({ id, title: line(140) })),
   'job.editPlan': def<Job>()('do', 'member', 'Change the plan before it starts', z.object({ id, planVersion: z.number().int(), goal: line(1000).optional(),
     tasks: z.array(z.object({ key: line(20), title: line(140), goal: line(4000), acceptance: z.array(z.object({ id: line(20), text: line(500), proof: z.string().regex(/^(check:.+|test|person)$/) })).min(1).max(12), dependsOn: z.array(line(20)).max(7), risk: z.enum(['low', 'normal', 'high']) })).min(1).max(7).optional() })),

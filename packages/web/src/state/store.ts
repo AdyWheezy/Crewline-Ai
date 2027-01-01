@@ -13,8 +13,10 @@ type Held = Guess & { key: number; since: number };
 export interface App {
   stage: 'opening' | 'signed-out' | 'ready';
   /** What the sign-in screen should show. */
-  gate: Pick<Refusal, 'next' | 'edition'> | null;
+  gate: Pick<Refusal, 'next' | 'edition' | 'getLink'> | null;
   me: Member | null; edition: Edition; version: string; demo: boolean;
+  /** What starts the demo on the computer where Crewline runs. */
+  tryDemo: string;
   seq: number | null;
   /** What the server said, and nothing else. */
   truth: State;
@@ -32,7 +34,7 @@ export interface App {
   writing: Record<string, string>;
 }
 const fresh = (): App => ({
-  stage: 'opening', gate: null, me: null, edition: 'solo', version: '', demo: false, seq: null, truth: emptyState(), data: emptyState(), guesses: [],
+  stage: 'opening', gate: null, me: null, edition: 'solo', version: '', demo: false, tryDemo: 'crewline demo', seq: null, truth: emptyState(), data: emptyState(), guesses: [],
   link: 'connecting', lostAt: null, old: true, epoch: 0, steps: {}, writing: {},
 });
 export const app = createStore<App>(fresh);

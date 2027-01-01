@@ -38,6 +38,14 @@ export function redactor(secrets: readonly string[]): (text: string) => string {
   };
 }
 
+/** The same for everything inside a value, so that nothing in it can be forgotten. */
+export function redactAll<T>(redact: (text: string) => string, value: T): T {
+  if (typeof value === 'string') return redact(value) as T;
+  if (Array.isArray(value)) return value.map((v: unknown) => redactAll(redact, v)) as T;
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [redact(k), redactAll(redact, v)])) as T;
+}
+
 const LONGEST = 16_000;
 /**
  * For text that arrives in pieces, where a secret can be cut in two. Passes on whole lines only,

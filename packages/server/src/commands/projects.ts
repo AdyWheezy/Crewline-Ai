@@ -1,8 +1,7 @@
-import { CHECK_ID, newId, type Project } from '@crewline/protocol';
+import { CHECK_ID, TEST_PATHS, newId, type Project } from '@crewline/protocol';
 import { Refused, type Caller, type Handlers, type Services } from '../ports.ts';
 import { actor, given } from './shared.ts';
 
-const TEST_PATHS = ['**/*.test.*', '**/*.spec.*', '**/*_test.*', '**/test/**', '**/tests/**', '**/__tests__/**'];
 const EXCLUSIVE = ['**/package-lock.json', '**/pnpm-lock.yaml', '**/yarn.lock', '**/bun.lock', '**/Cargo.lock', '**/go.sum', '**/poetry.lock', '**/uv.lock', '**/composer.lock', '**/Gemfile.lock', '**/migrations/**'];
 const SETUP_SEC = 600;
 

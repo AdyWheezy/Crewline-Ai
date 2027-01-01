@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 import { before, gate, makes, planning, read, withCrew, type Crew } from './crewKit.ts';
 
 const TESTS = { id: 'chk_Tests', name: 'Tests', command: 'Tests', required: true, timeoutSec: 60, version: 1, approvedBy: 'mem_1' };
-const low = { crew: ['planner' as const], scripts: { plan: planning([{ key: 'one', risk: 'low' }]) } };
+const low = { crew: ['planner' as const, 'reviewer' as const], scripts: { plan: planning([{ key: 'one', risk: 'low' }]) } };
 const setCheck = (c: Crew, name: string, checkId?: string) => c.act('project.setCheck', { projectId: 'prj_1', ...(checkId ? { checkId } : {}), name, command: name, required: true, timeoutSec: 60 });
 
 /** What was proved with other checks proves nothing about the ones there are now. */

@@ -18,7 +18,7 @@ export async function inspect(m: Mirrors, source: string): Promise<ProjectSugges
   const text = source.trim(), local = /^(~|[A-Za-z]:[\\/]|[\\/])/.test(text);
   const blank: ProjectSuggestion = { ok: false, problem: null, name: '', kind: local ? 'local' : 'remote', defaultBranch: null, setup: null, checks: [], agentConfig: [], dirty: false };
   const scratch = join(m.dataDir, 'git', 'inspect');
-  await mkdir(scratch, { recursive: true });
+  await mkdir(scratch, { recursive: true, mode: 0o700 });
   const temp = await mkdtemp(join(scratch, 'x-'));
   try { return local ? await inspectFolder(m, text, blank, temp) : await inspectRemote(m, text, blank, temp); } catch (err) {
     if (err instanceof Refused) return { ...blank, problem: err.message };

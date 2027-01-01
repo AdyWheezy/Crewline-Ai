@@ -96,6 +96,30 @@ test('an invite makes one person with the role it was made for', async () => {
   } finally { await s.close(); }
 });
 
+test('whoever is removed or may do less takes along what they handed out', async () => {
+  const s = await open({ edition: 'team' });
+  try {
+    const owner = s.person('owner'), kim = s.person('viewer');
+    let n = 0;
+    const join = (url: string) => s.post('/auth/join', { secret: url.split('#join=')[1], name: 'Back again', email: `b${++n}@example.com`, password: GOOD });
+    const ends = { removed: { name: 'member.disable', input: { disabled: true } }, 'made a viewer': { name: 'member.setRole', input: { role: 'viewer' } } } as const;
+    for (const [how, { name, input }] of Object.entries(ends)) {
+      const admin = s.person('admin'), { url } = await s.call('member.invite', { role: 'admin' }, admin.cookie), { url: lesser } = await s.call('member.invite', { role: 'viewer' }, admin.cookie);
+      const link = await s.call('member.signInLink', { id: kim.member.id }, admin.cookie);
+      await s.call(name, { id: admin.member.id, ...input }, owner.cookie);
+      for (const u of [url, lesser]) assert.equal((await join(u)).status, 403, how);
+      assert.equal((await s.post('/auth/link', { secret: link.url.split('#link=')[1] })).status, 403, 'nor can they come in as somebody else');
+      if (how === 'removed') { await s.call('member.disable', { id: admin.member.id, disabled: false }, owner.cookie); assert.equal((await join(url)).status, 403, 'coming back does not bring old invites back'); }
+    }
+    // One made before Crewline kept track of this.
+    const old = s.person('admin'), { secret } = s.front.accounts.links.make({ kind: 'join', role: 'admin', label: '', by: old.member.id });
+    s.store.commit({ type: 't', text: '' }, (w) => w.set('member', s.store.must('member', old.member.id), { role: 'member' }));
+    assert.equal((await join(`#join=${secret}`)).status, 403);
+    assert.ok(!s.store.list('member').some((m) => m.name === 'Back again'));
+    assert.equal((await join((await s.call('member.invite', { role: 'admin' }, owner.cookie)).url)).status, 200);
+  } finally { await s.close(); }
+});
+
 test('a new password ends every other session', async () => {
   const s = await open({ edition: 'team' });
   try {

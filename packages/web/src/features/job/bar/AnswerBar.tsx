@@ -4,6 +4,7 @@ import { useLocation } from 'wouter';
 import { cx } from '../../../lib/cx.ts';
 import { to } from '../../../routes.ts';
 import { useApp } from '../../../state/hooks.ts';
+import { useWhyNot } from '../../../state/ui.ts';
 import { Button } from '../../../ui/Button.tsx';
 import { CodeBlock } from '../../../ui/CodeBlock.tsx';
 import { Markdown } from '../../../ui/Markdown.tsx';
@@ -32,7 +33,7 @@ export function AnswerBar({ d }: { d: Decision }) {
   const about = question && agent ? `${agent} asks${focus.tasks.length > 1 && focus.task && d.taskId ? `, about “${focus.task.title}”` : ''}.` : focus.tasks.length > 1 && focus.task && d.taskId ? `About “${focus.task.title}”.` : null;
   // Trying again can't help while there is nothing to try it with.
   const stranded = useApp((s) => d.kind === 'environment' && !s.demo && !Object.values(s.data.engine).some(isReady)), [, visit] = useLocation();
-  const choices = options.filter((o) => o !== wants);
+  const whyNot = useWhyNot(), choices = options.filter((o) => o !== wants);
   const write = (o: Option | null): void => { setWants(o); setWriting(true); setTimeout(() => box.current?.focus(), 0); };
   const choose = (o: Option): void => { if (o.needsText && !text.trim()) write(o); else void answer(o.id, { text: text.trim() || undefined }); };
   const send = (): void => { if (!text.trim()) return; if (wants) void answer(wants.id, { text: text.trim() }); else if (question || !options.length) void answer('text', { text: text.trim() }); };
@@ -44,7 +45,7 @@ export function AnswerBar({ d }: { d: Decision }) {
       {!command && d.payload?.paths?.length ? <CodeBlock wrap text={d.payload.paths.join('\n')} className="shrink-0" title={<span className="font-sans text-small">{agent ?? 'The agent'} wants to touch</span>} /> : null}
       <Actions>
         {choices.map((o) => (
-          <Button key={o.id} look={o.id === d.suggested && !wants ? 'main' : 'plain'} busy={busy} onClick={() => choose(o)} className={cx('max-w-full text-left whitespace-normal!', hints ? 'h-auto! min-h-9 flex-col items-start! gap-0! py-1.5' : 'h-auto! min-h-9 py-1.5')}>
+          <Button key={o.id} look={o.id === d.suggested && !wants ? 'main' : 'plain'} busy={busy} why={whyNot(d, o.id)} onClick={() => choose(o)} className={cx('max-w-full text-left whitespace-normal!', hints ? 'h-auto! min-h-9 flex-col items-start! gap-0! py-1.5' : 'h-auto! min-h-9 py-1.5')}>
             <span>{o.label}</span>{advice(o) && <span className="text-small font-normal opacity-80">{advice(o)}</span>}
           </Button>
         ))}

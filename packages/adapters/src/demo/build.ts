@@ -12,6 +12,7 @@ import type { Stage } from './stage.ts';
 
 export async function build(agent: Stage, brief: Brief): Promise<string> {
   const memory = await remember(agent);
+  await startClean(agent, brief, memory);
   const look = (path: string): Promise<string | null> => agent.peek(path);
   const parts = partsFor(brief);
   const states = await Promise.all(parts.map((p) => p.state(look)));
@@ -38,11 +39,29 @@ export async function build(agent: Stage, brief: Brief): Promise<string> {
     return handIn(agent, brief, memory, join(made));
   }
 
-  const ahead = memory.head !== memory.base;
-  if (ahead && !brief.feedback.length && !brief.findings.length) return handIn(agent, brief, memory, { summary: scripted ? parts.map((p) => p.goal).join(' ') : noteSummary(brief), startHere: [] });
-  const fromPerson = brief.feedback.filter((f) => f.from === 'person').at(-1);
+  // An answer to a question of its own is part of the script, not something new to write down.
+  const ahead = memory.head !== memory.base, fromPerson = brief.feedback.filter((f) => f.from === 'person' && !f.text.startsWith('You asked: ')).at(-1);
+  // Also when it was cut off between mending what came back and handing that in.
+  if (ahead && !fromPerson && (memory.head !== memory.handed || (!brief.feedback.length && !brief.findings.length))) return handIn(agent, brief, memory, { summary: scripted ? parts.map((p) => p.goal).join(' ') : noteSummary(brief), startHere: [] });
   if (ahead && !fromPerson) return blocked(agent, brief);
   return writeDown(agent, brief, memory, fromPerson && ahead ? fromPerson.text : null, scripted);
+}
+
+/**
+ * A script can't tell half a change from a whole one, so what it was writing when it was cut off is put back and written again.
+ * The same when its work clashes with a newer version: it does its part again on top of that one.
+ */
+async function startClean(agent: Stage, brief: Brief, memory: Memory): Promise<void> {
+  const newest = brief.feedback.map((f) => (f.from === 'landing' ? / as the branch (\S+)\. /.exec(f.text)?.[1] : undefined)).findLast(Boolean);
+  const half = (await agent.quietly('git', ['status', '--porcelain'])).output.trim();
+  if (!half && !newest) return;
+  await agent.say(newest ? "Somebody else's work was merged first, and mine clashes with it. I'll do my part again on top of theirs." : "I was cut off in the middle of a change. I'll put the files back and do that part again.");
+  const back = await agent.run('git', ['reset', '-q', '--hard', newest ?? 'HEAD']);
+  if (back.code !== 0) throw new Error(`git could not put the files back. ${oneLine(back.output, 200)}`);
+  await agent.run('git', ['clean', '-fdq']);
+  if (!newest) return;
+  memory.head = memory.base = (await agent.quietly('git', ['rev-parse', 'HEAD'])).output.trim();
+  await memory.save();
 }
 
 async function show(agent: Stage, items: string[], done: number): Promise<void> {
@@ -86,7 +105,7 @@ async function writeDown(agent: Stage, brief: Brief, memory: Memory, wish: strin
     : `${ONLY_SCRIPTS}, and there is none for this. I'll write the request down, and say plainly that it hasn't been built.`);
   const quote = said.trim().split('\n').map((l) => `> ${l}`.trimEnd()).join('\n');
   const before = await agent.peek(path);
-  const text = wish && before !== null ? `${before.trimEnd()}\n\nLater, somebody added:\n\n${quote}\n`
+  const text = wish && before?.includes(quote) ? before : wish && before !== null ? `${before.trimEnd()}\n\nLater, somebody added:\n\n${quote}\n`
     : `# ${oneLine(said, 80)}\n\n**${known && !wish ? 'Already in the project' : 'Not built yet'}.** Somebody asked for this in the demo:\n\n${quote}\n\nThe demo agents follow scripts and do not use AI, so they only wrote it down.\nA real agent can pick it up from here.\n`;
   await agent.write(path, text);
   await commit(agent, wish ? 'Write down what was asked for' : `Write down a request: ${oneLine(said, 50)}`, [path]);
@@ -112,7 +131,9 @@ async function handIn(agent: Stage, brief: Brief, memory: Memory, made: Made): P
       return { findingId: f.id, answer: fix ? 'fixed' as const : 'disputed' as const, why: fix?.why ?? `${ONLY_SCRIPTS}, and mine doesn't cover this. A person should look at it.` };
     }),
   };
-  const reply = await agent.call('submit', work);
+  const head = (await agent.quietly('git', ['rev-parse', 'HEAD'])).output.trim(), reply = await agent.call('submit', work);
+  memory.handed = head;
+  await memory.save();
   if (!reply.isError) return 'Handed in. The checks are next.';
   await agent.call('report_blocked', { reason: `My work was not accepted: ${oneLine(reply.text, 700)}`, tried: ['Committing everything and handing it in'] });
   return 'My work was not accepted, and I have no other way to do this.';

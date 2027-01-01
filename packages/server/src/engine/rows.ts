@@ -95,8 +95,8 @@ export const engineRow = (store: Store, engine: string): Engine | null => store.
 export const tasksOf = (ctx: Ctx, jobId: string): Task[] => ctx.store.list('task', 'jobId = ? order by id', jobId);
 export const decisionsFor = (ctx: Ctx, taskId: string, kind: DecisionKind): Decision[] => ctx.store.list('decision', `taskId = ? and json_extract(doc, '$.kind') = ? order by id desc`, taskId, kind);
 export const settings = (ctx: Ctx) => ctx.store.list('settings')[0] ?? { maxRunning: 4, maxPerProject: 3, quietMinutes: 10, dailyBudgetUsd: null, instructions: '' };
-/** Words the builder has not seen, in work it has already handed in. It hears them before that work goes any further. */
-export const unheard = (t: Pick<Task, 'phase' | 'feedback'>): boolean => ['proving', 'reviewing', 'approving', 'landing'].includes(t.phase) && t.feedback.some((f) => f.from === 'person');
+/** Words the builder has not seen, in work it has already handed in. It hears them before that work goes any further, unless they are only good to know. */
+export const unheard = (t: Pick<Task, 'phase' | 'feedback'>): boolean => ['proving', 'reviewing', 'approving', 'landing'].includes(t.phase) && t.feedback.some((f) => f.from === 'person' && !f.note);
 /** Remembers which commit or candidate something was allowed for, so that it never counts for another one. */
 export const isUndo = (ctx: Ctx, candidateId: string): boolean => wasDone(ctx, `undo:${candidateId}`);
 export const targetOf = (project: Project, job: Pick<Job, 'baseBranch'>): string => job.baseBranch || project.defaultBranch;

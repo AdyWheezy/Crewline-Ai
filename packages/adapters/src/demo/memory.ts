@@ -4,13 +4,13 @@ import { obj, str } from '../shared/index.ts';
 import type { Stage } from './stage.ts';
 
 /**
- * What a scripted builder remembers between runs: where it started, and what it already asked. Kept in git's own folder for
+ * What a scripted builder remembers between runs: where it started, what it handed in, and what it already asked. Kept in git's own folder for
  * this checkout, so it is never committed, survives a restart, and goes away with the checkout.
  */
 export interface Memory {
   /** The commit that is checked out as this run begins. */
   head: string | null;
-  base: string | null; asked: string[]; save(): Promise<void>;
+  base: string | null; handed: string | null; asked: string[]; save(): Promise<void>;
 }
 
 export async function remember(agent: Stage): Promise<Memory> {
@@ -22,8 +22,9 @@ export async function remember(agent: Stage): Promise<Memory> {
   const memory: Memory = {
     head: head ?? null,
     base: str(saved.base) ?? null,
+    handed: str(saved.handed) ?? null,
     asked: Array.isArray(saved.asked) ? saved.asked.filter((q) => typeof q === 'string') : [],
-    async save() { if (file) await writeFile(file, JSON.stringify({ base: memory.base, asked: memory.asked })).catch(() => {}); },
+    async save() { if (file) await writeFile(file, JSON.stringify({ base: memory.base, handed: memory.handed, asked: memory.asked })).catch(() => {}); },
   };
   if (!memory.base) { memory.base = memory.head; await memory.save(); }
   return memory;

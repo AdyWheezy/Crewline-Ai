@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import type { AgentEvent, Host, SessionSpec } from '@crewline/protocol';
@@ -143,6 +145,17 @@ describe('Looking for Claude', () => {
     const p = await fake.probe(env('signed-out'), testLauncher());
     assert.equal(p.auth, 'signed-out');
     assert.equal(p.problems[0]!.fix, 'claude auth login');
+  });
+  it('finds it right after winget installed it, with the PATH from before', { skip: process.platform !== 'win32' }, async (t) => {
+    const local = mkdtempSync(join(tmpdir(), 'crewline-winget-')), put = (...at: string[]) => { mkdirSync(join(local, 'Microsoft', 'WinGet', ...at), { recursive: true }); writeFileSync(join(local, 'Microsoft', 'WinGet', ...at, 'claude.exe'), ''); };
+    t.after(() => rmSync(local, { recursive: true, force: true }));
+    const look = async (): Promise<string> => (await createClaudeProvider({ dirs: [] }).probe({ PATH: tmpdir(), LOCALAPPDATA: local }, testLauncher())).problems[0]!.code;
+    assert.equal(await look(), 'not-installed');
+    put('Packages', 'Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe');
+    assert.equal(await look(), 'not-working', 'this one is an empty file, but it was found');
+    rmSync(join(local, 'Microsoft'), { recursive: true });
+    put('Links');
+    assert.equal(await look(), 'not-working');
   });
   it('says how to install it when it is not there', async () => {
     const none = createClaudeProvider({ dirs: [] });

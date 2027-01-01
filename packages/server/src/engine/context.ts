@@ -16,6 +16,8 @@ export interface Timing {
   progressMs: number;
   /** How often a run is looked at for silence. */
   watchMs: number;
+  /** After this long with nothing new to show, an agent is asked how it is getting on. After as long again it is stopped. */
+  checkInMs: number;
   pullMs: number;
   /** The wait after a usage limit that came without a time. */
   limitMs: number;
@@ -26,7 +28,7 @@ export interface Timing {
   /** With more than this waiting for people, nothing new is started by itself. */
   waitingForPeople: number;
 }
-export const TIMING: Timing = { tickMs: 15_000, backoffMs: 5000, snapshotMs: 30_000, endTurnMs: 10_000, progressMs: 2000, watchMs: 10_000, pullMs: 60_000,
+export const TIMING: Timing = { tickMs: 15_000, backoffMs: 5000, snapshotMs: 30_000, endTurnMs: 10_000, progressMs: 2000, watchMs: 10_000, checkInMs: 30 * 60_000, pullMs: 60_000,
   limitMs: 15 * 60_000, permissionMs: 60 * 60_000, stopMs: 10_000, waitingForPeople: 5 };
 
 export type OpKind = 'plan' | 'build' | 'prove' | 'review' | 'land' | 'pull' | 'chat' | 'mend';
@@ -42,6 +44,8 @@ export interface LiveRun {
   handedIn: boolean;
   plan: SubmitPlan | null; planTries: number;
   review: SubmitReview | null;
+  /** It is handing something in right now, so words wait until that is settled: they may have to come first. */
+  handing: boolean;
   notes: Note[];
   /** What it was told, word for word. Anything else its task has to say is still news to it. */
   told: Set<string>;
@@ -70,6 +74,11 @@ export interface Ctx {
 
 /** A wait after an error grows to this many times the first one, and no further. */
 const LONGEST = 64;
+/** How a run ends that was going when Crewline died. */
+export const CUT_OFF = 'Crewline stopped while this was running.';
+export const RESTARTS = 3;
+/** True when Crewline died during each of the last runs, newest first: what they do may be what kills it. */
+export const keepsDying = (runs: Run[]): boolean => runs.length >= RESTARTS && runs.slice(0, RESTARTS).every((r) => r.outcome === 'interrupted' && r.error === CUT_OFF);
 /** The same step failed this often for a reason nobody planned for. A person should know. */
 export const SHAKY = 3;
 /** The last problem of something that keeps failing, once. After that it may try again from the start. */

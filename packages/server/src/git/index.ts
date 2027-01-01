@@ -4,11 +4,13 @@ import { join } from 'node:path';
 import type { Project } from '@crewline/protocol';
 import type { GitService } from '../ports.ts';
 import { parseAddress, type Address, type GitHubLookup } from './access.ts';
+import { settle } from './cutOff.ts';
 import { diff } from './diff.ts';
 import { locate } from './folder.ts';
 import { folders, inspect } from './inspect.ts';
 import { combine, push, pushBranch, retireBranches, revertCommit } from './land.ts';
 import { Mirrors, type Log } from './mirror.ts';
+import { file, overlay } from './overlay.ts';
 import { Git } from './run.ts';
 import { submit } from './submit.ts';
 import { Workspaces } from './workspace.ts';
@@ -39,16 +41,20 @@ export function createGit(o: GitServiceOptions): LocalGit {
     folders,
     async sync(project, branch) { await m.refresh(project); return m.needTip(project, branch ?? project.defaultBranch); },
     createWorktree: (project, opts) => w.alone(opts.attemptId, () => w.create(project, opts)),
+    unlock: (project, worktree) => w.alone(worktree, () => w.unlock(project, worktree)),
     checkout: (project, sha, label) => w.checkout(project, sha, label),
     snapshot: (project, worktree, ref) => w.alone(worktree, () => w.snapshot(project, worktree, ref)),
     restore: (project, worktree, ref) => w.alone(worktree, () => w.restore(project, worktree, ref)),
     submit: (project, worktree, baseSha) => w.alone(worktree, () => submit(m, w, project, worktree, baseSha)),
     diff: (project, from, to) => diff(m, project, from, to),
+    file: (project, sha, path) => file(m, project, sha, path),
+    overlay: (project, base, from, paths) => overlay(m, project, base, from, paths),
     combine: (project, headSha, message, onto) => combine(m, project, headSha, message, onto),
     push: (project, sha, branch, expectedBase) => push(m, project, sha, branch, expectedBase),
+    async settle(project) { await m.exclusive(project.id, () => settle(m, project)); },
     pushBranch: (project, sha, branch) => pushBranch(m, project, sha, branch),
     async contains(project, branch, sha) { await m.refresh(project); return m.isAncestor(project, sha, await m.needTip(project, branch)); },
-    revertCommit: (project, landedSha, message, onto) => revertCommit(m, project, landedSha, message, onto),
+    revertCommit: (project, landedSha, message, onto, work) => revertCommit(m, project, landedSha, message, onto, work),
     removeWorktree: (project, path) => w.alone(path, () => w.remove(project, path)),
     async prune(project, days) {
       const { bare, base } = m.paths(project.id), marker = join(base, 'tidied');

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { after, describe, test } from 'node:test';
 import { Mirrors } from '../src/git/mirror.ts';
 import { diff } from '../src/git/diff.ts';
@@ -9,6 +9,27 @@ import { commit, existsSync, join, kit, local, put, read, repo, sh, work } from 
 
 const k = kit();
 after(() => k.close());
+
+test('another system user can pass through to a folder of its own, and read nothing on the way', { skip: process.platform === 'win32' && 'Windows has no such modes' }, async () => {
+  const p = local(await repo(k, 'modes')), base = await k.git.sync(p), dir = join(k.data, 'git', p.id), mode = (at: string): number => statSync(at).mode & 0o777;
+  const t = await k.git.createWorktree(p, { attemptId: 'att_1', branch: 'crewline/x', from: base }), look = await k.git.checkout(p, base, 'check');
+  assert.deepEqual([dir, join(dir, 'mirror.git'), join(dir, 'state'), join(dir, 'work'), join(dir, 'tmp'), t.path, look.path].map(mode), [0o711, 0o700, 0o700, 0o711, 0o711, 0o700, 0o700]);
+  await look.dispose();
+  // Folders made before this was so are put right.
+  chmodSync(join(dir, 'mirror.git'), 0o755);
+  await k.git.sync(p);
+  assert.equal(mode(join(dir, 'mirror.git')), 0o700);
+});
+
+test('locks left in an agent\'s folder are removed, but never through a link', async () => {
+  const p = local(await repo(k, 'left')), base = await k.git.sync(p), t = await k.git.createWorktree(p, { attemptId: 'att_1', branch: 'crewline/x', from: base });
+  const left = ['index.lock', 'HEAD.lock', 'refs/heads/main.lock', 'refs/heads/crewline/x.lock'].map((f) => join(t.path, '.git', f)), elsewhere = join(k.dir, 'theirs');
+  for (const f of left) writeFileSync(f, '');
+  put(elsewhere, { 'main.lock': '' });
+  symlinkSync(elsewhere, join(t.path, '.git', 'refs', 'far'), 'junction');
+  await k.git.unlock(p, t.path);
+  assert.deepEqual([...left, join(elsewhere, 'main.lock')].map(existsSync), [false, false, false, false, true]);
+});
 
 describe('an agent\'s folder', { concurrency: true }, () => {
   test('work goes out on a branch and comes back as an exact commit', async () => {
@@ -47,6 +68,18 @@ describe('an agent\'s folder', { concurrency: true }, () => {
     assert.match(problems[3]!, /Conflict markers are still in a\.txt/);
     assert.match(problems[4]!, /^src\/key\.ts looks like it holds an AWS access key/);
     assert.ok(!problems.join().includes('AKIA'));
+  });
+
+  test('a repository inside this one that was committed as a bare pointer is refused, and a real submodule is not', async () => {
+    const p = local(await repo(k, 'pointer')), w = await work(k, p, 'att_2b', {});
+    put(w.path, { 'inner/x': 'x' });
+    await sh(k, join(w.path, 'inner'), 'init', '-q'); await commit(k, join(w.path, 'inner'), { y: 'y' });
+    await commit(k, w.path, { 'b.txt': 'b\n' });
+    const { problems } = await k.git.submit(p, w.path, w.base);
+    assert.equal(problems.length, 1, problems.join('\n'));
+    assert.match(problems[0]!, /^inner is a repository of its own inside this one/);
+    await commit(k, w.path, { '.gitmodules': '[submodule "inner"]\n\tpath = inner\n\turl = https://example.com/inner.git\n' });
+    assert.deepEqual((await k.git.submit(p, w.path, w.base)).problems, []);
   });
 
   test('no commits, a rewritten history and a broken folder are all said plainly', async () => {

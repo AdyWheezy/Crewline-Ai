@@ -1,4 +1,4 @@
-import type { Criterion, Job, Plan, Risk } from '@crewline/protocol';
+import type { Criterion, Job, Plan, Risk, Task } from '@crewline/protocol';
 import type { CommandInput } from '@crewline/protocol/commands';
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
@@ -27,6 +27,11 @@ export function mayWaitFor(d: PlanDraft, key: string): DraftTask[] {
   for (let grew = true; grew;) { grew = false; for (const t of d.tasks) if (!after.has(t.key) && t.dependsOn.some((k) => after.has(k))) { after.add(t.key); grew = true; } }
   return d.tasks.filter((t) => !after.has(t.key));
 }
+type Real = Pick<Task, 'title' | 'phase'>;
+/** The task that came of a part of the plan, once there is one. */
+export const realOf = <T extends Real>(d: PlanDraft, key: string, tasks: readonly T[]): T | undefined => { const i = d.tasks.findIndex((t) => t.key === key); return tasks.find((t) => t.title === d.tasks[i]?.title) ?? (tasks.length === d.tasks.length ? tasks[i] : undefined); };
+/** What a task still waits for. Something that has merged is no reason any more. */
+export const stillWaitsFor = (d: PlanDraft, t: DraftTask, tasks: readonly Real[]): string[] => t.dependsOn.filter((k) => realOf(d, k, tasks)?.phase !== 'done');
 /** The first thing that is missing, as a sentence, or null when it can be saved. */
 export function problemOf(d: PlanDraft): string | null {
   if (!d.goal.trim()) return 'Say what this is for.';

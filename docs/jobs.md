@@ -18,11 +18,23 @@ Without a planner, your request becomes one task that only you can judge.
 
 Each agent has its own copy of the project. Its steps are under Work, and you can write to it under Talk. What you write there never approves or merges anything.
 
+Your words reach every agent that needs them, once. What you say during planning is read by the planner and by everybody who builds afterwards.
+
+| When you write | What happens |
+| --- | --- |
+| An agent is working | It gets your words at once, or with its next step |
+| The work is being checked or reviewed | It goes back to the agent with your words |
+| The work waits for your yes | It stays as it is. To change it, choose "Ask for changes" |
+| The only open task is stopped, or has a question | Your words are the answer, and it goes on |
+| Several tasks are open | Each of them gets your words. A task that is stopped or has a question stays that way |
+
+A plain "thanks" changes nothing, and "go on" only starts what was stopped.
+
 Jobs that need you are at the top of Now: a plan, a question, a permission, a merge or a problem.
 
 ### Permissions
 
-Agents may work freely in their own folder. For some things they have to ask, such as files outside it, installing something for the whole computer, or sending data away. You can allow it once, allow it for this task, or refuse.
+Agents may work freely in their own folder. For some things they have to ask, such as files outside it, installing something for the whole computer, or sending data away. They also ask for anything Crewline has no rule for. You can allow it once, allow it for this task, or refuse.
 
 Some things are always refused, such as `git push`, publishing a package and `sudo`. These rules prevent accidents. They won't stop a program that means harm. See [Security](security.md).
 
@@ -38,16 +50,28 @@ For each thing you asked for, you see one of these:
 
 | | |
 | --- | --- |
-| **Shown** | An approved check passed on this exact version. If a test should show it, the work must also add or change a test |
-| **Not shown** | Nothing that ran shows it. If the reviewer has an opinion, it is beside it, as an opinion |
+| **Shown** | An approved check passed on this exact version. Where a test should show it, that is a test the work adds, and it fails without the change |
+| **Not shown** | Nothing that ran shows it, and it says what is missing. If the reviewer has an opinion, it is beside it, as an opinion |
 
-"Shown" is as good as your checks. A poor test can pass too, so look at the tests for anything that matters.
+To find out whether a new test shows anything, Crewline runs it once more on the code as it was, with only the new and changed test files added. A test that passes there shows nothing. After a failure there, the same check has to pass on the whole work once more. Sometimes nobody can tell, for example when that check failed before the change too. Then a person decides. Which files are tests is a setting of the project.
+
+Some of what is shown is too little for work to merge with nobody looking, and it says so:
+
+- the new test can't even start without the change, for example because it uses a file that isn't there yet
+- a check passed only on the second try
+- new tests are meant to show more than one thing, so Crewline can't tell which of them failed
+
+Such work needs a review, or you.
+
+"Shown" is as good as your checks. A test can fail without the change and still miss something, so look at the tests for anything that matters.
 
 ## Review
 
-A second agent reads the change and looks for defects. It can't approve or refuse. Work goes back to the builder when something you asked for isn't met, when there is a risk for security or data, or when the reviewer names a command that fails. Crewline runs that command itself, and it only counts if it really fails. Everything else is advice.
+A second agent reads the change and looks for defects. It can't approve or refuse. Work goes back to the builder when something you asked for isn't met, when there is a risk for security or data, or when the reviewer names one of your checks that fails. Crewline runs that check itself, and it only counts if it really fails. Everything else is advice.
 
-Small, low-risk work that is fully shown to work skips the review.
+A reviewer can name an approved check, with one test file after it if that helps. Crewline runs no other command for it. It shows you what the reviewer says instead, and the work doesn't merge by itself.
+
+Small, low-risk work skips the review when Crewline saw a check fail without the change and pass with it, for each thing you asked for. What counts as too little is under [Proof](#proof).
 
 ## When it gets stuck
 
@@ -61,13 +85,19 @@ Every retry is counted. For one task these are the limits:
 | Times sent back from merging | 2 |
 | Times the engine itself fails | 3 |
 
+An agent that goes round in circles is stopped too. Crewline notices when a command keeps giving the same result, also when only the times and numbers in it differ, and when the files keep going back to what they were.
+
+There is no limit on how long an agent may work. After 30 minutes with nothing new to show for it, Crewline asks it how it is getting on. After 30 more it is stopped, and the next attempt starts fresh.
+
+A step that is under way three times in a row when Crewline itself stops isn't started again by itself. A plan becomes one task, a review is left to you, and work waits for you.
+
 After that it waits for you, with what was tried. You can let it try again, give a hint, or leave the task out.
 
 ## Merge
 
 Merges happen one at a time in each project. Crewline combines the work with the latest version of your branch, and runs the required checks on the result. It moves the branch only if nobody else has moved it meanwhile.
 
-- **A folder on your computer.** The branch in your folder moves. If your own unsaved changes are in the way, nothing happens and you are told.
+- **A folder on your computer.** The branch in your folder moves. If your own unsaved changes are in the way, nothing happens and you are told. That includes changes you told Git to ignore with `assume-unchanged` or `skip-worktree`. While you or another program uses Git there, Crewline waits a moment and tries again.
 - **A repository at an address.** Crewline pushes the merge.
 - **Pull requests.** With GitHub, Crewline can open a pull request instead, and waits for somebody to merge it there. Choose this in the project's settings.
 
@@ -83,12 +113,17 @@ This project setting decides what merges by itself.
 | Important things | Small, low-risk work that is shown to work merges by itself. Small means at most 60 changed lines. This is the default |
 | Only problems | Work merges by itself when the checks and the review pass and nothing stands out |
 
+Without a review, work merges by itself only if Crewline saw a check fail without the change and pass with it.
+
 These always wait for you:
 
 - plans with more than one task
 - work marked as high risk
-- changes to existing tests, or to how checks run
-- very large changes, and binary files
+- changes to existing tests, and to what they compare with, such as snapshots
+- changes to anything that checks or CI may use: files that start with a dot, settings of tools, package scripts, lock files, and files that an approved check names
+- very large changes, also when they are only a few very long lines, and binary files
+- another version of a submodule
+- work where the reviewer says that something you asked for isn't met
 - changes to the paths you protect
 - new dependencies, unless you turn that off
 - work that isn't shown to do what you asked
@@ -98,7 +133,7 @@ The settings page shows what your choice would mean for some everyday work.
 
 ## Undo
 
-Choose Undo on a merged job, or under History. Crewline makes a new commit that takes the change back out, and checks it like any other work. Nothing is removed from your repository's history.
+Choose Undo on a merged job, or under History. Crewline makes a new commit that takes the change back out, and checks it like any other work. What was merged after it stays. If later work changed the same lines, an agent takes it out instead, and you look at the result first. Nothing is removed from your repository's history.
 
 ## Budgets
 
@@ -106,4 +141,4 @@ A job can have a limit in dollars or tokens, and the whole crew can have one for
 
 ## What is kept
 
-Jobs, decisions and results stay. The steps of each agent are kept for 30 days, and the branch of a task for 14 days after it ends. Work folders go after one day.
+Jobs, decisions and results stay. The steps of each agent are kept for 30 days, which an admin can change under Settings, and the branch of a task for 14 days after it ends. Work folders go after one day.

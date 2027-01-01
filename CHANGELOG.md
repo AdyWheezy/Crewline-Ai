@@ -10,7 +10,7 @@ Crewline was written again from the beginning. It starts empty, beside version 1
 
 - Ask for something, and get a plan of up to seven tasks that you can change before it starts.
 - Crewline runs your checks itself, on the exact commit, and shows for each thing you asked for whether it is shown to work.
-- A second agent reviews the work. Crewline runs the commands it says are failing.
+- A second agent reviews the work. Crewline runs the checks it says are failing.
 - Merges happen one at a time, and are checked again with the latest version of your branch. Each can be undone.
 - You choose what merges by itself: nothing, small and low-risk work, or everything without problems.
 - Every retry is counted. After the last one, a person decides.

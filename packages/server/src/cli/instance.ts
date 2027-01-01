@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { keepPrivate } from '../auth/private.ts';
 import { ConfigError } from '../config.ts';
 import type { Config } from '../ports.ts';
+import { commandFor } from './program.ts';
 
 const LOCK = 'crewline.lock', RUNNING = 'running.json', DEMO = 'demo-folder.txt', OURS = [LOCK, `${LOCK}-journal`];
 export interface Running { url: string; pid: number }
@@ -36,11 +37,11 @@ export function isRunning(dataDir: string): boolean {
 }
 
 /** Keeps the demo and real work in different folders. Because the demo only ever starts in an empty one, clearing it can't take anything else along. */
-export function claimFolder({ dataDir, demo }: Pick<Config, 'dataDir' | 'demo'>): void {
-  const mark = join(dataDir, DEMO), marked = existsSync(mark), empty = readdirSync(dataDir).every((f) => OURS.includes(f));
+export function claimFolder(config: Pick<Config, 'dataDir' | 'demo' | 'program'>): void {
+  const { dataDir, demo } = config, mark = join(dataDir, DEMO), marked = existsSync(mark), empty = readdirSync(dataDir).every((f) => OURS.includes(f));
   if (!demo && marked) throw new ConfigError('That folder belongs to the demo. Choose another with --data.');
   if (demo && !marked && !empty) throw new ConfigError('That folder has other things in it. Choose an empty one for the demo with --data.');
-  if (demo && !marked) writeFileSync(mark, 'The Crewline demo keeps its things here. "crewline demo --reset" clears this folder.\n');
+  if (demo && !marked) writeFileSync(mark, `The Crewline demo keeps its things here. This clears the folder: ${commandFor(config, 'demo --reset')}\n`);
 }
 /** Call with the instance lock held. */
 export function clearDemo(dataDir: string): void {

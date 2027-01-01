@@ -98,9 +98,17 @@ export function mergedLine(s: State, job: Job, tasks: readonly Task[], meId?: st
   const why = whyMerged(s, landed, meId);
   return [size, why].filter(Boolean).join('. ') || job.summary || 'Finished';
 }
+const cap = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1);
+/** How far undoing a merge is. Null while nobody asked for it, and also when that job was stopped, because then the work is still in. */
+export function undoing(s: State, l: Pick<Landing, 'revertedBy'> | undefined): 'going' | 'done' | null {
+  if (!l?.revertedBy) return null;
+  const state = s.job[l.revertedBy]?.state;
+  return state === 'dropped' ? null : !state || state === 'done' ? 'done' : 'going';
+}
 function whyMerged(s: State, landed: readonly Landing[], meId?: string): string {
   if (!landed.length) return '';
-  if (landed.some((l) => l.revertedBy)) return 'Undone since';
+  const back = landed.map((l) => undoing(s, l)).filter((b) => b), gone = back.filter((b) => b === 'done').length, some = (n: number): string => (landed.length > 1 && n < landed.length ? `${n} of ${landed.length} ` : '');
+  if (back.length) return cap(gone ? `${some(gone)}undone since` : `${some(back.length)}being undone`);
   const by = [...new Set(landed.map((l) => l.approvedBy))];
   if (by.length === 1 && by[0]) return `${by[0] === meId ? 'You' : s.member[by[0]]?.name ?? 'Someone'} approved it`;
   if (by.some(Boolean)) return 'Partly on its own';
@@ -109,7 +117,9 @@ function whyMerged(s: State, landed: readonly Landing[], meId?: string): string 
 
 /** The words a person sees for a job, worked out from its parts. */
 export type JobFace = 'needs_you' | 'working' | 'waiting' | 'paused' | 'done' | 'stopped';
-export const JOB_FACE: Record<JobFace, string> = { needs_you: 'Needs you', working: 'Working', waiting: 'Waiting', paused: 'Paused', done: 'Merged', stopped: 'Stopped' };
+const JOB_FACE: Record<JobFace, string> = { needs_you: 'Needs you', working: 'Working', waiting: 'Waiting', paused: 'Paused', done: 'Merged', stopped: 'Stopped' };
+/** Somebody who may only look isn't the one a job waits for. */
+export const faceWord = (face: JobFace, can: boolean): string => (face === 'needs_you' && !can ? 'Needs a decision' : JOB_FACE[face]);
 export function jobFace(s: State, job: Job): JobFace {
   if (job.state === 'done') return 'done';
   if (job.state === 'dropped') return 'stopped';

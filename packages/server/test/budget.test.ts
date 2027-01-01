@@ -63,6 +63,22 @@ describe('budgets', { concurrency: 6 }, () => {
     } } }, async (c) => { c.ask('x', { planMode: 'never', budgetUsd: 1 }); await c.decision('land'); assert.match(heard, /Most of the budget for this job is used/); })();
   });
 
+  test('only an admin raises the limit for the whole crew', withCrew({ scripts: { build: spends(2, makes({ 'b.txt': 'x\n' })) } }, async (c) => {
+    c.store.commit({ type: 'test', text: '' }, (w) => w.set('settings', c.store.list('settings')[0]!, { dailyBudgetUsd: 1 }));
+    c.ask('x', { planMode: 'never' });
+    const d = await c.decision('budget');
+    assert.equal(d.payload?.daily, true);
+    // As if the day's limit had run out only after the question was asked, so the answer was let through.
+    const low = c.store.commit({ type: 'test', text: '' }, (w) => w.add('member', { name: 'Low', email: null, role: 'member', disabledAt: null, lastSeenAt: null }));
+    c.store.commit({ type: 'test', text: '' }, (w) => w.set('decision', d, { status: 'answered', answer: { option: 'more', text: null, by: low.id, at: c.store.now().toISOString() } }));
+    c.services.supervisor.wake();
+    const again = await c.until('it asks again', () => c.store.list('decision').find((x) => x.kind === 'budget' && x.status === 'open' && x.id !== d.id));
+    assert.equal(again.payload?.daily, true);
+    assert.equal(c.store.list('run').length, 1, 'and nothing ran meanwhile');
+    await c.answer('budget', 'more');
+    await c.until('it carries on', () => c.store.list('run').length === 2);
+  }));
+
   test('the limit for a day holds every job back', withCrew({ scripts: { build: spends(2, makes({ 'b.txt': 'x\n' })) } }, async (c) => {
     const s = c.store.list('settings')[0]!;
     c.store.commit({ type: 'test', text: '' }, (w) => w.set('settings', s, { dailyBudgetUsd: 1 }));

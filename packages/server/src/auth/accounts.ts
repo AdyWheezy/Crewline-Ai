@@ -1,4 +1,4 @@
-import type { AuthStep, AuthSteps, Member, Role } from '@crewline/protocol';
+import { RANK, type AuthStep, type AuthSteps, type Member, type Role } from '@crewline/protocol';
 import { z } from 'zod';
 import type { Config } from '../ports.ts';
 import { Refused } from '../ports.ts';
@@ -53,7 +53,8 @@ export class Accounts {
   /** On a computer that only its owner can reach, being able to start Crewline is proof enough. */
   ensureOwner(name = 'You'): Member { return this.owner() ?? this.addMember({ name, email: null, role: 'owner' }); }
 
-  signInLink(memberId: string): { secret: string; expiresAt: string } { return this.links.make({ kind: 'link', memberId }); }
+  /** `by` is who made it for somebody else, so that it goes when they do. */
+  signInLink(memberId: string, by?: string): { secret: string; expiresAt: string } { return this.links.make({ kind: 'link', memberId, ...(by ? { by } : {}) }); }
 
   #slow(address: string, code = false): void {
     const wait = this.#byAddress.take(address) || (code ? this.#codes.take('all') : 0);
@@ -75,7 +76,7 @@ export class Accounts {
   }
 
   async password({ email: typed, password: given }: AuthSteps['password'], address: string): Promise<Member> {
-    if (this.#config.edition !== 'team') throw new Refused(403, 'Passwords are only used in the team version. Run "crewline link" for a sign-in link.');
+    if (this.#config.edition !== 'team') throw new Refused(403, 'Passwords are only used in the team version. Here you sign in with a link.');
     const wait = this.#byAddress.take(address) || this.#byBoth.take(`${address} ${typed}`) || this.#byEmail.take(typed);
     if (wait) throw new SlowDown(wait);
     const login = this.#store.one<{ memberId: string; passwordHash: string }>('select memberId, passwordHash from login where email = ?', typed);
@@ -108,6 +109,9 @@ export class Accounts {
     if (!this.links.usable('join', input.secret)) return this.#spend('join', input.secret, (): never => { throw new Error('unreachable'); });
     const hash = await hashPassword(input.password);
     return this.#spend('join', input.secret, (doc) => {
+      // An invite is worth no more than the person who made it is now.
+      const by = this.#store.get('member', doc.by);
+      if (!by || by.disabledAt || RANK[by.role] < Math.max(RANK.admin, RANK[doc.role])) throw new Refused(403, STALE.unknown);
       if (this.#store.one('select 1 from login where email = ?', input.email)) throw new Refused(409, 'Someone already uses that email here. Sign in instead.');
       const member = this.addMember({ name: input.name, email: input.email, role: doc.role });
       this.#saveLogin(member.id, input.email, hash);

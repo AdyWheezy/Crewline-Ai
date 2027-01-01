@@ -1,67 +1,77 @@
 import { existsSync } from 'node:fs';
-import { lstat, readFile, rm } from 'node:fs/promises';
+import { lstat, open, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Project } from '@crewline/protocol';
 import type { Pushed } from '../ports.ts';
+import { copyIndex, forget, holds, inUse, newNote, release, settle, takeIndex, write } from './cutOff.ts';
 import { changes, type Change } from './diff.ts';
-import { habits, locate, view, worktrees, type Folder, type Habits } from './folder.ts';
+import { habits, locate, unmark, view, worktrees, type Folder, type Habits } from './folder.ts';
 import type { Mirrors } from './mirror.ts';
 import { branchRef, some, split0 } from './names.ts';
 import type { GitOptions } from './run.ts';
 
-const no = (reason: 'moved' | 'rejected' | 'dirty', detail: string): Pushed => ({ ok: false, reason, detail });
+type No = Extract<Pushed, { ok: false }>;
+const no = (reason: No['reason'], detail: string): No => ({ ok: false, reason, detail });
+/** Names the lock, because after a crash of some other program only the person can know that nobody needs it any more. */
+const busy = (place: string, lock: string | null): No => no('busy', lock ? `Another program is using Git in ${place}, or stopped halfway: the file ${lock} is there. Wait until it is done. If nothing is using Git there, delete that file, then try again.`
+  : `Another program was using Git in ${place}. Try again in a moment.`);
 
 /**
  * Moves a branch in the person's own repository. If they have that branch open, their files move with it, but only when
  * nothing of theirs is in the way: otherwise nothing changes and they are told what to do.
  *
- * The order matters. The branch is locked first, then the files are updated, then the branch moves. Whatever moment
- * this is cut off, their work is intact and doing it again finishes the job.
+ * The order matters. What is about to be locked is written down first, then the branch is locked, then the files are
+ * updated, then the branch moves. Whatever moment this is cut off, their work is intact, and `settle` puts the rest right.
  */
 export async function landInFolder(m: Mirrors, project: Project, folder: Folder, sha: string, branch: string, expected: string): Promise<Pushed> {
   const ref = branchRef(branch), theirs: GitOptions = { gitDir: folder.commonDir };
   const tip = async (): Promise<string> => (await m.git.raw(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], theirs)).out.trim();
-  const at = await tip();
+  const settled = await settle(m, project), at = await tip();
   if (!at) return no('rejected', `There is no branch called ${branch} in ${folder.path}.`);
   if (at === sha || (at !== expected && (await m.git.yes(['merge-base', '--is-ancestor', sha, at], theirs)))) return { ok: true };
   const moved = no('moved', `${branch} has new commits since this was tested. It needs to be combined and checked again.`);
   if (at !== expected) return moved;
+  if (!settled) return no('busy', `An earlier merge into ${folder.path} was cut off, and Crewline is still clearing up after it. This takes a few seconds.`);
 
   let open: Folder | null = null;
   for (const w of await worktrees(m.git, folder)) {
     if (w.gone || !existsSync(w.path)) continue;
     const there = folder.top === resolve(w.path) ? folder : await locate(m.git, w.path).catch(() => null);
     if (!there?.top) continue;
-    const busy = await busyWith(there, ref, w.branch === ref);
-    if (busy) return no('dirty', `You're in the middle of a ${busy} on ${branch} in ${there.top}. Finish it or cancel it, then try again.`);
+    const middle = await busyWith(there, ref, w.branch === ref);
+    if (middle) return no('busy', `You're in the middle of a ${middle} on ${branch} in ${there.top}. Finish it or cancel it, then try again.`);
     if (w.branch === ref) open = there;
   }
 
   await m.give(project, sha, [expected], join(folder.commonDir, 'objects'));
-  if (!open) {
-    const lock = await lockBranch(m, folder.commonDir, ref, sha, expected);
-    if (!lock) return (await tip()) === expected ? no('dirty', `Git is busy in ${folder.path}. Try again in a moment.`) : moved;
-    return (await lock.commit()) ? { ok: true } : moved;
-  }
-
-  const [files, h] = await Promise.all([changes(m, project, expected, sha), habits(m.git, open)]), at2 = view(m.paths(project.id).bare, open, h);
-  const lock = await lockBranch(m, open.gitDir, ref, sha, expected);
-  if (!lock) return (await tip()) === expected ? no('dirty', `Git is busy in ${open.top}. Try again in a moment.`) : moved;
+  const [files, h] = open ? await Promise.all([changes(m, project, expected, sha), habits(m.git, open)]) : [[], null];
+  const place = open?.top ?? folder.path, note = newNote(open ?? folder, ref, sha, expected, open?.top ?? null), taken = await inUse(note);
+  if (taken) return busy(place, taken);
+  await write(m, project, note);
+  const lock = await lockBranch(m, note.gitDir, ref, sha, expected);
+  if (!lock) { await forget(m, project); return (await tip()) === expected ? busy(place, await inUse(note)) : moved; }
   try {
-    const why = await inTheWay(m, open, h, at2, files, sha, expected);
-    if (why) { await lock.abort(); return no('dirty', why); }
-    const r = await m.git.raw(['read-tree', '-m', '-u', expected, sha], at2);
-    if (r.code !== 0) {
-      await undo(m, open, at2, files);
-      await lock.abort();
-      m.log('warn', 'Could not update the files in the project folder', { folder: open.top, detail: r.err.slice(-500) });
-      return no('dirty', `Some files in ${open.top} couldn't be updated, so nothing was changed. Another program may have them open. Close it, then try again.`);
+    await holds(note, lock.pid);
+    await write(m, project, note);
+    if (open) {
+      if (!(await takeIndex(note))) return busy(place, await inUse(note));
+      const index = await copyIndex(note), view2 = view(m.paths(project.id).bare, open, h!, index.file);
+      const own = await unmark(m.git, view2, existsSync(index.file) ? files.flatMap((f) => (f.oldPath ? [f.path, f.oldPath] : [f.path])) : []), why = await inTheWay(m, open, h!, view2, files, own.marked, sha, expected);
+      if (why) return why;
+      note.files = true;
+      await write(m, project, note);
+      const r = await m.git.raw(['read-tree', '-m', '-u', expected, sha], view2), failed = r.code !== 0 ? r.err : await own.again().then(index.putBack).then(() => null, String);
+      if (failed !== null) {
+        m.log('warn', 'Could not update the files in the project folder', { folder: place, detail: failed.slice(-500) });
+        return no('busy', `Some files in ${place} couldn't be updated, so nothing was changed. Another program may have them open. Close it, then try again.`);
+      }
     }
-    if (await lock.commit()) return { ok: true };
-    // Can't happen while we hold the lock. If it does, the files go back to match the branch.
-    await m.git.raw(['read-tree', '-m', '-u', sha, expected], at2);
-    return moved;
-  } catch (err) { await lock.abort(); throw err; }
+    return (await lock.commit()) || (await tip()) === sha ? { ok: true } : moved;
+  } finally {
+    await lock.abort();
+    // The same as after a crash: what is ours goes, and if the branch didn't move, neither did the files.
+    await release(m, project, note);
+  }
 }
 
 /** A rebase or merge under way owns the branch, even when git shows no branch checked out. */
@@ -75,23 +85,26 @@ async function busyWith(folder: Folder, ref: string, onBranch: boolean): Promise
   return has('MERGE_HEAD') ? 'merge' : has('CHERRY_PICK_HEAD') ? 'cherry-pick' : has('REVERT_HEAD') ? 'revert' : null;
 }
 
-/** Why the open folder can't follow the branch right now, as a sentence for the person. Null when it can. */
-async function inTheWay(m: Mirrors, folder: Folder, h: Habits, at: GitOptions, files: Change[], sha: string, expected: string): Promise<string | null> {
+/** Why the open folder can't follow the branch right now, in words for the person. Null when it can. */
+async function inTheWay(m: Mirrors, folder: Folder, h: Habits, at: GitOptions, files: Change[], marked: Map<string, string>, sha: string, expected: string): Promise<No | null> {
   const top = folder.top!, then = 'then try again.';
-  if (h.sparse || h.splitIndex) return `${top} uses a sparse checkout or a split index, which Crewline doesn't change. Switch to another branch there, ${then}`;
-  if (!existsSync(at.index!)) return `${top} has no Git index. Run "git status" there, ${then}`;
+  if (h.sparse || h.splitIndex) return no('rejected', `${top} uses a sparse checkout or a split index, which Crewline doesn't change. Switch to another branch there, ${then}`);
+  if (!existsSync(at.index!)) return no('rejected', `${top} has no Git index. Run "git reset" there, ${then}`);
   const touched = files.flatMap((f) => (f.oldPath ? [f.path, f.oldPath] : [f.path]));
   const filtered = h.filters.size ? await withFilter(m, at, touched, sha, h.filters) : [];
-  if (filtered.length) return `${some(filtered)} ${filtered.length > 1 ? 'need' : 'needs'} a Git filter such as LFS, which Crewline doesn't run. Switch to another branch in ${top}, ${then}`;
+  if (filtered.length) return no('rejected', `${some(filtered)} ${filtered.length > 1 ? 'need' : 'needs'} a Git filter such as LFS, which Crewline doesn't run. Switch to another branch in ${top}, ${then}`);
   await m.git.raw(['update-index', '-q', '--refresh', '--ignore-submodules'], at);
   const names = async (args: string[]): Promise<Set<string>> => new Set(split0(await m.git.run([...args, '--name-only', '-z', '--no-renames', '--ignore-submodules=all'], at)));
   const [edited, staged, notNew] = await Promise.all([names(['diff-files']), names(['diff-index', '--cached', expected]), names(['diff-index', '--cached', sha])]);
   // A file whose staged version is already the new one was put there by an earlier try that was cut off.
   const mine = touched.filter((p) => edited.has(p) || (staged.has(p) && notNew.has(p)));
-  if (mine.length) return `You have changes in ${some(mine)} that this merge also changes. Commit or stash them in ${top}, ${then}`;
+  const hidden = mine.find((p) => marked.has(p));
+  const shut = (await Promise.all(mine.map((p) => open(join(top, p), 'r').then((f) => f.close()).then(() => [], (e: NodeJS.ErrnoException) => (['EBUSY', 'EPERM', 'EACCES'].includes(e.code ?? '') ? [p] : []))))).flat();
+  if (shut.length) return no('busy', `${some(shut)} in ${top} can't be read. Another program may have ${shut.length > 1 ? 'them' : 'it'} open. Close it, ${then}`);
+  if (mine.length) return no('dirty', `You have changes in ${some(mine)} that this merge also changes. ${hidden ? `Git was told to ignore changes in ${hidden}, so "git status" doesn't show them. Run "${marked.get(hidden)} -- ${hidden}", then commit or stash them` : 'Commit or stash them'} in ${top}, ${then}`);
   const inOld = new Set(files.filter((f) => f.change !== 'added').map((f) => f.oldPath ?? f.path)), blocked: string[] = [];
   for (const f of files) if ((f.change === 'added' || f.change === 'renamed') && notNew.has(f.path)) { const by = await occupied(m, at, top, f.path, inOld); if (by) blocked.push(by); }
-  if (blocked.length) return `${some([...new Set(blocked)])} in ${top} ${new Set(blocked).size > 1 ? 'aren\'t' : 'isn\'t'} in Git, and this merge would replace ${new Set(blocked).size > 1 ? 'them' : 'it'}. Move or commit ${new Set(blocked).size > 1 ? 'them' : 'it'}, ${then}`;
+  if (blocked.length) return no('dirty', `${some([...new Set(blocked)])} in ${top} ${new Set(blocked).size > 1 ? 'aren\'t' : 'isn\'t'} in Git, and this merge would replace ${new Set(blocked).size > 1 ? 'them' : 'it'}. Move or commit ${new Set(blocked).size > 1 ? 'them' : 'it'}, ${then}`);
   return null;
 }
 
@@ -121,29 +134,20 @@ async function withFilter(m: Mirrors, at: GitOptions, paths: string[], sha: stri
   return [...out];
 }
 
-/** Puts back files that a failed update had already written. They were all unchanged from git's copy a moment ago, so nothing is lost. */
-async function undo(m: Mirrors, folder: Folder, at: GitOptions, files: Change[]): Promise<void> {
-  const edited = new Set(split0((await m.git.raw(['diff-files', '--name-only', '-z', '--no-renames', '--ignore-submodules=all'], at)).out));
-  const back = files.flatMap((f) => (f.change === 'added' ? [] : [f.oldPath ?? f.path])).filter((p) => edited.has(p));
-  if (back.length) await m.git.raw(['checkout-index', '-f', '-u', '-z', '--stdin'], { ...at, input: `${back.join('\0')}\0` });
-  const fresh = new Set(split0((await m.git.raw(['ls-files', '--others', '-z'], at)).out));
-  for (const f of files) if ((f.change === 'added' || f.change === 'renamed') && fresh.has(f.path)) await rm(join(folder.top!, f.path), { force: true }).catch(() => {});
-}
-
-interface Lock { commit(): Promise<boolean>; abort(): Promise<boolean> }
-/** Holds git's own lock on the branch, so nothing else can move it. Null when it isn't at `expected` any more, or somebody else holds the lock. */
+interface Lock { pid: number; commit(): Promise<boolean>; abort(): Promise<boolean> }
+/** Holds git's own lock on the branch, so nothing else can move it. Null when it isn't at `expected` any more, or somebody else holds the lock. Fails when git was ended meanwhile. */
 async function lockBranch(m: Mirrors, gitDir: string, ref: string, sha: string, expected: string): Promise<Lock | null> {
   // Hooks set up in config run whatever core.hooksPath says, so each one is turned off by name as well.
   const hooks = split0((await m.git.raw(['config', '--null', '--name-only', '--get-regexp', '^hook\\..*\\.(command|event)$'], { gitDir })).out);
   const off = [...new Set(hooks.map((k) => k.replace(/\.[^.]+$/, '')))].map((k): [string, string] => [`${k}.enabled`, 'false']);
   const child = m.git.start(['update-ref', '-m', 'crewline: merged', '--stdin'], { gitDir, config: off });
   let out = '';
-  const ended = new Promise<number>((done) => { child.on('close', (code) => done(code ?? -1)); child.on('error', () => done(-1)); });
+  const ended = new Promise<number | null>((done) => { child.on('close', done); child.on('error', () => done(-1)); });
   child.stdin!.on('error', () => {});
   child.stderr!.resume();
   const heard = new Promise<boolean>((done) => { child.stdout!.on('data', (c: Buffer) => { out += c.toString(); if (out.includes('prepare: ok')) done(true); }); void ended.then(() => done(false)); });
   child.stdin!.write(`start\nupdate ${ref} ${sha} ${expected}\nprepare\n`);
-  if (!(await heard)) return null;
+  if (!(await heard)) { if ((await ended) === null) throw new Error('Git was ended while it locked the branch.'); return null; }
   const finish = async (word: 'commit' | 'abort'): Promise<boolean> => { if (child.exitCode === null && child.stdin!.writable) child.stdin!.end(`${word}\n`); return (await ended) === 0; };
-  return { commit: () => finish('commit'), abort: () => finish('abort') };
+  return { pid: child.pid!, commit: () => finish('commit'), abort: () => finish('abort') };
 }

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { DEMO_REQUESTS } from '@crewline/adapters/demo';
 import { emptyState, type Agent, type Capabilities, type Engine, type Landing, type ProjectSuggestion, type State, type Task, type UsageReport } from '@crewline/protocol';
 import { cannot, engineIdFor, engineWords, howTo, isReady, joinCommand, limitWords, sortEngines, splitCommand, stoppedBy } from '../src/features/crew/engines.ts';
+import { roleBeside } from '../src/features/crew/roles.ts';
 import { weekWords } from '../src/features/crew/week.ts';
 import { isKind } from '../src/features/history/kinds.ts';
 import { byDay, mergedList } from '../src/features/history/merged.ts';
@@ -11,7 +12,7 @@ import { examples } from '../src/features/project/examples.ts';
 import { DEMO } from '../src/features/now/ideas.ts';
 import { wrongKey } from '../src/features/settings/keys.ts';
 import { given } from '../src/features/settings/people/roles.ts';
-import { approved, draftOf, isAddress, stepFor } from '../src/features/start/steps.ts';
+import { approved, draftOf, isAddress, stepFor, withSetup } from '../src/features/start/steps.ts';
 
 const NOW = Date.parse('2026-03-10T12:00:00Z'), day = 86_400_000, at = (ago: number): string => new Date(NOW - ago).toISOString();
 const able: Capabilities = { resume: 'yes', approvals: 'live', steer: true, mcp: { http: true, stdio: true }, readOnly: 'enforced', ignoresRepoConfig: 'yes', models: 'listed', usage: 'per-turn', cost: 'reported' } as unknown as Capabilities;
@@ -121,6 +122,19 @@ test('the first run starts at what is missing, and never at a step without its f
   assert.equal(stepFor(undefined, s, null, false), 'ask');
   assert.equal(stepFor('nonsense', s, null, false), 'ask');
   assert.ok(isAddress('git@example.com:a/b.git') && isAddress('https://x.y/z') && !isAddress('C:\\code\\shop') && !isAddress('/home/x'));
+});
+
+test('a setup command can be given when none was found, and giving one approves it', () => {
+  const d = draftOf('/x', { ...found, setup: null });
+  assert.deepEqual([d.setup, d.setupOn, approved(d).setup], ['', false, undefined]);
+  assert.equal(approved(withSetup(d, 'make deps')).setup, 'make deps');
+  assert.equal(approved(withSetup(withSetup(d, 'make deps'), '')).setup, undefined);
+});
+
+test('an agent that is named after its role says it once', () => {
+  assert.equal(roleBeside({ name: 'Builder', role: 'builder' }), null);
+  assert.equal(roleBeside({ name: 'reviewer ', role: 'reviewer' }), null);
+  assert.equal(roleBeside({ name: 'Atlas', role: 'builder' }), 'Builder');
 });
 
 test('the demo only suggests what its scripted agents can do', () => assert.deepEqual(DEMO, DEMO_REQUESTS.map((r) => r.ask)));

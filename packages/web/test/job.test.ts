@@ -1,15 +1,15 @@
-import type { Decision, FileDiff, Plan, State, Step } from '@crewline/protocol';
+import type { Decision, FileDiff, Finding, Plan, State, Step } from '@crewline/protocol';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { firstTab, focusOf, tabsOf } from '../src/features/job/focus.ts';
-import { wasMeantForTheLast } from '../src/features/job/bar/answer.ts';
+import { carryOnWith, wasMeantForTheLast } from '../src/features/job/bar/answer.ts';
 import { groupFiles } from '../src/features/job/changes/groups.ts';
 import { bundledLanguages } from '../src/features/job/changes/languages.ts';
 import { addNote, draftOf, dropNote, noteLooked, saveDraft } from '../src/features/job/changes/notes.ts';
 import { markOf, parsePatch, shorten } from '../src/features/job/changes/patch.ts';
-import { addTask, draftFrom, editTask, mayWaitFor, problemOf, removeTask, same, toCommand } from '../src/features/job/plan/draft.ts';
+import { addTask, draftFrom, editTask, mayWaitFor, problemOf, removeTask, same, stillWaitsFor, toCommand } from '../src/features/job/plan/draft.ts';
 import { clean, linesOf, rollText } from '../src/features/job/work/logLines.ts';
-import { caveats, crewLine, decidedLine, mergeState, standsInTheWay } from '../src/features/job/words.ts';
+import { caveats, crewLine, decidedLine, mergeState, remarks, standsInTheWay } from '../src/features/job/words.ts';
 import { sample, sampleSteps, SAMPLE_PATCH } from '../src/lib/sample.ts';
 
 const NOW = Date.now(), state = (): State => structuredClone(sample('busy', NOW).state);
@@ -127,4 +127,27 @@ test('a double click never decides twice, and a quick first click is never lost'
   assert.equal(late({ detail: 2, pointerType: 'mouse' }, 5000), true);
   assert.deepEqual([100, 400].map((ms) => late({ detail: 1, pointerType: 'touch' }, ms)), [true, false]);
   assert.deepEqual([400, 800].map((ms) => late({ detail: 0 }, ms)), [true, false], 'a key that is held down');
+});
+
+test('a plan stops saying what a task waits for once that has merged', () => {
+  const s = state(), plan = draftFrom(s.job.job_search!.plan as Plan), last = plan.tasks[4]!;
+  const phases = (...done: number[]) => plan.tasks.map((t, i) => ({ title: t.title, phase: done.includes(i) ? 'done' as const : 'building' as const }));
+  assert.deepEqual(stillWaitsFor(plan, last, []), last.dependsOn, 'before the start it waits for all of them');
+  assert.deepEqual(stillWaitsFor(plan, last, phases(1)), ['t3']);
+  assert.deepEqual(stillWaitsFor(plan, last, phases(1, 2)), []);
+});
+
+test('carrying on starts the one task somebody stopped, or the whole job when that is paused', () => {
+  const s = state(), job = s.job.job_carts!, task = s.task.tsk_cartsc!;
+  assert.deepEqual(carryOnWith({ ...job, paused: false }, task), ['task.resume', { id: task.id }]);
+  assert.deepEqual(carryOnWith({ ...job, paused: true }, task), ['job.pause', { id: job.id, paused: false }]);
+});
+
+test('the summary of a review says so when Crewline left something for a person to judge', () => {
+  const f = (severity: 'blocking' | 'advice', confirmed: boolean | null): Finding => ({ id: 'f', severity, topic: 'correctness', file: null, line: null, claim: 'x', evidence: { kind: 'failing_command', detail: 'x' }, confirmed, answer: null, waivedBy: null }) as unknown as Finding;
+  assert.equal(remarks([]), 'Nothing to remark on.');
+  assert.equal(remarks([f('advice', null), f('blocking', false)]), '2 remarks, none in the way of merging.');
+  assert.equal(remarks([f('blocking', true), f('advice', null)]), '2 remarks, 1 in the way of merging.');
+  assert.equal(remarks([f('blocking', null)]), '1 remark, for you to judge.');
+  assert.equal(remarks([f('blocking', true), f('blocking', null)]), '2 remarks, 1 in the way of merging, 1 for you to judge.');
 });

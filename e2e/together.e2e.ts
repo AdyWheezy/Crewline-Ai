@@ -1,4 +1,4 @@
-import { askBox, bar, decide, expect, signIn, test } from './crewline.ts';
+import { askBox, bar, decide, expect, post, signIn, test, WORK } from './crewline.ts';
 
 const ASK = 'Let people reorder tasks';
 
@@ -9,11 +9,11 @@ test.describe('on a phone', () => {
     await page.getByRole('button', { name: 'Ask', exact: true }).tap();
     await page.getByRole('link', { name: /reorder/i }).first().tap();
     const review = bar(page).getByRole('button', { name: /^(Merge|Review it)$/ });
-    await expect(review).toBeVisible({ timeout: 60_000 });
+    await expect(review).toBeVisible(WORK);
     if ((await review.innerText()) === 'Review it') await review.tap();
     expect(await page.locator('html').evaluate((el) => el.scrollWidth - el.clientWidth), 'nothing sticks out sideways').toBeLessThanOrEqual(0);
     await decide(page, 'Merge');
-    await expect(bar(page, 'Merge').getByRole('heading', { name: /^Merged into main/ })).toBeVisible();
+    await expect(bar(page, 'Merge').getByRole('heading', { name: /^Merged into main/ })).toBeVisible(WORK);
     expect(crewline.git('log', '--format=%s', 'main')).toMatch(/reorder/i);
   });
 });
@@ -25,20 +25,19 @@ test('a second browser follows along', async ({ page, crewline, browser }) => {
   await page.getByRole('button', { name: 'Ask', exact: true }).click();
   await other.getByRole('link', { name: /reorder/i }).first().click();
   // Both look at the same decision. One takes it, and it goes away for the other.
-  for (const p of [page, other]) await expect(bar(p).getByRole('button', { name: /^(Merge|Review it)$/ })).toBeVisible({ timeout: 60_000 });
+  for (const p of [page, other]) await expect(bar(p).getByRole('button', { name: /^(Merge|Review it)$/ })).toBeVisible(WORK);
   const look = bar(page).getByRole('button', { name: 'Review it' });
   if (await look.count()) await look.click();
   await decide(page, 'Merge');
   await expect(bar(other)).toHaveCount(0);
   await other.getByRole('tab', { name: /^Review/ }).click();
-  await expect(bar(other, 'Merge').getByRole('heading', { name: /^Merged into main/ })).toBeVisible();
+  await expect(bar(other, 'Merge').getByRole('heading', { name: /^Merged into main/ })).toBeVisible(WORK);
   await other.context().close();
 });
 
 test.describe('in a team', () => {
   test.use({ args: ['--team'] });
-  test('a viewer sees everything and can change nothing', async ({ page, crewline, browser }) => {
-    const post = (p: typeof page, name: string, data: object) => p.request.post(`${crewline.url}/api/${name}`, { data, headers: { origin: crewline.url } });
+  test('a viewer sees everything and can change nothing', async ({ page, crewline: _, browser }) => {
     const { url } = (await (await post(page, 'member.invite', { role: 'viewer', label: 'Sam' })).json()) as { url: string };
     const viewer = await (await browser.newContext()).newPage();
     await viewer.goto(url);
@@ -50,7 +49,7 @@ test.describe('in a team', () => {
 
     await page.getByRole('button', { name: ASK }).click();
     await page.getByRole('button', { name: 'Ask', exact: true }).click();
-    await expect(bar(page).getByRole('button', { name: /^(Merge|Review it)$/ })).toBeVisible({ timeout: 60_000 });
+    await expect(bar(page).getByRole('button', { name: /^(Merge|Review it)$/ })).toBeVisible(WORK);
 
     await viewer.getByRole('link', { name: /reorder/i }).first().click();
     await expect(bar(viewer, 'Waiting')).toContainText('This waits for');

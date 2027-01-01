@@ -1,4 +1,4 @@
-import { IllegalMove, mayLandAlone } from '@crewline/protocol';
+import { IllegalMove } from '@crewline/protocol';
 import { build, holdTask } from './building.ts';
 import { jobRoom, usedUp } from './budget.ts';
 import { closeJob, describeJob } from './closing.ts';
@@ -10,7 +10,7 @@ import { stepFrozen } from './frozen.ts';
 import { openLanding, sendBack, stepLandings } from './landing.ts';
 import { stepJob } from './plan.ts';
 import { clash } from './planRules.ts';
-import { evidenceFor, prove } from './proving.ts';
+import { landsAlone, prove } from './proving.ts';
 import { review } from './reviewing.ts';
 import { decisionsFor, isClosed, moveTask, raise, setActivity, settings, tasksOf, unheard, where, engineRow } from './rows.ts';
 import { pass, stepChats } from './say.ts';
@@ -118,7 +118,7 @@ function approve(ctx: Ctx, task: Task): void {
   if (d?.status === 'answered') return apply(ctx, task, d);
   if (unheard(task)) return sendBack(ctx, task);
   if (staleProof(ctx, task) || d) return;
-  const project = store.must('project', task.projectId), alone = mayLandAlone(project, task, candidate, evidenceFor(ctx, project, task, candidate));
+  const project = store.must('project', task.projectId), alone = landsAlone(ctx, project, task, candidate);
   const assumed = decisionsFor(ctx, task.id, 'question').filter((q) => q.status === 'open').map((q) => `${q.title}${q.suggested ? ` ${q.options.find((o) => o.id === q.suggested)?.label ?? ''}` : ''}`);
   store.commit({ type: 'decision.requested', text: `“${task.title}” is ready to merge`, ...where(task) }, (w) => {
     for (const old of decisionsFor(ctx, task.id, 'land')) if (old.status === 'open') w.set('decision', old, { status: 'expired' });

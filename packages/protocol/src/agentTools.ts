@@ -5,7 +5,7 @@ import { z } from 'zod';
  * Offered over MCP (HTTP, or a small stdio bridge), with a token that belongs to one run.
  */
 const s = (max: number) => z.string().trim().min(1).max(max);
-const criterion = z.object({ id: s(20), text: s(500).describe('Something a person could check'), proof: z.string().regex(/^(check:.+|test|person)$/).describe('"test" for a test you will write or that covers it, "check:<id>" for a project check, "person" only if nothing else can show it') });
+const criterion = z.object({ id: s(20), text: s(500).describe('Something a person could check'), proof: z.string().regex(/^(check:.+|test|person)$/).describe('"test" for a new test that fails without the change, "check:<id>" for a project check, "person" only if nothing else can show it') });
 
 export const submitPlan = z.object({
   title: s(80).describe('A short name for the job, as a person would say it'),
@@ -22,7 +22,11 @@ export const submitPlan = z.object({
 });
 export const submitWork = z.object({
   summary: s(1200).describe('What changed and why it matters, in two or three plain sentences for the person who asked'),
-  claims: z.array(z.object({ criterionId: s(20), checkId: z.string().max(60).nullable().default(null), files: z.array(s(500)).max(20).default([]).describe('Test files that show it'), note: z.string().max(500).default('') })).max(20).default([]),
+  claims: z.array(z.object({
+    criterionId: s(20).describe('The id of the criterion, as in your brief'),
+    checkId: z.string().max(60).nullable().default(null).describe('The id of the project check that runs the test, as in your brief. Leave it out to use the required checks'),
+    files: z.array(s(500)).max(20).default([]).describe('The test files you added or changed for it. Only those count'), note: z.string().max(500).default(''),
+  })).max(20).default([]).describe('One for each criterion, with what shows it. Crewline checks each of them itself'),
   startHere: z.array(z.object({ path: s(500), why: s(200) })).max(4).default([]).describe('The one to three files that matter most'),
   answers: z.array(z.object({ findingId: s(40), answer: z.enum(['fixed', 'disputed']), why: s(1000) })).max(40).default([]).describe('One for each blocking finding from the last review'),
   notes: z.array(s(400)).max(3).default([]).describe('Surprises the next agent should know. Added only if this is merged'),
@@ -33,7 +37,7 @@ export const submitReview = z.object({
     severity: z.enum(['blocking', 'advice']), topic: z.enum(['correctness', 'security', 'data-loss', 'other']).default('correctness'),
     file: z.string().max(500).nullable().default(null), line: z.number().int().nullable().default(null),
     claim: s(1000).describe('What goes wrong, and for which input'),
-    evidence: z.object({ kind: z.enum(['failing_command', 'criterion', 'reasoning']), detail: s(1000).describe('The exact command, or the id of the criterion first and then why, or the reasoning') }),
+    evidence: z.object({ kind: z.enum(['failing_command', 'criterion', 'reasoning']), detail: s(1000).describe('For failing_command the exact command of a project check, optionally with one test file after it. For criterion its id first, and then why. Otherwise the reasoning') }),
   })).max(20),
 });
 

@@ -1,5 +1,6 @@
 import { AGENT_TOOLS, type AgentToolName, type SubmitPlan, type SubmitReview, type SubmitWork } from '@crewline/protocol/agent-tools';
 import type { z } from 'zod';
+import { redactAll } from '../auth/redact.ts';
 import { briefFor } from './brief.ts';
 import type { Ctx, LiveRun } from './context.ts';
 import { OPT } from './decisions.ts';
@@ -11,7 +12,8 @@ import { oneLine } from './text.ts';
 
 /**
  * One call from an agent. The run and its epoch come from the token, never from what the agent writes, so an old run
- * that wakes up again is refused here. None of these can approve, merge or reach another agent.
+ * that wakes up again is refused here. None of these can approve, merge or reach another agent. Secrets are taken out here,
+ * once and from all of it, so whatever is done with it further on can't put one in an event, a plan or a decision.
  */
 export async function agentCall(ctx: Ctx, runId: string, epoch: number, tool: string, input: unknown): Promise<Reply> {
   const live = ctx.live.get(runId), gone: Reply = { text: 'This run is over, so nothing was changed. Stop here.', isError: true, endTurn: true };
@@ -22,7 +24,8 @@ export async function agentCall(ctx: Ctx, runId: string, epoch: number, tool: st
   if (!(def.kinds as readonly string[]).includes(live.run.kind)) return refuse(`${tool} isn't for this kind of work.`);
   const parsed = def.input.safeParse(input ?? {});
   if (!parsed.success) return refuse(`That wasn't understood, so nothing was changed:\n${parsed.error.issues.slice(0, 8).map((i) => `- ${i.path.join('.') || 'input'}: ${i.message}`).join('\n')}`);
-  const reply = await handle(ctx, live, tool as AgentToolName, parsed.data);
+  live.handing = tool.startsWith('submit');
+  const reply = await handle(ctx, live, tool as AgentToolName, redactAll((t) => ctx.s.vault.redact(t), parsed.data)).finally(() => { live.handing = false; });
   if (reply.endTurn) live.finishSoon();
   // Any answer is a chance to pass on what a person said while the agent was busy.
   else if (live.notes.length) { const said = takeNotes(ctx, live); reply.text += `\n\n${said.text}`; reply.images = [...(reply.images ?? []), ...said.images]; }
@@ -42,6 +45,7 @@ async function handle(ctx: Ctx, live: LiveRun, tool: AgentToolName, data: unknow
 }
 
 function plan(ctx: Ctx, live: LiveRun, input: SubmitPlan): Reply {
+  if (live.notes.length) return refuse('Read this first, and call submit_plan again with a plan that fits it.');
   const problems = planProblems(input, ctx.store.must('project', live.run.projectId));
   if (!problems.length) { live.plan = input; return { text: 'Thank you. The plan is in.', endTurn: true }; }
   if (live.planTries++) return { text: `The plan still doesn't hold together:\n${problems.map((p) => `- ${p}`).join('\n')}\n\nStop here.`, isError: true, endTurn: true };
@@ -49,18 +53,18 @@ function plan(ctx: Ctx, live: LiveRun, input: SubmitPlan): Reply {
 }
 
 function checklist(ctx: Ctx, live: LiveRun, items: { text: string; done: boolean }[]): Reply {
-  const { store } = ctx, task = store.must('task', live.run.taskId!), said = items.map((i) => ({ ...i, text: ctx.s.vault.redact(i.text) }));
-  if (JSON.stringify(said) !== JSON.stringify(task.checklist))
-    store.commit({ type: 'task.checklist', text: `${live.agent.name} updated the checklist`, actor: agentActor(live.agent), projectId: task.projectId, jobId: task.jobId, taskId: task.id }, (w) => w.set('task', task, { checklist: said }));
+  const { store } = ctx, task = store.must('task', live.run.taskId!);
+  if (JSON.stringify(items) !== JSON.stringify(task.checklist))
+    store.commit({ type: 'task.checklist', text: `${live.agent.name} updated the checklist`, actor: agentActor(live.agent), projectId: task.projectId, jobId: task.jobId, taskId: task.id }, (w) => w.set('task', task, { checklist: items }));
   return { text: 'Noted.' };
 }
 
 function ask(ctx: Ctx, live: LiveRun, q: { question: string; options: string[]; suggested: string | null; why: string; blocking: boolean }): Reply {
-  const { store } = ctx, { run } = live, redact = ctx.s.vault.redact.bind(ctx.s.vault), scope = { projectId: run.projectId, jobId: run.jobId, taskId: run.taskId };
-  const options = q.options.map((label, i) => ({ id: `a${i + 1}`, label: redact(label) })), suggested = options[q.options.findIndex((o) => o === q.suggested)]?.id ?? null;
-  const title = redact(q.question);
+  const { store } = ctx, { run } = live, scope = { projectId: run.projectId, jobId: run.jobId, taskId: run.taskId };
+  const options = q.options.map((label, i) => ({ id: `a${i + 1}`, label })), suggested = options[q.options.findIndex((o) => o === q.suggested)]?.id ?? null;
+  const title = q.question;
   const decision = { kind: 'question' as const, runId: run.id, title, options, suggested, allowText: true,
-    detail: redact([q.why, q.blocking ? '' : `${live.agent.name} carries on meanwhile${q.suggested ? `, assuming: ${q.suggested}` : ''}.`].filter(Boolean).join('\n\n')) };
+    detail: [q.why, q.blocking ? '' : `${live.agent.name} carries on meanwhile${q.suggested ? `, assuming: ${q.suggested}` : ''}.`].filter(Boolean).join('\n\n') };
   const again = store.list('decision', `jobId = ? and status = 'open'`, run.jobId).some((d) => d.kind === 'question' && d.taskId === run.taskId && d.title === title);
   if (again && !q.blocking) return { text: 'That was asked already. Carry on for now.' };
   if (q.blocking && run.kind === 'build') {
@@ -75,7 +79,7 @@ function ask(ctx: Ctx, live: LiveRun, q: { question: string; options: string[]; 
 }
 
 function blocked(ctx: Ctx, live: LiveRun, b: { reason: string; tried: string[] }): Reply {
-  const { store } = ctx, { run } = live, detail = ctx.s.vault.redact([b.reason, b.tried.length ? `Already tried:\n${b.tried.map((t) => `- ${t}`).join('\n')}` : ''].filter(Boolean).join('\n\n'));
+  const { store } = ctx, { run } = live, detail = [b.reason, b.tried.length ? `Already tried:\n${b.tried.map((t) => `- ${t}`).join('\n')}` : ''].filter(Boolean).join('\n\n');
   const reply: Reply = { text: 'The person will have a look. Stop here: you will be started again when there is news.', endTurn: true };
   if (run.kind === 'plan') {
     const scope = { projectId: run.projectId, jobId: run.jobId };

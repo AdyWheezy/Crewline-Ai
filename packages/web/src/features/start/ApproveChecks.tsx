@@ -8,7 +8,7 @@ import { Button } from '../../ui/Button.tsx';
 import { Problem } from '../../ui/Quiet.tsx';
 import { FIELD, TextField } from '../../ui/TextField.tsx';
 import { Head } from './Head.tsx';
-import { approved, type Draft } from './steps.ts';
+import { approved, withSetup, type Draft } from './steps.ts';
 
 /** What Crewline found, and the exact commands it would run. Nothing has run yet, and only what is ticked ever will. */
 export function ApproveChecks({ draft: d, onChange, onBack, onAdded }: { draft: Draft; onChange: (d: Draft) => void; onBack: () => void; onAdded: (p: Project) => void }) {
@@ -29,7 +29,7 @@ export function ApproveChecks({ draft: d, onChange, onBack, onAdded }: { draft: 
         {d.found.dirty && <Note>This folder has changes that aren't committed. Agents start from your last commit, so they won't see those.</Note>}
         {d.found.agentConfig.length > 0 && <Note>This repository brings its own settings for coding agents: {list(d.found.agentConfig)}. Some engines load these. If the code isn't yours, read them first.</Note>}
         <ul aria-label="Commands to approve" className="mt-6 border-b">
-          {d.found.setup !== null && <Line on={d.setupOn} onToggle={(setupOn) => onChange({ ...d, setupOn })} name="Setup" why="Runs first, in every clean copy" command={d.setup} onCommand={(setup) => onChange({ ...d, setup })} />}
+          <Line on={d.setupOn} onToggle={(setupOn) => onChange({ ...d, setupOn })} name="Setup" why={d.found.setup ? 'Runs first, in every clean copy' : 'Runs first, in every clean copy. Leave it empty if nothing has to be installed'} command={d.setup} example="npm ci" onCommand={(setup) => onChange(withSetup(d, setup))} />
           {d.checks.map((c, i) => <Line key={i} on={c.on} onToggle={(on) => set(i, { on })} name={c.name} why={c.why} command={c.command} onCommand={(command) => set(i, { command })} />)}
         </ul>
         <Button size="sm" look="quiet" className="mt-2 -ml-2.5" icon={<IconPlus size={14} />} onClick={() => onChange({ ...d, checks: [...d.checks, { name: d.checks.length ? 'Check' : 'Tests', command: '', why: 'Must pass before anything merges', on: true }] })}>Add a command</Button>
@@ -43,11 +43,11 @@ export function ApproveChecks({ draft: d, onChange, onBack, onAdded }: { draft: 
 }
 const Note = ({ children }: { children: ReactNode }) => <p className="mt-4 max-w-xl border-l-2 border-line-strong pl-3 text-ink-2">{children}</p>;
 
-function Line({ on, onToggle, name, why, command, onCommand }: { on: boolean; onToggle: (on: boolean) => void; name: string; why: string; command: string; onCommand: (c: string) => void }) {
+function Line({ on, onToggle, name, why, command, onCommand, example = 'npm test' }: { example?: string; on: boolean; onToggle: (on: boolean) => void; name: string; why: string; command: string; onCommand: (c: string) => void }) {
   return (
     <li className="grid items-center gap-x-6 gap-y-2 border-t py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
       <label className="flex items-start gap-3 pointer-coarse:min-h-11 pointer-coarse:items-center"><input type="checkbox" checked={on} onChange={(e) => onToggle(e.target.checked)} className="mt-0.5 size-4 shrink-0 accent-act" /><span><span className="font-mid">{name}</span><span className="block text-small text-ink-3">{why}</span></span></label>
-      <input aria-label={`Command for ${name}`} value={command} maxLength={500} spellCheck={false} autoCapitalize="off" autoComplete="off" placeholder="npm test" onChange={(e) => onCommand(e.target.value)} className={cx(FIELD, 'h-9 font-mono text-code pointer-coarse:h-11', !on && 'opacity-60')} />
+      <input aria-label={`Command for ${name}`} value={command} maxLength={500} spellCheck={false} autoCapitalize="off" autoComplete="off" placeholder={example} onChange={(e) => onCommand(e.target.value)} className={cx(FIELD, 'h-9 font-mono text-code pointer-coarse:h-11', !on && 'opacity-60')} />
     </li>
   );
 }

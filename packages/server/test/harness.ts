@@ -7,7 +7,7 @@ import { NO_USAGE, ZERO } from '@crewline/protocol';
 import type { CommandName, CommandOutput } from '@crewline/protocol/commands';
 import { WebSocket } from 'ws';
 import { Front, type FrontOptions } from '../src/http/listen.ts';
-import { KEY_PREFIX, KEYED, PAGE_KEY, SPEAKS } from '../src/http/pass.ts';
+import { KEY_PREFIX, PAGE_KEY, SPEAKS } from '../src/http/pass.ts';
 import type { Config, Services } from '../src/ports.ts';
 import { Store } from '../src/store/store.ts';
 
@@ -48,7 +48,7 @@ export async function open(config: Partial<Config> = {}, fakes: Fakes = {}, opti
   });
   const post = (path: string, input: unknown = {}, cookie?: string, headers: Record<string, string> = {}): Promise<Reply> =>
     send('POST', path, { headers: { origin: url, 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...headers }, body: JSON.stringify(input) });
-  const cookieFor = (memberId: string): string => `${name}=${front.accounts.sessions.create(memberId, KEYED)}`;
+  const cookieFor = (memberId: string): string => `${name}=${front.accounts.sessions.create(memberId)}`;
   const person = (role: Role, email: string | null = null): { member: Member; cookie: string } => {
     const member = front.accounts.addMember({ name: role[0]!.toUpperCase() + role.slice(1), email, role });
     return { member, cookie: cookieFor(member.id) };

@@ -13,14 +13,26 @@ export const sayError = (err: unknown): string => (err instanceof ApiError ? err
 
 export type Backend = (path: string, init: { method: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal }) => Promise<unknown>;
 
+const KEY = 'crewline.key', KEY_HEADER = 'crewline-key';
+let key: string | null = null;
+const storedKey = (): string | null => { try { return localStorage.getItem(KEY); } catch { return null; } };
+function keepKey(next: string): void {
+  key = next;
+  try { localStorage.setItem(KEY, next); } catch { /* it still works until the page closes */ }
+}
+/** Browsers show a cookie to every port of this computer, but keep storage apart. So the server also wants a key that only our own pages have. */
+export const pageKey = (): string => (key = storedKey() ?? key) ?? 'new';
+
 const http: Backend = async (path, { method, body, signal }) => {
   let res: Response;
   try {
-    res = await fetch(path, { method, signal, credentials: 'same-origin', headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await fetch(path, { method, signal, credentials: 'same-origin', headers: { [KEY_HEADER]: pageKey(), ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch (err) {
     if (signal?.aborted) throw err;
     throw new ApiError('offline', "Can't reach Crewline. Check that it's running, then try again.");
   }
+  const given = res.headers.get(KEY_HEADER);
+  if (given) keepKey(given);
   const data: unknown = await res.json().catch(() => undefined);
   if (res.ok && data !== undefined) return data;
   const refusal = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string' ? (data as Refusal) : null;

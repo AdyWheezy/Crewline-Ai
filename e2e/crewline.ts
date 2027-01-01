@@ -7,22 +7,24 @@ import { test as base, expect, type Page } from '@playwright/test';
 /** The program people get, not the source. CREWLINE_BIN points at another one, such as an installed package. */
 const BIN = resolve(process.env.CREWLINE_BIN ?? join(import.meta.dirname, '..', 'packages', 'crewline', 'bin', 'crewline.cjs'));
 
-/** One demo with its own folder and port. */
+/** One Crewline with its own folder and port: the demo, or an empty one. */
 export class Crewline {
   readonly data = mkdtempSync(join(tmpdir(), 'crewline e2e '));
   readonly project = join(this.data, 'demo-project');
   url = '';
   #child: ChildProcess | null = null;
   #args: string[] = [];
+  #demo: boolean;
+  constructor(demo = true) { this.#demo = demo; }
 
-  /** Returns a link that signs in once. */
+  /** Returns the link it prints: one that signs in once, or one that sets up a server nobody owns yet. */
   async start(...args: string[]): Promise<string> {
     this.#args = args;
-    const out = await this.#run(['demo', '--no-open', '--speed', '1000', '--port', this.url ? new URL(this.url).port : '0', '--data', this.data, ...args], /Ctrl\+C/);
+    const out = await this.#run([...(this.#demo ? ['demo', '--speed', '1000'] : ['start']), '--no-open', '--port', this.url ? new URL(this.url).port : '0', '--data', this.data, ...args], /Ctrl\+C/);
     this.url = /Running at (\S+)/.exec(out)![1]!;
     return linkIn(out);
   }
-  async link(): Promise<string> { return linkIn(await this.#run(['link', '--demo', '--data', this.data])); }
+  async link(): Promise<string> { return linkIn(await this.#run(['link', ...(this.#demo ? ['--demo'] : []), '--data', this.data])); }
   /** Ends it without warning, the way a crash or a power cut would. */
   async kill(): Promise<void> {
     const child = this.#child;
@@ -53,7 +55,7 @@ export class Crewline {
   }
 }
 function linkIn(out: string): string {
-  const link = /http\S+\/#link=\S+/.exec(out)?.[0];
+  const link = /http\S+\/#(link|setup)=\S+/.exec(out)?.[0];
   if (!link) throw new Error(`There is no sign-in link in:\n${out}`);
   return link;
 }
@@ -105,5 +107,12 @@ export async function decide(page: Page, name: string, press = (): Promise<void>
 /** Every task of the job, as the plan shows them. */
 export async function expectAllMerged(page: Page, tasks: number): Promise<void> {
   await page.getByRole('tab', { name: /^Plan/ }).click();
-  await expect(page.getByRole('region', { name: 'Tasks' }).getByRole('button', { name: 'Merged', exact: true })).toHaveCount(tasks);
+  await expect(page.getByRole('region', { name: 'Tasks' }).getByRole('button', { name: 'Merged', exact: true })).toHaveCount(tasks, WORK);
 }
+/** Asks the server directly, as this page: its cookie and the key that only its own address can read. */
+export async function post(page: Page, name: string, data: object) {
+  const key = await page.evaluate(() => localStorage.getItem('crewline.key') ?? '');
+  return page.request.post(new URL(`/api/${name}`, page.url()).href, { data, headers: { origin: new URL(page.url()).origin, 'crewline-key': key } });
+}
+/** For whatever agents and checks have to finish first. How long that takes depends on how busy the computer is, so it says nothing about the page. */
+export const WORK = { timeout: 150_000 };

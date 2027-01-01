@@ -2,7 +2,7 @@ import { opKey, type Ctx } from './context.ts';
 import { OPT } from './decisions.ts';
 import { blocked, landed } from './landing.ts';
 import { evidenceFor } from './proving.ts';
-import { moveTask, setActivity, where } from './rows.ts';
+import { CREWLINE, moveTask, setActivity, talk, where } from './rows.ts';
 import type { Landing } from './types.ts';
 
 /** For projects whose host does the merging: push the task's branch, open a pull request with the proof, and wait. */
@@ -16,9 +16,14 @@ export async function openPull(ctx: Ctx, l: Landing, signal: AbortSignal): Promi
   // The marker is written in the pull request, so after a crash the same one is found again.
   const key = `pull:${l.id}`;
   store.planEffect(key, 'pull', { branch: task.branch });
-  const pr = await pulls.open(project, task.branch!, task.title, body(ctx, l), key);
+  const pr = await pulls.open(project, task.branch!, l.target, task.title, body(ctx, l), key);
   store.tx(() => {
     store.finishEffect(key, pr);
+    // Opening it takes a moment, and people don't stand still meanwhile.
+    if (store.must('landing', l.id).status === 'ejected') {
+      if (store.must('task', task.id).phase === 'dropped') talk(ctx, job, task.id, CREWLINE, `A pull request for “${task.title}” had just been opened when it was left out: ${pr.url}. Close it there if you don't want it.`);
+      return;
+    }
     store.commit({ type: 'landing.pr_open', text: `Opened a pull request for “${task.title}”`, ...where(task) }, (w) => {
       w.set('landing', store.must('landing', l.id), { status: 'pr_open', prUrl: pr.url });
       w.set('task', store.must('task', task.id), { activity: 'Waiting for the pull request to be merged', activityAt: store.now().toISOString() });

@@ -37,7 +37,7 @@ function useLook(): { busy: boolean; looked: boolean; look: () => void } {
 
 /** What can do the work on this computer, and how to get one going when nothing can. */
 export function Engines({ onNext }: { onNext: () => void }) {
-  const engines = useApp((s) => s.data.engine), demo = useApp((s) => s.demo), { found, missing } = sortEngines(Object.values(engines), demo), ready = found.filter(isReady), { busy, looked, look } = useLook();
+  const engines = useApp((s) => s.data.engine), demo = useApp((s) => s.demo), tryDemo = useApp((s) => s.tryDemo), { found, missing } = sortEngines(Object.values(engines), demo), ready = found.filter(isReady), { busy, looked, look } = useLook();
   return (
     <>
       <p role="status" className="sr-only">{ready.length ? `${list(ready.map((e) => e.label))} ${ready.length === 1 ? 'is' : 'are'} ready` : ''}</p>
@@ -47,10 +47,10 @@ export function Engines({ onNext }: { onNext: () => void }) {
       {found.length > 0 && <ul aria-label="Engines" className="border-b">{found.map((e) => <EngineRow key={e.id} engine={e} brief />)}</ul>}
       {found.length > 0 ? missing.length > 0 && <details className="mt-3"><summary className="w-fit rounded-control text-ink-2 hover:text-ink pointer-coarse:py-3">Add another one <span className="num text-ink-3">{missing.length}</span></summary><div className="mt-4"><Choose engines={missing} /></div></details> : <Choose engines={missing} />}
       <div className="mt-7 flex flex-wrap items-center gap-2">
-        {ready.length > 0 ? <Button look="main" onClick={onNext}>Go on</Button> : <><Button look="main" busy={busy} icon={<IconRefresh size={16} />} onClick={look}>Look again</Button><Button look="quiet" onClick={onNext}>Add a project first</Button></>}
+        {ready.length > 0 ? <Button look="main" onClick={onNext}>Go on</Button> : <><Button look="main" busy={busy} icon={<IconRefresh size={16} />} onClick={look}>Check again</Button><Button look="quiet" onClick={onNext}>Add a project first</Button></>}
       </div>
       {!ready.length && <p role="status" className="mt-2 max-w-xl text-small text-ink-3">{looked && !busy ? 'Not ready yet. If you have just installed it, start Crewline again: a program that is already running doesn’t notice new ones.' : 'Crewline also looks by itself when you come back to this page.'}</p>}
-      {!ready.length && !demo && <div className="mt-10 max-w-xl border-t pt-4"><h2 className="font-mid">Only want to look around?</h2><p className="mt-1 mb-2 text-ink-2">The demo plays a whole job with made-up agents. It needs no engine and costs nothing.</p><Command text="crewline demo" /></div>}
+      {!ready.length && !demo && <div className="mt-10 max-w-xl border-t pt-4"><h2 className="font-mid">Only want to look around?</h2><p className="mt-1 mb-2 text-ink-2">The demo plays a whole job with made-up agents. It needs no engine and costs nothing.</p><Command text={tryDemo} /></div>}
     </>
   );
 }

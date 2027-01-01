@@ -36,7 +36,7 @@ async function enter(out) {
   const [, url, secret] = /(http:\/\/127\.0\.0\.1:\d+)\/#link=(\S+)/.exec(out) ?? assert.fail(`There is no sign-in link in:\n${out}`);
   const res = await fetch(`${url}/auth/link`, { method: 'POST', headers: { origin: url, 'content-type': 'application/json' }, body: JSON.stringify({ secret }) });
   assert.equal(res.status, 200);
-  return { url, cookie: res.headers.get('set-cookie').split(';')[0] };
+  return { url, headers: { cookie: res.headers.get('set-cookie').split(';')[0], 'crewline-key': res.headers.get('crewline-key') } };
 }
 
 try {
@@ -57,7 +57,7 @@ try {
   did('version, help and doctor');
 
   const args = ['demo', '--no-open', '--speed', '1000', '--data', data];
-  const first = await crewline(args, /Ctrl\+C/), { url, cookie } = await enter(first.out);
+  const first = await crewline(args, /Ctrl\+C/), { url, headers } = await enter(first.out);
   const page = await (await fetch(url)).text(), script = /src="(\/assets\/[^"]+\.js)"/.exec(page)?.[1];
   assert.ok(script && (await fetch(url + script)).status === 200, 'the interface is there');
   assert.equal(readFileSync(join(data, 'demo-project', '.gitignore'), 'utf8').length > 0, true);
@@ -71,6 +71,8 @@ try {
   assert.match(await new Promise((done) => { let said = ''; bridge.stdout.on('data', (d) => { said += d; }).on('end', () => done(said)); }), /This run is over/);
   did('the way in for agents answers');
 
+  const hint = /^npx crewline-ai (link .*)$/m.exec(first.out)?.[1] ?? assert.fail(`The command for a new link doesn't fit how this was started:\n${first.out}`);
+  assert.ok(hint.includes(data));
   await enter((await crewline(['link', '--demo', '--data', data])).out);
   const copy = join(place, 'a copy.db');
   assert.equal((await crewline(['backup', copy, '--data', data])).code, 0);
@@ -81,7 +83,7 @@ try {
   const code = await stop(first.child, 'SIGTERM');
   if (process.platform !== 'win32') assert.equal(code, 0);
   const second = await crewline(args, /Ctrl\+C/), again = await enter(second.out);
-  assert.equal((await fetch(`${again.url}/api/me`, { headers: { cookie } })).status, 200);
+  assert.equal((await fetch(`${again.url}/api/me`, { headers })).status, 200);
   await stop(second.child, 'SIGTERM');
   did('stops, starts again and still knows who you are');
 

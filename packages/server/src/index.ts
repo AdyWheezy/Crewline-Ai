@@ -22,6 +22,8 @@ import { Store } from './store/store.ts';
 export interface RunningServer {
   /** The address people open. */
   url: string;
+  /** Where it listens on this computer. Something else when there is a proxy in front. */
+  local: string;
   services: Services;
   /** A one-time way in for the owner, or for whoever becomes the owner. */
   signInLink(): { kind: 'link' | 'setup'; url: string; secret: string };
@@ -101,7 +103,7 @@ export async function createServer(overrides: Partial<Config> = {}, options: { l
     daily.unref(); first.unref();
     undo.push(() => { clearInterval(daily); clearTimeout(first); });
 
-    return { url: front.url, services, signInLink, ready, close };
+    return { url: front.url, local: front.local, services, signInLink, ready, close };
   } catch (err) { await close(); throw err; }
 }
 

@@ -68,6 +68,30 @@ export function view(gitDir: string, folder: { top: string | null; gitDir: strin
   return { gitDir, workTree: folder.top!, index, alternates: [join(folder.commonDir, 'objects')], config: h.config };
 }
 
+/**
+ * People tell Git not to look at a file they keep their own settings in. In a copy of their index such files become ordinary
+ * ones for a moment, so that changes in them are seen like any other. `again` marks them as they were.
+ */
+export async function unmark(git: Git, at: GitOptions, paths: string[]): Promise<{ /** With the command that unmarks it for good. */ marked: Map<string, string>; again(): Promise<void> }> {
+  const wanted = new Set(paths), quiet: string[] = [], skipped: string[] = [];
+  const each = async (names: string[], ...flags: string[]): Promise<void> => { for (const flag of names.length ? flags : []) await git.run(['update-index', flag, '-z', '--stdin'], { ...at, input: `${names.join('\0')}\0` }); };
+  for (const l of split0(await git.run(['ls-files', '-v', '-z'], at))) {
+    const tag = l[0]!, path = l.slice(2);
+    if (!wanted.has(path)) continue;
+    if (tag !== tag.toUpperCase()) quiet.push(path);
+    if (tag.toUpperCase() === 'S') skipped.push(path);
+  }
+  const marked = new Map([...quiet.map((p): [string, string] => [p, 'git update-index --no-assume-unchanged']), ...skipped.map((p): [string, string] => [p, 'git update-index --no-skip-worktree'])]);
+  await each(quiet, '--no-assume-unchanged');
+  await each(skipped, '--no-skip-worktree');
+  return { marked, async again() {
+    if (!marked.size) return;
+    const left = new Set(split0(await git.run(['ls-files', '-z'], at)));
+    await each(quiet.filter((p) => left.has(p)), '--assume-unchanged');
+    await each(skipped.filter((p) => left.has(p)), '--skip-worktree');
+  } };
+}
+
 export interface LinkedWorktree { path: string; branch: string | null; gone: boolean }
 export async function worktrees(git: Git, folder: Folder): Promise<LinkedWorktree[]> {
   const out = await git.run(['worktree', 'list', '--porcelain', '-z'], { gitDir: folder.commonDir });

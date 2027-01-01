@@ -57,6 +57,11 @@ export async function lookOver(m: Mirrors, project: Pick<Project, 'id'>, base: s
   for (const [file, what] of [...secrets].slice(0, 5)) problems.push(`${file} looks like it holds ${what}. Take it out of every commit, not only the last one.`);
   if (lfs.size) problems.push(`${some([...lfs])} ${lfs.size > 1 ? 'are' : 'is'} stored with Git LFS, which Crewline can't carry over yet. Commit without it, or leave ${lfs.size > 1 ? 'them' : 'it'} out.`);
 
+  // Git keeps only a number for a repository inside another one. Without an address beside it, nobody else ever gets its files.
+  const pointers = added.filter((f) => f.to === '160000' && f.from !== '160000'), known = pointers.length ? (await m.git.raw(['config', '--null', `--blob=${head}:.gitmodules`, '--get-regexp', '^submodule\\..*\\.path$'], options)).out.split('\0').map((l) => l.slice(l.indexOf('\n') + 1)) : [];
+  const lost = pointers.filter((f) => !known.includes(f.path)).map((f) => f.path);
+  if (lost.length) problems.push(`${some(lost)} ${lost.length > 1 ? 'are repositories of their own' : 'is a repository of its own'} inside this one, so ${lost.length > 1 ? 'their' : 'its'} files aren't in the commit. Run "git rm --cached" on ${lost.length > 1 ? 'them' : 'it'}, then remove the .git folder in there, or delete it.`);
+
   const links = added.filter((f) => f.to === '120000').slice(0, 100), outside: string[] = [];
   for (const f of links) {
     const target = await m.git.run(['cat-file', 'blob', `${head}:${f.path}`], options), parts = f.path.split('/').slice(0, -1);

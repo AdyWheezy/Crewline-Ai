@@ -33,7 +33,7 @@ describe('what a person says', { concurrency: 6 }, () => {
   test('to a whole job reaches the tasks nobody is working on yet too', async () => {
     let go = false;
     const heard: string[] = [];
-    await withCrew({ crew: ['planner'], scripts: { plan: planning([{ key: 'one', risk: 'low' }, { key: 'two', risk: 'low', dependsOn: ['one'] }]), build: async (agent) => {
+    await withCrew({ crew: ['planner', 'reviewer'], scripts: { plan: planning([{ key: 'one', risk: 'low' }, { key: 'two', risk: 'low', dependsOn: ['one'] }]), build: async (agent) => {
       heard.push(agent.prompt);
       await waitUntil(agent, () => go);
       return makes({ [`${heard.length}.txt`]: 'x\n' })(agent);

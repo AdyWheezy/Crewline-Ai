@@ -23,7 +23,9 @@ export function rule(req: PermissionRequest, at: { cwd: string; access: Access }
     // Only the start of the name counts. What the agent sends along could say anything.
     case 'mcp': return /^(mcp_+)?crewline(_|\/|:|\.)/i.test(req.title) ? allow : ask('It wants to use a tool that did not come from Crewline.');
     case 'fetch': return req.url && !/^https?:/i.test(req.url) ? ask(`It wants to open ${req.url}.`) : allow;
-    default: return outside ? ask(`It wants to use ${outside}, which is outside the project.`) : allow;
+    case 'subagent': return outside ? ask(`It wants to use ${outside}, which is outside the project.`) : allow;
+    // More access than it was given, or a tool nobody here knows. Nothing can be said about it, so a person looks at what it is.
+    default: return ask('It wants something that Crewline has no rule for.');
   }
 }
 

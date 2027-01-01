@@ -87,7 +87,7 @@ const ON: { [N in CommandName]?: (input: In<N>) => unknown } = {
 /** Answers like the server would, from what is on screen. Development only. */
 export const sampleBackend: Backend = async (path, { body }) => {
   await wait(120);
-  if (path === '/api/me') { const s = app.getState(); return { member: s.me, edition: s.edition, version: s.version, demo: s.demo }; }
+  if (path === '/api/me') { const s = app.getState(); return { member: s.me, edition: s.edition, version: s.version, demo: s.demo, tryDemo: s.tryDemo }; }
   const fn = ON[path.replace('/api/', '') as CommandName] as ((i: unknown) => unknown) | undefined;
   if (!fn) throw new ApiError('refused', "The preview can't do that. It works with a server.");
   return structuredClone(fn(body));

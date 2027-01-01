@@ -13,7 +13,7 @@ const save = (at: string, t: Tree): void => { rmSync(at, { recursive: true, forc
  * Git in memory, whole files only, for tests that are about something else. Starting git some sixty times per
  * scenario is most of what such a test would otherwise wait for. Merging, crashes and restarts are tested on real git.
  */
-export function smallGit(dir: string, files: Tree): GitService & { file(f: string): string | null; person(files: Tree): void; merges(): number; tree(sha: string): string } {
+export function smallGit(dir: string, files: Tree): GitService & { main(f: string): string | null; person(files: Tree): void; merges(): number; tree(sha: string): string } {
   const commits = new Map<string, { tree: Tree; parents: string[] }>(), saved = new Map<string, Tree>();
   const add = (tree: Tree, parents: string[], note: string): string => { const sha = hash(JSON.stringify(tree), ...parents, note); commits.set(sha, { tree, parents }); return sha; };
   let main = add(files, [], 'First'), n = 0;
@@ -35,7 +35,7 @@ export function smallGit(dir: string, files: Tree): GitService & { file(f: strin
     person: (f) => { main = add({ ...at(main).tree, ...f }, [main], 'By hand'); },
     merges: () => { const seen = new Set<string>(), walk = (sha: string): void => { if (!seen.has(sha)) { seen.add(sha); at(sha).parents.forEach(walk); } }; walk(main); return [...seen].filter((sha) => at(sha).parents.length > 1).length; },
     tree: (sha) => treeOf(at(sha).tree),
-    file: (f) => at(main).tree[f]?.trim() ?? null,
+    main: (f) => at(main).tree[f]?.trim() ?? null,
     inspect: no, folders: no, pushBranch: no, sync: async () => main,
     async createWorktree(_p, { attemptId, branch, from }) { const path = join(dir, 'work', attemptId); save(path, at(from).tree); return { path, branch, baseSha: from }; },
     async checkout(_p, sha, label) { const path = join(dir, 'looks', `${label}-${n++}`); save(path, at(sha).tree); return { path, dispose: async () => rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) }; },
@@ -46,8 +46,11 @@ export function smallGit(dir: string, files: Tree): GitService & { file(f: strin
       return { baseSha, headSha, treeSha: treeOf(tree), commits: 1, added: list.length, removed: 0, files: list, problems: list.length ? [] : ['Nothing has been committed yet.'] };
     },
     async diff(_p, from, to) { return { files: listed(at(from).tree, at(to).tree).map((f) => ({ ...f, patch: '', binary: false, generated: false })) as never, truncated: false }; },
+    file: async (_p, sha, path) => at(sha).tree[path] ?? null,
+    async overlay(_p, base, from, paths) { const t = { ...at(base).tree }; for (const f of paths) if (at(from).tree[f] !== undefined) t[f] = at(from).tree[f]!; return add(t, [base], 'Only the new tests'); },
     async combine(_p, head) { return has(main, head) ? { ok: true, sha: main, treeSha: treeOf(at(main).tree), base: main } : merge(at(at(head).parents[0]!).tree, at(head).tree, main, [main, head]); },
     async push(_p, sha, _b, expected) { if (main !== expected) return { ok: false, reason: 'moved', detail: '' }; main = sha; return { ok: true }; },
+    settle: async () => {}, unlock: async () => {},
     contains: async (_p, _b, sha) => commits.has(sha) && has(main, sha),
     async revertCommit(_p, sha) { return merge(at(sha).tree, at(at(sha).parents[0]!).tree, main, [main]); },
     async removeWorktree(_p, path) { rmSync(path, { recursive: true, force: true }); }, prune: async () => 0,

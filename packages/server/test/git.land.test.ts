@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { after, describe, test } from 'node:test';
 import type { Project } from '@crewline/protocol';
 import { commit, existsSync, join, kit, local, put, read, repo, sh, tipOf, work } from './gitKit.ts';
@@ -18,6 +18,17 @@ async function ready(p: Project, id: string, files: Record<string, string>): Pro
   assert.ok(c.ok);
   return { sha: c.sha, base: c.base, head, push: () => k.git.push(p, c.sha, p.defaultBranch, c.base) };
 }
+test('the new tests of some work are put on the code as it was, and nothing else', async () => {
+  const at = await repo(k, 'overlay', { 'a.txt': 'one\n', 'test/old.js': 'old\n' }), p = local(at), base = await k.git.sync(p);
+  const w = await work(k, p, 'att_1', { 'a.txt': 'two\n', 'b.txt': 'b\n', 'test/old.js': 'changed\n', 'test/é new.js': 'new\n' });
+  const s = await k.git.submit(p, w.path, w.base), made = await k.git.overlay(p, base, s.headSha, ['test/old.js', 'test/é new.js', 'test/gone.js']);
+  assert.deepEqual((await k.git.diff(p, base, made)).files.map((f) => [f.path, f.change]), [['test/old.js', 'modified'], ['test/é new.js', 'added']]);
+  const files = await Promise.all(['a.txt', 'b.txt', 'test/old.js', 'test/é new.js', 'gone', 'test'].map((f) => k.git.file(p, made, f)));
+  assert.deepEqual(files, ['one\n', null, 'changed\n', 'new\n', null, null]);
+  await assert.rejects(k.git.file(p, 'main', 'a.txt'));
+  assert.equal(await tip(at), base, 'their own folder is left alone');
+});
+
 const tip = (at: string, ref = 'main'): Promise<string> => tipOf(k, at, ref);
 
 describe('merging into the person\'s own folder', { concurrency: true }, () => {
@@ -61,6 +72,22 @@ describe('merging into the person\'s own folder', { concurrency: true }, () => {
     mkdirSync(join(at, 'fresh.txt')); put(at, { 'fresh.txt/keep': 'mine\n' }); await refused(/^fresh\.txt\/keep in/); rmSync(join(at, 'fresh.txt'), { recursive: true });
     assert.deepEqual(await k.git.push(p, c.sha, 'main', c.base), { ok: true });
     assert.equal(await sh(k, at, 'status', '--porcelain'), '');
+  });
+
+  test('changes that Git was told to leave alone are theirs too, and they hear which', async () => {
+    for (const mark of ['assume-unchanged', 'skip-worktree']) {
+      const at = await repo(k, mark, { 'config.js': 'one\n', 'same.js': 'one\n', 'a.txt': 'x\n' }), p = local(at), r = await ready(p, 'att_1', { 'config.js': 'two\n', 'same.js': 'two\n' });
+      await sh(k, at, 'update-index', `--${mark}`, 'config.js', 'same.js'); put(at, { 'config.js': 'my own settings\n' });
+      const no = await r.push();
+      assert.ok(!no.ok); assert.equal(no.reason, 'dirty', no.detail); assert.match(no.detail, /^You have changes in config\.js that this merge also changes\. Git was told to ignore changes in config\.js/);
+      await sh(k, at, ...(/Run "git (.*?)"/.exec(no.detail)![1]!.split(' '))); assert.equal(await sh(k, at, 'status', '--porcelain'), ' M config.js', 'the command it gives works');
+      await sh(k, at, 'update-index', `--${mark}`, 'config.js');
+      assert.deepEqual([read(at, 'config.js'), await tip(at)], ['my own settings\n', r.base]);
+      put(at, { 'config.js': 'one\n' });
+      assert.deepEqual(await r.push(), { ok: true });
+      assert.deepEqual([read(at, 'config.js'), read(at, 'same.js'), await sh(k, at, 'status', '--porcelain')], ['two\n', 'two\n', '']);
+      assert.deepEqual((await sh(k, at, 'ls-files', '-v')).split('\n').map((l) => l[0]), mark === 'skip-worktree' ? ['H', 'S', 'S'] : ['H', 'h', 'h'], 'and the files stay marked');
+    }
   });
 
   test('another branch open: only the reference moves', async () => {
@@ -131,6 +158,9 @@ describe('merging into the person\'s own folder', { concurrency: true }, () => {
 
   test('a file another program holds open: everything is put back', async () => {
     const at = await repo(k, 'held', { 'a.txt': 'one\n', 'sub/z.txt': 'z\n' }), p = local(at), r = await ready(p, 'att_1', { 'a.txt': 'two\n', 'b.txt': 'b\n', 'sub/z.txt': 'zz\n' });
+    // Old enough for git to trust without reading it, so it is writing that fails.
+    for (const f of ['a.txt', 'sub/z.txt']) utimesSync(join(at, f), 1e9, 1e9);
+    await sh(k, at, 'update-index', '--refresh');
     let free: () => Promise<void> = async () => {};
     if (process.platform === 'win32') {
       const child = spawn('powershell.exe', ['-NoProfile', '-Command', `$f=[IO.File]::Open($env:HELD,'Open','Read','None'); 'held'; [Console]::In.ReadLine() | Out-Null; $f.Close()`], { env: { ...process.env, HELD: join(at, 'sub', 'z.txt') }, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
@@ -138,7 +168,7 @@ describe('merging into the person\'s own folder', { concurrency: true }, () => {
       free = () => new Promise((done) => { child.on('close', () => done()); child.stdin.end('\n'); });
     } else { chmodSync(join(at, 'sub'), 0o555); free = async () => chmodSync(join(at, 'sub'), 0o755); if (process.getuid?.() === 0) { await free(); return; } }
     const got = await r.push().finally(free);
-    assert.ok(!got.ok); assert.equal(got.reason, 'dirty');
+    assert.ok(!got.ok); assert.equal(got.reason, 'busy'); assert.match(got.detail, /couldn't be updated/);
     assert.deepEqual([await tip(at), read(at, 'a.txt'), read(at, 'sub/z.txt'), existsSync(join(at, 'b.txt')), await sh(k, at, 'status', '--porcelain')], [r.base, 'one\n', 'z\n', false, '']);
     assert.deepEqual(await r.push(), { ok: true });
     assert.equal(await sh(k, at, 'status', '--porcelain'), '');

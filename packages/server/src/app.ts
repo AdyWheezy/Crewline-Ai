@@ -1,15 +1,17 @@
 import type { HttpBindings } from '@hono/node-server';
-import type { AuthStep, AuthSteps, Edition, Me, Member, Role } from '@crewline/protocol';
+import { RANK, type AuthStep, type AuthSteps, type Edition, type Me, type Member } from '@crewline/protocol';
 import { COMMANDS, TEAM_COMMANDS, type CommandName } from '@crewline/protocol/commands';
 import { Hono } from 'hono';
 import { STEP_INPUT, type Accounts } from './auth/accounts.ts';
 import type { Session } from './auth/sessions.ts';
+import { commandFor } from './cli/program.ts';
+import { NEEDS } from './commands/shared.ts';
 import { answerFor, refuse } from './http/answers.ts';
 import { attachment } from './http/attachments.ts';
 import { readBody } from './http/body.ts';
 import { readCookie, sessionCookie } from './http/cookie.ts';
 import { HEADERS, isLoopback, type Gate } from './http/gate.ts';
-import { KEYED, PAGE_KEY, type Pass } from './http/pass.ts';
+import { PAGE_KEY, type Pass } from './http/pass.ts';
 import type { Site } from './http/site.ts';
 import type { Handlers, Services } from './ports.ts';
 
@@ -20,8 +22,6 @@ export interface AppParts {
 }
 type Env = { Bindings: HttpBindings };
 
-const RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2, owner: 3 };
-const NEEDS: Record<Role, string> = { viewer: 'Sign in first.', member: 'You can look, but not change anything here.', admin: 'Only an admin can do that.', owner: 'Only the owner can do that.' };
 const WITH_FILES: readonly CommandName[] = ['job.create', 'job.say'];
 const SMALL = 1024 * 1024, LARGE = 48 * 1024 * 1024, AGENT = 2 * 1024 * 1024;
 /** The demo has scripted agents and one sample project, and touches nothing else. */
@@ -32,10 +32,12 @@ const plain = (address = ''): string => address.replace(/^::ffff:/i, '');
 
 export function createApp({ services, accounts, handlers, gate, pass, site, agentDoor }: AppParts): Hono<Env> {
   const { config, log } = services, app = new Hono<Env>(), { cookie } = pass;
-  const me = (member: Member): Me => ({ member, edition: config.edition, version: config.version, demo: config.demo });
+  const me = (member: Member): Me => ({ member, edition: config.edition, version: config.version, demo: config.demo, tryDemo: `${config.program ?? 'crewline'} demo` });
+  // Strangers who can reach the sign-in screen don't need to know where the data is.
+  const getLink = commandFor(config, 'link', isLoopback(config.host) && !config.origins.length);
   const secretIn = (request: Request): string | undefined => readCookie(request.headers.get('cookie'), cookie);
   const session = (request: Request): Session | null => { const secret = secretIn(request); return pass.fits(secret, request.headers.get(PAGE_KEY)) ? accounts.sessions.find(secret) : null; };
-  const signedOut = (edition: Edition = config.edition): Response => refuse(401, 'signed-out', 'Sign in first.', { next: accounts.next(), edition });
+  const signedOut = (edition: Edition = config.edition): Response => { const next = accounts.next(); return refuse(401, 'signed-out', 'Sign in first.', { next, edition, ...(next === 'setup' ? {} : { getLink }) }); };
   const address = (env: HttpBindings, request: Request): string =>
     (config.trustProxy ? request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim() : undefined) || env.incoming.socket.remoteAddress || 'unknown';
 
@@ -104,13 +106,13 @@ export function createApp({ services, accounts, handlers, gate, pass, site, agen
     if (body instanceof Response) return body;
     const parsed = check<unknown>(STEP_INPUT[step], body.value);
     if (parsed instanceof Response) return parsed;
-    const from = address(c.env, request), secure = gate.secure(c.env.incoming.headers.origin), had = session(request), keyed = request.headers.has(PAGE_KEY);
+    const from = address(c.env, request), secure = gate.secure(c.env.incoming.headers.origin), had = session(request);
     const said = parsed.input as AuthSteps[AuthStep], input = <K extends AuthStep>(_step: K) => said as AuthSteps[K];
     const enter = (member: Member, byLink = false): Response => {
       if (had) accounts.sessions.end(had.hash);
-      const secret = accounts.sessions.create(member.id, keyed ? KEYED : '');
+      const secret = accounts.sessions.create(member.id);
       if (byLink) accounts.markLinkSession(accounts.sessions.find(secret)!.hash);
-      return Response.json(me(member), { headers: { 'set-cookie': sessionCookie(cookie, secret, secure), ...(keyed ? { [PAGE_KEY]: pass.keyFor(secret) } : {}) } });
+      return Response.json(me(member), { headers: { 'set-cookie': sessionCookie(cookie, secret, secure), [PAGE_KEY]: pass.keyFor(secret) } });
     };
     switch (step) {
       case 'link': return enter(accounts.link(input(step), from), true);

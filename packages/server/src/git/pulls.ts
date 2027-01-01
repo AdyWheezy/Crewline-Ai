@@ -17,7 +17,7 @@ export function createPulls(o: PullsOptions): PullRequests {
   }
   async function need(project: Project): Promise<Place> {
     const found = await place(project);
-    if (!found) throw new Refused(409, `${project.name} can't use pull requests yet. It needs a GitHub address, and a GitHub token under Connections.`);
+    if (!found) throw new Refused(409, `${project.name} can't use pull requests yet. It needs a GitHub address, and a GitHub token under Keys.`);
     return found;
   }
 
@@ -33,27 +33,27 @@ export function createPulls(o: PullsOptions): PullRequests {
     const limited = res.status === 429 || res.headers.get('x-ratelimit-remaining') === '0';
     o.log('warn', 'The host refused a request', { host: at.host, status: res.status, message: data?.message?.slice(0, 200) });
     throw new Refused(409, limited ? `${at.host} is asking Crewline to slow down. Try again in a few minutes.`
-      : res.status === 401 ? `${at.host} didn't accept the token. Add a new one under Connections.`
+      : res.status === 401 ? `${at.host} didn't accept the token. Add a new one under Keys.`
       : res.status === 403 || res.status === 404 ? `The token can't see ${at.slug} on ${at.host}, or isn't allowed to use pull requests there.`
       : `${at.host} had a problem (${res.status}). Try again in a moment.`);
   }
 
   /** The marker is what makes this safe to repeat: a request opened just before a crash is found again, not opened twice. */
-  async function find(at: Place, branch: string, marker: string): Promise<Pull | null> {
+  async function find(at: Place, branch: string, into: string, marker: string): Promise<Pull | null> {
     const owner = at.slug.split('/')[0]!, ours = (list: Pull[]) => list.find((p) => (p.state === 'open' || p.merged_at) && p.body?.includes(marker)) ?? null;
     const here = (await call<Pull[]>(at, 'GET', `/pulls?state=all&per_page=100&head=${encodeURIComponent(`${owner}:${branch}`)}`)).data;
-    return ours(here) ?? here.find((p) => p.state === 'open' && p.head.ref === branch) ?? ours((await call<Pull[]>(at, 'GET', '/pulls?state=all&sort=created&direction=desc&per_page=100')).data);
+    return ours(here) ?? here.find((p) => p.state === 'open' && p.head.ref === branch && p.base.ref === into) ?? ours((await call<Pull[]>(at, 'GET', '/pulls?state=all&sort=created&direction=desc&per_page=100')).data);
   }
 
   return {
     async available(project) { return (await place(project).catch(() => null)) !== null; },
 
-    async open(project, branch, title, body, marker) {
-      const at = await need(project), had = await find(at, branch, marker);
+    async open(project, branch, into, title, body, marker) {
+      const at = await need(project), had = await find(at, branch, into, marker);
       if (had) return { url: had.html_url, number: had.number };
-      const made = await call<Pull & { message?: string; errors?: { message?: string }[] }>(at, 'POST', '/pulls', { title: title.slice(0, 250), head: branch, base: project.defaultBranch, body: body.includes(marker) ? body : `${body}\n\n${marker}`, maintainer_can_modify: true });
+      const made = await call<Pull & { message?: string; errors?: { message?: string }[] }>(at, 'POST', '/pulls', { title: title.slice(0, 250), head: branch, base: into, body: body.includes(marker) ? body : `${body}\n\n${marker}`, maintainer_can_modify: true });
       if (made.status !== 422) return { url: made.data.html_url, number: made.data.number };
-      const now = await find(at, branch, marker);
+      const now = await find(at, branch, into, marker);
       if (now) return { url: now.html_url, number: now.number };
       const why = made.data.errors?.map((e) => e.message).filter(Boolean).join(' ') || made.data.message || 'it gave no reason';
       throw new Refused(409, `${at.host} wouldn't open the pull request: ${why.slice(0, 300)}`);

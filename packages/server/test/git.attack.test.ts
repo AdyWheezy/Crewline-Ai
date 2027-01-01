@@ -48,7 +48,7 @@ describe('hostile repositories', { concurrency: 5 }, () => {
     quiet(mark, 'the work in between');
     // The work brings a filter into play. Git would run it while updating files, so the files are left alone.
     const refused = await k.git.push(evil, c.sha, 'main', c.base);
-    assert.ok(!refused.ok); assert.equal(refused.reason, 'dirty'); assert.match(refused.detail, /need a Git filter/);
+    assert.ok(!refused.ok); assert.equal(refused.reason, 'rejected'); assert.match(refused.detail, /need a Git filter/);
     writeFileSync(join(at, '.git', 'HEAD'), 'ref: refs/heads/elsewhere\n');
     assert.deepEqual(await k.git.push(evil, c.sha, 'main', c.base), { ok: true });
     quiet(mark, 'moving the branch');

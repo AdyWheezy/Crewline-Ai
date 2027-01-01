@@ -11,7 +11,7 @@ import { leaveNow } from '../../state/boot.ts';
 import { useApp, useAsk } from '../../state/hooks.ts';
 import { setPrefs } from '../../state/prefs.ts';
 import { crew, engineName, projects } from '../../state/select.ts';
-import { JOB_FACE, jobFace, jobKey } from '../../state/say.ts';
+import { faceWord, jobFace, jobKey } from '../../state/say.ts';
 import { ui, useCan } from '../../state/ui.ts';
 import { Kbd } from '../../ui/Kbd.tsx';
 import { focusAsk } from '../ask/focus.ts';
@@ -82,7 +82,7 @@ function useItems(q: string): Item[] {
   return useMemo(() => {
     const at = (j: { updatedAt: string; doneAt: string | null }): string => j.doneAt ?? j.updatedAt;
     const jobs = Object.values(data.job).sort((a, b) => (at(a) < at(b) ? 1 : -1));
-    const asJob = (j: (typeof jobs)[number]): Item => ({ id: j.id, group: 'Jobs', text: j.title, hint: `${jobKey(data, j)}, ${JOB_FACE[jobFace(data, j)].toLowerCase()}`, run: () => go(to.job(j.id)) });
+    const asJob = (j: (typeof jobs)[number]): Item => ({ id: j.id, group: 'Jobs', text: j.title, hint: `${jobKey(data, j)}, ${faceWord(jobFace(data, j), member).toLowerCase()}`, run: () => go(to.job(j.id)) });
     if (!q.trim()) return [...jobs.filter((j) => j.state !== 'done' && j.state !== 'dropped').slice(0, 5).map((j) => ({ ...asJob(j), group: 'Open jobs' })), ...actions.filter((a) => a.group === 'Do' && !a.id.startsWith('theme') && a.id !== 'out'), ...actions.filter((a) => a.group === 'Go to')];
     const hits = best(q, jobs, (j) => `${j.title} ${jobKey(data, j)}`, 8).map(asJob), shown = new Set(hits.map((h) => h.id));
     const places: Item[] = [
@@ -93,6 +93,6 @@ function useItems(q: string): Item[] {
       .map((h): Item => ({ id: `hit-${h.id}`, group: 'Found inside jobs', text: plainSnippet(h.snippet) || h.title, hint: h.title, run: () => go(to.job(h.jobId!, h.kind === 'message' ? 'talk' : null)) }));
     const act = best(q, actions, (a) => `${a.text} ${a.also ?? ''}`, 6).sort((a, b) => a.group.localeCompare(b.group));
     return [...hits, ...best(q, places, (p) => p.text, 5).sort((a, b) => b.group.localeCompare(a.group)), ...act, ...said];
-  }, [q, data, actions, found.data, go]);
+  }, [q, data, actions, found.data, go, member]);
 }
 const plainSnippet = (s: string): string => s.replace(/<\/?(mark|b)>/g, '').replace(/\s+/g, ' ').trim();

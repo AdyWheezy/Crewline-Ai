@@ -3,7 +3,7 @@ import { connect, createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
+import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { isolationProblem } from './launch/isolation.ts';
 import type { Config } from './ports.ts';
 
@@ -11,7 +11,7 @@ import type { Config } from './ports.ts';
 export class ConfigError extends Error { constructor(message: string) { super(message); this.name = 'ConfigError'; } }
 
 export interface LoadedConfig extends Config {
-  /** Somebody chose this port, so moving to another one would only confuse them. */
+  /** Somebody chose this port, or named the address people use and a proxy behind it expects Crewline here. So it never moves to another one. */
   portChosen: boolean;
 }
 export interface ConfigSource {
@@ -23,29 +23,33 @@ export interface ConfigSource {
 }
 
 export const DEFAULT_PORT = 4747;
-const FLAGS = {
+export const FLAGS = {
   port: { type: 'string' }, host: { type: 'string' }, data: { type: 'string' }, origin: { type: 'string', multiple: true },
   isolation: { type: 'string' }, team: { type: 'boolean' }, demo: { type: 'boolean' }, 'trust-proxy': { type: 'boolean' }, 'demo-speed': { type: 'string' },
 } as const;
 
+/** What each option of type string needs, for when it is left out. */
+const EXAMPLE: Record<string, string> = { port: '5000', host: '0.0.0.0', data: 'my-folder', origin: 'https://crewline.example.com', isolation: 'local', 'demo-speed': '4', speed: '4' };
+export type Options = NonNullable<ParseArgsConfig['options']>;
+
 /** Flags win over CREWLINE_* names, which win over the defaults. Reads nothing else and writes nothing. */
 export function loadConfig({ argv = [], env = process.env, overrides = {} }: ConfigSource = {}): LoadedConfig {
-  const { flags, words } = readFlags(argv);
+  const { values: flags, positionals: words } = readOptions(argv, FLAGS);
   const from = (name: string): string | undefined => env[`CREWLINE_${name}`]?.trim() || undefined;
   const demo = overrides.demo ?? (flags.demo || words[0] === 'demo' || yes('CREWLINE_DEMO', from('DEMO')));
   const port = flags.port ?? from('PORT');
   const isolation = overrides.isolation ?? oneOf('The isolation setting', flags.isolation ?? from('ISOLATION') ?? 'local', ['local', 'user', 'container']);
   const problem = isolationProblem(isolation);
   if (problem) throw new ConfigError(problem);
-  const here = dirname(fileURLToPath(import.meta.url));
+  const here = dirname(fileURLToPath(import.meta.url)), origins = (flags.origin ?? from('ORIGINS')?.split(',') ?? []).map((o) => o.trim()).filter(Boolean).map(origin);
   return {
     edition: flags.team ? 'team' : oneOf('CREWLINE_EDITION', from('EDITION') ?? 'solo', ['solo', 'team']),
     version: readVersion(here), demo,
     dataDir: dataDir(flags.data, from('DATA_DIR'), demo),
     host: flags.host ?? from('HOST') ?? '127.0.0.1',
     port: port === undefined ? DEFAULT_PORT : number('The port', port, 0, 65_535, true),
-    portChosen: port !== undefined || overrides.port !== undefined,
-    origins: (flags.origin ?? from('ORIGINS')?.split(',') ?? []).map((o) => o.trim()).filter(Boolean).map(origin),
+    portChosen: port !== undefined || overrides.port !== undefined || origins.length > 0,
+    origins,
     trustProxy: flags['trust-proxy'] ?? yes('CREWLINE_TRUST_PROXY', from('TRUST_PROXY')),
     webDir: findWeb(here, from('WEB_DIR')),
     demoSpeed: number('The demo speed', flags['demo-speed'] ?? from('DEMO_SPEED') ?? '1', 0.01, 1000),
@@ -65,10 +69,11 @@ export function prepareDataDir(config: Pick<Config, 'dataDir' | 'isolation'>, di
 }
 
 /** The configured port, or the next free one when nobody chose it. */
-export async function freePort(config: Pick<LoadedConfig, 'host' | 'port'> & { portChosen?: boolean }): Promise<number> {
+export async function freePort(config: Pick<LoadedConfig, 'host' | 'port'> & { portChosen?: boolean; origins?: string[] }): Promise<number> {
   if (config.port === 0) return 0;
   const last = config.portChosen ? config.port : Math.min(65_535, config.port + 30);
   for (let port = config.port; port <= last; port++) if (await isFree(config.host, port)) return port;
+  if (config.origins?.length) throw new ConfigError(`Port ${config.port} is already in use, and ${config.origins[0]} leads to it. Stop what uses it, or choose another with --port and change your proxy to match.`);
   throw new ConfigError(config.portChosen ? `Port ${config.port} is already in use. Choose another with --port, or leave it out and Crewline will find one.`
     : `Ports ${config.port} to ${last} are all in use. Choose another with --port.`);
 }
@@ -94,13 +99,12 @@ function answers(port: number): Promise<boolean> {
   });
 }
 
-function readFlags(argv: readonly string[]) {
-  try {
-    const { values, positionals } = parseArgs({ args: [...argv], options: FLAGS, allowPositionals: true, strict: true });
-    return { flags: values, words: positionals };
-  } catch (err) {
-    const { code, message } = err as Error & { code?: string };
-    if (code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') throw new ConfigError(`Crewline doesn't know the option ${message.match(/'(-[^' ]*)/)?.[1] ?? 'you gave'}. It knows ${Object.keys(FLAGS).map((f) => `--${f}`).join(', ')}.`);
+/** Reads a command line, and says plainly what is wrong with it. */
+export function readOptions<O extends Options>(argv: readonly string[], options: O) {
+  try { return parseArgs({ args: [...argv], options, allowPositionals: true, strict: true, tokens: true }); } catch (err) {
+    const { code, message } = err as Error & { code?: string }, given = message.match(/'(?:-\w, )?(--?[^' =]*)/)?.[1] ?? 'you gave', name = given.replace(/^-+/, '');
+    if (code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') throw new ConfigError(`Crewline doesn't know the option ${given}. It knows ${Object.keys(options).map((f) => `--${f}`).join(', ')}.`);
+    if (Object.hasOwn(options, name)) throw new ConfigError(options[name]!.type === 'string' ? `${given} needs a value, for example ${given} ${EXAMPLE[name]}.` : `${given} doesn't take a value.`);
     throw new ConfigError(message.split('\n')[0]!);
   }
 }
@@ -109,8 +113,9 @@ function readFlags(argv: readonly string[]) {
 function dataDir(flag: string | undefined, env: string | undefined, demo: boolean): string {
   if (flag) return full(flag);
   if (env) return demo ? join(full(env), 'demo') : full(env);
-  return join(homedir(), demo ? '.crewline-demo' : '.crewline');
+  return usualFolder(demo);
 }
+export const usualFolder = (demo: boolean): string => join(homedir(), demo ? '.crewline-demo' : '.crewline');
 const full = (path: string): string => {
   const at = path === '~' || /^~[\\/]/.test(path) ? join(homedir(), path.slice(1)) : path;
   return isAbsolute(at) ? resolve(at) : resolve(process.cwd(), at);

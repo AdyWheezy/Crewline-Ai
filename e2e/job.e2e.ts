@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { askBox, bar, decide, expect, expectAllMerged, HEADLINE, test, TITLE } from './crewline.ts';
+import { askBox, bar, decide, expect, expectAllMerged, HEADLINE, test, TITLE, WORK } from './crewline.ts';
 
 /** What is on the main branch in the end, asked of git and not of the page. */
 function onMain(crewline: { git(...args: string[]): string }): void {
@@ -21,7 +21,7 @@ test('a whole job with the mouse', async ({ page, crewline }) => {
   await decide(page, 'Start');
 
   // The first task is small and proved, so it merges by itself. The third asks something.
-  await bar(page).getByRole('button', { name: /^In words/ }).click();
+  await bar(page).getByRole('button', { name: /^In words/ }).click(WORK);
   await review(page);
   await expect(page.getByRole('region', { name: 'What you asked for' }).getByText('Shown', { exact: true }).first()).toBeVisible();
 
@@ -52,7 +52,7 @@ test('a whole job with only the keyboard', async ({ page, crewline }) => {
   await tabTo(page, /^Start$/);
   await decide(page, 'Start', () => keys.press('Enter'));
 
-  await expect(bar(page).getByRole('button', { name: /^In words/ })).toBeVisible();
+  await expect(bar(page).getByRole('button', { name: /^In words/ })).toBeVisible(WORK);
   await tabTo(page, /^In words/);
   await keys.press('Enter');
 
@@ -61,11 +61,11 @@ test('a whole job with only the keyboard', async ({ page, crewline }) => {
       await keys.press('n');
       await keys.press('m');
       await expect(bar(page).getByRole('button', { name: 'Merge', exact: true })).toBeFocused({ timeout: 3000 });
-    }).toPass({ timeout: 60_000 });
+    }).toPass(WORK);
     await decide(page, 'Merge', () => keys.press('Enter'));
   }
   await keys.press('2');
-  await expect(page.getByRole('region', { name: 'Tasks' }).getByRole('button', { name: 'Merged', exact: true })).toHaveCount(3);
+  await expect(page.getByRole('region', { name: 'Tasks' }).getByRole('button', { name: 'Merged', exact: true })).toHaveCount(3, WORK);
   onMain(crewline);
 });
 
@@ -82,7 +82,7 @@ test('a reload and a dead server in the middle lose nothing', async ({ page, cre
   await crewline.again();
 
   // The same page, without a reload or a new sign-in.
-  await bar(page).getByRole('button', { name: /^In words/ }).click();
+  await bar(page).getByRole('button', { name: /^In words/ }).click(WORK);
   for (let left = 2; left > 0; left--) { await review(page); await decide(page, 'Merge'); }
   await expectAllMerged(page, 3);
   onMain(crewline);
@@ -94,7 +94,7 @@ async function review(page: Page): Promise<void> {
   await expect(async () => {
     if (!(await ready.count()) && (await another.count())) await another.first().click({ timeout: 1000 });
     await expect(ready).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 60_000 });
+  }).toPass(WORK);
   if ((await ready.innerText()) === 'Review it') await ready.click();
   await expect(bar(page).getByRole('button', { name: 'Merge', exact: true })).toBeEnabled();
 }

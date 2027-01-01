@@ -16,12 +16,11 @@ const folder = (): string => mkdtempSync(join(tmpdir(), 'crewline-security-'));
 test('a cookie another port got to see opens nothing without the key our page keeps', async () => {
   const s = await open();
   try {
-    const { secret } = s.front.accounts.signInLink(s.front.accounts.ensureOwner().id), came = await s.post('/auth/link', { secret }, undefined, { [PAGE_KEY]: 'new' });
+    const { secret } = s.front.accounts.signInLink(s.front.accounts.ensureOwner().id), came = await s.post('/auth/link', { secret });
     const cookie = came.headers['set-cookie']!.split(';')[0]!, key = came.headers[PAGE_KEY]!;
     const me = (sent: string, k: string) => s.send('GET', '/api/me', { headers: { cookie: sent, [PAGE_KEY]: k } }), stolen = s.live(cookie, { origin: s.url }, '');
     assert.equal((await me(cookie, key)).status, 200);
     for (const k of ['', 'new', 'x'.repeat(key.length), `${key}x`, 'é'.repeat(key.length)]) assert.equal((await me(cookie, encodeURIComponent(k))).status, 401, k);
-    assert.equal((await me(cookie.replace('=k.', '='), '')).status, 401, 'nor by saying it never had a key');
     assert.equal((await s.post('/auth/sign-out', { everywhere: true }, cookie, { [PAGE_KEY]: '' })).status, 200);
     assert.equal((await me(cookie, key)).status, 200, 'and it cannot sign anybody out');
     assert.equal(await stolen.status, 401);
@@ -29,12 +28,14 @@ test('a cookie another port got to see opens nothing without the key our page ke
   } finally { await s.close(); }
 });
 
-test('a client that asks for no key still gets in, and the key is only given to one that asks', async () => {
+test('everybody who signs in gets a key, and no way in works without it', async () => {
   const s = await open();
   try {
-    const { secret } = s.front.accounts.signInLink(s.front.accounts.ensureOwner().id), came = await s.post('/auth/link', { secret });
-    assert.equal(came.headers[PAGE_KEY], undefined);
-    assert.equal((await s.send('GET', '/api/me', { headers: { cookie: came.headers['set-cookie']!.split(';')[0]!, [PAGE_KEY]: '' } })).status, 200);
+    const came = await s.post('/auth/link', { secret: s.front.accounts.signInLink(s.front.accounts.ensureOwner().id).secret }), cookie = came.headers['set-cookie']!.split(';')[0]!;
+    assert.ok(came.headers[PAGE_KEY]!.length > 40);
+    assert.equal((await s.send('GET', '/api/me', { headers: { cookie, [PAGE_KEY]: '' } })).status, 401);
+    assert.equal((await s.post('/api/me.update', { name: 'x' }, cookie, { [PAGE_KEY]: '' })).status, 401);
+    assert.equal(await s.live(cookie, { origin: s.url }, '').status, 401);
   } finally { await s.close(); }
 });
 

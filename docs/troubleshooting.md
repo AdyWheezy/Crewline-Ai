@@ -6,9 +6,11 @@ Start with this. It checks Node, Git, the data folder and your engines, and says
 crewline doctor
 ```
 
+Without the installed command, write `npm start -- doctor` in Crewline's folder.
+
 ## Starting
 
-**It says the port is in use.** Something else uses the one you chose. Give another with `--port`, or leave the flag out and Crewline finds a free one.
+**It says the port is in use.** Something else uses the one you chose. Give another with `--port`, or leave the flag out and Crewline finds a free one. With `--origin` it doesn't look for another, because your proxy leads to this one.
 
 **It says Crewline is already running.** That is the address of the one that runs, with a new sign-in link. To run a second one, give it its own `--data` folder.
 
@@ -18,7 +20,9 @@ crewline doctor
 
 ## Signing in
 
-**The link doesn't work any more.** Each link works once, for a short time. Get another with `crewline link`. With your own data folder, add the same `--data`. For the demo, add `--demo`.
+**The link doesn't work any more.** Each link works once, for a short time. Get another with `crewline link`. With your own data folder, add the same `--data`. For the demo, add `--demo`. Where Crewline runs, it printed the whole command when it started.
+
+**I have to sign in again.** Your browser keeps a sign-in for one exact address. `localhost` and `127.0.0.1` are two, and so are two ports. Open the one Crewline printed, or use a new link.
 
 **"This address isn't one Crewline knows."** You opened it by a name it wasn't told about. Start it with `--origin` and the exact address in your browser, with `https://` and any port.
 
@@ -43,6 +47,8 @@ crewline doctor
 **Nothing merges by itself.** Every merge waits while no required check is approved. Otherwise, the job says why it waits. [Check with me on](jobs.md#check-with-me-on) has the rules.
 
 **It says my changes are in the way.** You have unsaved changes in files the merge would touch. Commit them or put them aside, then try again.
+
+**It says my folder is in use.** Another program is using Git there, or stopped halfway and left a lock. The message names the file. Close editors and terminals that are busy with Git in that folder. If none are, delete the file and try again. Locks that Crewline left itself, after a crash or a power cut, it removes by itself.
 
 **It can't push.** For GitHub, the token needs to read and write Contents, and Pull requests if you use those. Rules that protect the branch can also refuse a push. Use pull requests for such a project.
 

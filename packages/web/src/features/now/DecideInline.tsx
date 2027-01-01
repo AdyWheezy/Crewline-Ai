@@ -3,6 +3,7 @@ import { Link } from 'wouter';
 import { to } from '../../routes.ts';
 import { act } from '../../state/act.ts';
 import { useApp } from '../../state/hooks.ts';
+import { useWhyNot } from '../../state/ui.ts';
 import { Button } from '../../ui/Button.tsx';
 import { CodeBlock } from '../../ui/CodeBlock.tsx';
 import { Menu, MenuItem } from '../../ui/Menu.tsx';
@@ -14,7 +15,7 @@ import { setAside } from './DecisionRow.tsx';
 export function DecideInline({ id, onClose }: { id: string; onClose?: () => void }) {
   const d = useApp((s) => s.data.decision[id]), agent = useApp((s) => (d?.runId ? s.data.run[d.runId]?.agentName : undefined));
   const [text, setText] = useState(''), [wants, setWants] = useState<string | null>(null);
-  const root = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), boxId = useId();
+  const whyNot = useWhyNot(), root = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), boxId = useId();
   if (!d) return null;
   const free = d.allowText && d.kind === 'question', writing = free || wants !== null;
   const command = d.payload?.command, detail = (command ? d.detail.replace(command, '') : d.detail).trim();
@@ -34,7 +35,7 @@ export function DecideInline({ id, onClose }: { id: string; onClose?: () => void
       {detail && d.jobId && <p className="max-w-[66ch] whitespace-pre-line text-ink-2">{detail}</p>}
       {command && <CodeBlock wrap text={command} title={d.payload?.cwd ? <span className="font-sans text-small">{agent ?? 'It'} runs this in <code>{d.payload.cwd}</code></span> : undefined} />}
       <div className="flex flex-wrap gap-2">
-        {d.options.map((o) => <Button key={o.id} look={o.id === d.suggested ? 'main' : 'plain'} title={o.hint} onClick={() => choose(o)} className="max-sm:flex-1 max-sm:whitespace-normal">{o.label}</Button>)}
+        {d.options.map((o) => <Button key={o.id} look={o.id === d.suggested ? 'main' : 'plain'} title={o.hint} why={whyNot(d, o.id)} onClick={() => choose(o)} className="max-sm:flex-1 max-sm:whitespace-normal">{o.label}</Button>)}
       </div>
       {writing && (
         <div className="flex items-end gap-2">

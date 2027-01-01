@@ -7,6 +7,7 @@ import { plain, safeUrl } from '../src/lib/markdown.ts';
 import { best, score } from '../src/lib/match.ts';
 import { age, ago, moment, span } from '../src/lib/time.ts';
 import { tabTitle } from '../src/lib/title.ts';
+import { readLink } from '../src/features/shell/link.ts';
 import { asJobTab, placeOf, to } from '../src/routes.ts';
 
 test('times', () => {
@@ -75,4 +76,11 @@ test('every text colour can be read on every surface, in both themes', () => {
     for (const [text, on] of [['you-ink', 'you'], ['act-ink', 'act'], ['pass', 'pass-wash'], ['fail', 'fail-wash'], ['ink-2', 'hover'], ['ink', 'you-wash'], ['ink-3', 'hover']]) assert.ok(ratio(t[text!]!, t[on!]!) >= 4.5, `${text} on ${on}: ${ratio(t[text!]!, t[on!]!).toFixed(2)}`);
     for (const on of ['field', 'sheet']) assert.ok(ratio(t['line-strong']!, t[on]!) >= 3);
   }
+});
+
+test('every link the server prints is understood', () => {
+  assert.deepEqual(readLink('#setup=AB2C-9XYZ'), { kind: 'setup', secret: 'AB2C-9XYZ' });
+  assert.deepEqual(readLink('#link=a_b-c'), { kind: 'link', secret: 'a_b-c' });
+  assert.deepEqual(readLink('#join=abc'), { kind: 'join', secret: 'abc' });
+  for (const no of ['', '#', '#main', '#setup=', '#other=abc', '#link=a b']) assert.equal(readLink(no), null);
 });

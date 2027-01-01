@@ -34,7 +34,7 @@ export const DecisionRow = memo(function DecisionRow({ id, selected, named, asid
   // Two rows of one job can both wait. Only the one that is being read is marked.
   const asked = new URLSearchParams(search).get('task'), here = !!jobId && selected === jobId && (!asked || !d.taskId || asked === d.taskId);
   return (
-    <Row id={id} href={href} onOpen={href ? undefined : () => setOpen(!open)} selected={here} title={<>{job?.title ?? line}<Where name={project} /></>}
+    <Row id={id} href={href} onOpen={href || !can ? undefined : () => setOpen(!open)} selected={here} title={<>{job?.title ?? line}<Where name={project} /></>}
       line={settled ? answered(d.answer?.option, d.options) : job ? line : d.detail}
       lead={<RowStrand strokes={strokes} />} foot={strokes.length ? <RowStrand strokes={strokes} fill /> : undefined}
       aside={settled ? null : <>
@@ -43,7 +43,7 @@ export const DecisionRow = memo(function DecisionRow({ id, selected, named, asid
         <RelativeTime at={d.createdAt} className="num" />
       </>}
       onKeyDown={(e) => { if (e.key === 'h' && !e.ctrlKey && !e.metaKey && !e.altKey && !settled && can && (e.target as HTMLElement).matches('[data-row]')) { e.preventDefault(); void setAside(id, null, 'Set aside until it changes'); } }}
-    >{open && !settled && <DecideInline id={id} onClose={() => setOpen(false)} />}</Row>
+    >{open && can && !settled && <DecideInline id={id} onClose={() => setOpen(false)} />}</Row>
   );
 });
 const NONE: never[] = [];

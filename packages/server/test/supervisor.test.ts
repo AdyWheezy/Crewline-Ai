@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { commit, crew, makes, planning, waitUntil, withCrew } from './crewKit.ts';
+import { commit, crew, makes, planning, read, waitUntil, withCrew } from './crewKit.ts';
 
 describe('the supervisor', { concurrency: 8 }, () => {
   test('a request is built, checked, approved and merged', withCrew({}, async (c) => {
@@ -18,7 +18,7 @@ describe('the supervisor', { concurrency: 8 }, () => {
     assert.equal(ended.indexOf('run.ended'), ended.length - 1, 'a run ends once, and last');
   }));
 
-  test('a small change that is shown to work merges by itself, without a review', withCrew({ crew: ['planner', 'reviewer'], scripts: { plan: planning([{ key: 'T1', risk: 'low' }]) } }, async (c) => {
+  test('a small change that is shown to work merges by itself, without a review', withCrew({ crew: ['planner', 'reviewer'], checks: { Tests: (at) => (read(at, 'b.txt') ? null : 'b.txt is missing') }, scripts: { plan: planning([{ key: 'T1', risk: 'low' }]) } }, async (c) => {
     c.ask();
     const t = await c.phase('done');
     assert.equal(c.store.list('review').length, 0);

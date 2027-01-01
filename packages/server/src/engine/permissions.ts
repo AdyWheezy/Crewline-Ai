@@ -1,3 +1,4 @@
+import { redactAll } from '../auth/redact.ts';
 import { OPT } from './decisions.ts';
 import type { Ctx, LiveRun } from './context.ts';
 import { rule } from './policy.ts';
@@ -5,7 +6,8 @@ import { decisionsFor, moveTask, once } from './rows.ts';
 import { clip } from './text.ts';
 import type { Host, PermissionAnswer, PermissionRequest } from './types.ts';
 
-const say = (req: PermissionRequest): string => req.command ?? req.url ?? req.paths?.join(', ') ?? req.title;
+/** For something without a rule, the title is only what the agent calls it. What it really asks for is in the input. */
+const say = (req: PermissionRequest): string => req.command ?? req.url ?? (req.kind === 'other' ? [req.title, req.paths?.join(', '), req.input === undefined ? '' : JSON.stringify(req.input, null, 1)].filter(Boolean).join('\n') : req.paths?.join(', ') ?? req.title);
 
 /** One run's gate. Policy first; a person only when it says "ask", and then one question at a time. */
 export function hostFor(ctx: Ctx, live: LiveRun): Host {
@@ -23,8 +25,8 @@ export function hostFor(ctx: Ctx, live: LiveRun): Host {
   };
 }
 
-async function ask(ctx: Ctx, live: LiveRun, req: PermissionRequest, why: string, signal: AbortSignal): Promise<PermissionAnswer> {
-  const taskId = live.run.taskId!, what = ctx.s.vault.redact(say(req));
+async function ask(ctx: Ctx, live: LiveRun, raw: PermissionRequest, reason: string, signal: AbortSignal): Promise<PermissionAnswer> {
+  const { req, why } = redactAll((t) => ctx.s.vault.redact(t), { req: raw, why: reason }), taskId = live.run.taskId!, what = say(req);
   if (signal.aborted || live.stopping) return { allow: false, reason: 'The run is ending.' };
   if (allowedBefore(ctx, taskId, what)) return { allow: true };
   const task = ctx.store.must('task', taskId);

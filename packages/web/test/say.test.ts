@@ -3,9 +3,10 @@ import { test } from 'node:test';
 import type { Decision, State } from '@crewline/protocol';
 import { sample, SAMPLES, type SampleName } from '../src/lib/sample.ts';
 import { asFilter, pickJobs } from '../src/features/jobs/filter.ts';
-import { changesBetween, sameLists } from '../src/features/now/compare.ts';
+import { changesBetween, nothingLine, sameLists } from '../src/features/now/compare.ts';
 import { needsCount, nowLists, tasksOf } from '../src/state/select.ts';
-import { decisionLine, isSimple, jobFace, jobLine, strokeOf, strokesOf } from '../src/state/say.ts';
+import { whyNot } from '../src/state/ui.ts';
+import { decisionLine, faceWord, isSimple, jobFace, jobLine, strokeOf, strokesOf, undoing } from '../src/state/say.ts';
 
 const NOW = Date.now();
 const lists = (s: State, o: Partial<Parameters<typeof nowLists>[1]> = {}) => nowLists(s, { projectId: null, meId: 'mem_robin', team: false, since: null, now: NOW, ...o });
@@ -101,4 +102,43 @@ test('two things that wait in one job can be told apart', () => {
   assert.notEqual(decisionLine(s, d), decisionLine(s, s.decision.dec_two));
   const plan = Object.values(s.decision).find((x) => x.kind === 'plan')!;
   assert.match(decisionLine(s, plan), /^The plan is ready: \d tasks$/);
+});
+
+test('undoing one merge of three does not say that the whole job is undone', () => {
+  const { state: s } = sample('busy', NOW), line = () => jobLine(s, s.job.job_empty!, NOW, 'mem_robin').text;
+  const undo = (landing: string, state: 'active' | 'done' | 'dropped') => { const id = `job_undo_${landing}`; s.job[id] = { ...s.job.job_empty!, id, state }; s.landing = { ...s.landing, [landing]: { ...s.landing[landing]!, revertedBy: id } }; };
+  undo('lnd_empty1', 'active');
+  assert.equal(undoing(s, s.landing.lnd_empty1!), 'going');
+  assert.match(line(), /^3 tasks.*1 of 3 being undone$/);
+  undo('lnd_empty1', 'done');
+  assert.match(line(), /1 of 3 undone since$/);
+  undo('lnd_empty0', 'dropped');
+  assert.equal(undoing(s, s.landing.lnd_empty0!), null);
+  assert.match(line(), /1 of 3 undone since$/, 'stopping an undo leaves the work in');
+  undo('lnd_empty0', 'done'); undo('lnd_empty2', 'done');
+  assert.match(line(), /\. Undone since$/);
+});
+
+test('the list never says that nothing needs you while something that does is held back', () => {
+  const none = { ...lists(sample('still', NOW).state), mine: [], anyone: [], moving: [] }, asks = { ...none, mine: ['dec_new'] };
+  assert.deepEqual(nothingLine(none, none, true, false), { text: 'Nothing needs you.', more: false });
+  assert.deepEqual(nothingLine(none, none, true, true), { text: 'Nothing needs you. The crew is working.', more: false });
+  assert.deepEqual(nothingLine(none, asks, true, true), { text: 'Something needs you now.', more: true });
+  assert.equal(nothingLine(asks, asks, true, true), null);
+  assert.equal(nothingLine(none, asks, false, true)!.text, 'Something needs a decision now.');
+});
+
+test('someone who may only look is not told that they are needed', () => {
+  assert.equal(faceWord('needs_you', true), 'Needs you');
+  assert.equal(faceWord('needs_you', false), 'Needs a decision');
+  assert.equal(faceWord('done', false), 'Merged');
+});
+
+test('a member sees which answers only an admin can give', () => {
+  const s = sample('busy', NOW).state, d = (kind: Decision['kind'], payload: Decision['payload'] = null): Decision => ({ ...Object.values(s.decision)[0]!, kind, payload });
+  assert.equal(whyNot('member', d('frozen'), 'unfreeze'), 'Only an admin can choose this');
+  assert.equal(whyNot('member', d('frozen'), 'fix'), null);
+  assert.equal(whyNot('member', d('budget', { daily: true }), 'more'), 'Only an admin can choose this');
+  assert.equal(whyNot('admin', d('budget', { daily: true }), 'more'), null);
+  assert.equal(whyNot('viewer', d('question'), 'text'), 'You can look, but not decide');
 });

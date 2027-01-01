@@ -2,6 +2,8 @@ import { SIGNED_OUT, type ClientFrame, type ServerFrame } from '@crewline/protoc
 
 export interface LiveOptions {
   url: string;
+  /** Asked for at each connection. A page can't add a header to a socket, so its key goes here. */
+  protocols?: () => string[];
   /** The last event this page has, or null for a whole snapshot. */
   since: () => number | null;
   /** Everything that arrived in one screen frame, in order. */
@@ -42,7 +44,7 @@ export function openLive(o: LiveOptions): Live {
   function connect(): void {
     if (over) return;
     clearTimeout(retry);
-    const mine = new WebSocket(o.url);
+    const mine = new WebSocket(o.url, o.protocols?.());
     ws = mine;
     let opened = false;
     const drop = (code: number): void => {

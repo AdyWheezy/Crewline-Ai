@@ -17,6 +17,8 @@ export interface Config {
   isolation: 'local' | 'user' | 'container';
   webDir: string | null;
   demoSpeed: number;
+  /** What people type here to run Crewline, for example `npm start --`. `crewline` when it isn't known. */
+  program?: string;
 }
 
 // ---------------------------------------------------------------- git
@@ -29,7 +31,7 @@ export interface Submission {
   problems: string[];
 }
 export type Combined = { ok: true; sha: string; treeSha: string; base: string } | { ok: false; conflict: string[]; base: string };
-export type Pushed = { ok: true } | { ok: false; reason: 'moved' | 'rejected' | 'dirty' | 'offline'; detail: string };
+export type Pushed = { ok: true } | { ok: false; reason: 'moved' | 'rejected' | 'dirty' | 'busy' | 'offline'; detail: string };
 
 /**
  * Only this module runs git, and only it holds credentials. A project has a bare mirror in the data folder.
@@ -45,22 +47,31 @@ export interface GitService {
    * branch's own name, so it can merge or rebase onto it. `submit` then compares with the newest version the work contains.
    */
   createWorktree(project: Project, opts: { attemptId: string; branch: string; from: string; /** What the work is compared with, when that isn't where it starts. */ base?: string }): Promise<Worktree>;
+  /** Removes the locks that an agent's own git left in its folder when it was ended halfway. Only while nothing works there. */
+  unlock(project: Project, worktree: string): Promise<void>;
   /** A throwaway checkout of one exact commit, with no link back. For checks and reviews. */
   checkout(project: Project, sha: string, label: string): Promise<{ path: string; dispose(): Promise<void> }>;
-  /** Saves the working folder, untracked files included, without touching the agent's own index or branch. Null when nothing changed. */
+  /** Saves the working folder, untracked files included, without touching the agent's own index or branch. Returns the tree they make, which is the same whenever the files are, or null when nothing changed. */
   snapshot(project: Project, worktree: string, ref: string): Promise<string | null>;
   restore(project: Project, worktree: string, ref: string): Promise<void>;
   /** Freezes what the agent has committed, brings it into the mirror and looks it over. */
   submit(project: Project, worktree: string, baseSha: string): Promise<Submission>;
   /** The changes, file by file, between two commits in the mirror. */
   diff(project: Project, from: string, to: string): Promise<{ files: FileDiff[]; truncated: boolean }>;
+  /** One file as it is in a commit in the mirror. Null when it isn't there. */
+  file(project: Project, sha: string, path: string): Promise<string | null>;
+  /** A throwaway commit: everything from `base`, and over it these files from `from`. For trying new tests on the code as it was. */
+  overlay(project: Project, base: string, from: string, paths: string[]): Promise<string>;
   combine(project: Project, headSha: string, message: string, onto?: string): Promise<Combined>;
   /** Compare-and-swap: only moves the branch if it is still exactly `expectedBase`. */
   push(project: Project, sha: string, branch: string, expectedBase: string): Promise<Pushed>;
+  /** Puts right what a merge into the person's own folder left there when Crewline was ended in the middle of it. */
+  settle(project: Project): Promise<void>;
   /** Pushes a task branch for a pull request. Never the default branch. */
   pushBranch(project: Project, sha: string, branch: string): Promise<Pushed>;
   contains(project: Project, branch: string, sha: string): Promise<boolean>;
-  revertCommit(project: Project, landedSha: string, message: string, onto?: string): Promise<Combined>;
+  /** `work` says what was made, for when it didn't come in as one merge. */
+  revertCommit(project: Project, landedSha: string, message: string, onto?: string, work?: { base: string; head: string }): Promise<Combined>;
   removeWorktree(project: Project, path: string): Promise<void>;
   /** Deletes branches and worktrees that ended more than `days` ago. */
   prune(project: Project, days: number): Promise<number>;
@@ -68,7 +79,7 @@ export interface GitService {
 
 export interface PullRequests {
   available(project: Project): Promise<boolean>;
-  open(project: Project, branch: string, title: string, body: string, marker: string): Promise<{ url: string; number: number }>;
+  open(project: Project, branch: string, into: string, title: string, body: string, marker: string): Promise<{ url: string; number: number }>;
   state(project: Project, url: string): Promise<{ state: 'open' | 'merged' | 'closed'; sha: string | null }>;
 }
 

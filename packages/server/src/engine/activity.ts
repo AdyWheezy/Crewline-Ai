@@ -1,8 +1,15 @@
+import { redactAll } from '../auth/redact.ts';
 import type { Ctx } from './context.ts';
 import { clip, oneLine } from './text.ts';
 import type { AgentEvent, Step, ToolKind } from './types.ts';
 
 const BODY = 20_000, LIVE_EVERY = 80, SAVE_EVERY = 400;
+
+/**
+ * What an engine reports, without secrets, before anything reads it or cuts it short. Text that is still coming in is left as it
+ * is, because half a secret doesn't look like one: the recorder does that when it has all of it.
+ */
+export const withoutSecrets = (ctx: Ctx, e: AgentEvent): AgentEvent => (e.type === 'message.delta' || e.type === 'tool.output' || e.type === 'turn.completed' ? e : redactAll((t) => ctx.s.vault.redact(t), e));
 
 /** Turns what an engine reports into the lines a person reads, and into one sentence about right now. */
 export class Recorder {
@@ -51,7 +58,8 @@ export class Recorder {
       case 'tool.output': {
         const t = this.#tools.get(e.id);
         if (!t) return;
-        t.step = { ...t.step, body: clipEnd((t.step.body ?? '') + e.chunk) };
+        // Before the start is cut off, because that could cut through a secret.
+        t.step = { ...t.step, body: clipEnd(this.#redact((t.step.body ?? '') + e.chunk)) };
         if (Date.now() - t.saved >= SAVE_EVERY) { t.saved = Date.now(); this.#save(t.step); }
         return;
       }

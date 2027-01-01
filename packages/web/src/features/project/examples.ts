@@ -14,7 +14,7 @@ const EXAMPLES: Example[] = [
   { what: 'A change that adds a dependency', risk: 'low', lines: 12, shown: true, flags: ['dependency'] },
   { what: 'A change to a protected path', risk: 'low', lines: 8, shown: true, flags: ['protected-path'] },
 ];
-const row = (shown: boolean): EvidenceRow => ({ criterion: { id: 'a', text: '', proof: 'test' }, state: shown ? 'shown' : 'not_shown', why: '', checkId: null, files: [] });
+const row = (shown: boolean): EvidenceRow => ({ criterion: { id: 'a', text: '', proof: 'test' }, state: shown ? 'shown' : 'not_shown', why: '', checkId: null, files: [], proven: shown });
 
 /** What would happen with some everyday work. Asked of the very rule that decides about real merges, so the page can't promise something else. */
 export function examples(checkWith: CheckWith, hasCheck: boolean): { what: string; asks: boolean; why: string }[] {
@@ -27,4 +27,4 @@ export function examples(checkWith: CheckWith, hasCheck: boolean): { what: strin
   });
 }
 /** Stops for a person whatever is chosen. */
-export const ALWAYS = ['Plans with more than one task', 'Work marked as high risk', 'Changes to existing tests, or to how checks run', 'Very large changes and binary files', 'Anything while no required check is approved'];
+export const ALWAYS = ['Plans with more than one task', 'Work marked as high risk', 'Changes to existing tests', 'Changes to settings, scripts and lock files that checks may use', 'Very large changes and binary files', 'Anything while no required check is approved'];

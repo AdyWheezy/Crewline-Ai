@@ -15,7 +15,11 @@ import type { Edition } from './events.ts';
  *
  * To answer a decision with words only, send `option: 'text'` with the text. It works where `allowText` is true.
  */
-export interface Me { member: Member; edition: Edition; version: string; demo: boolean }
+export interface Me {
+  member: Member; edition: Edition; version: string; demo: boolean;
+  /** What people type where Crewline runs to start the demo. It depends on how this one was started. */
+  tryDemo: string;
+}
 
 export type RefusalCode = 'signed-out' | 'not-allowed' | 'not-found' | 'conflict' | 'invalid' | 'refused' | 'too-many' | 'too-large' | 'solo' | 'failed';
 export interface Refusal {
@@ -27,6 +31,8 @@ export interface Refusal {
   retryAfter?: number;
   /** Only with 'signed-out'. 'setup': nobody owns this server yet, 'password': email and password, 'link': only a link from the terminal works. */
   next?: 'setup' | 'password' | 'link'; edition?: Edition;
+  /** What prints a new sign-in link, where Crewline runs. Not with `next: 'setup'`, because starting it printed the code. */
+  getLink?: string;
 }
 
 export interface AuthSteps {

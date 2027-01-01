@@ -102,6 +102,57 @@ test('a wish it has no script for is written down and handed in again', () => cr
   assert.deepEqual(stuck.calls.at(-1)!.tool, 'report_blocked');
 }));
 
+/** One agent on its own branch, working on one part of a request. */
+const alone = async (c: Crew, name: string, part: (typeof DEMO_REQUESTS)[number]['parts'][number], from = 'main') => {
+  const cwd = join(c.folder.path, name);
+  await git(c.main, 'worktree', 'add', '-q', '-b', name, cwd, from);
+  const brief = { kind: 'build', task: { title: part.title, goal: part.goal, acceptance: [] } };
+  return { cwd, tree: () => git(cwd, 'rev-parse', 'HEAD^{tree}'), run: (more: object = {}, stopAt: (e: { type: string; kind?: string }) => boolean = () => false) => {
+    const stop = new AbortController();
+    return runOnce(provider, cwd, { ...brief, ...more }, {}, (e) => { if (stopAt(e as { type: string })) stop.abort(); }, stop.signal);
+  } };
+};
+
+test('cut off after any change to a file, it ends with the same work as without that', () => crew(async (c) => {
+  const part = DEMO_REQUESTS[2]!.parts[0]!, whole = await alone(c, 'whole', part);
+  const wrote = (e: { type: string }): boolean => e.type === 'tool.completed' && 'files' in e;
+  let changes = 0;
+  await whole.run({}, (e) => { if (wrote(e)) changes++; return false; });
+  const wanted = await whole.tree(), ones: Awaited<ReturnType<typeof alone>>[] = [];
+  assert.ok(changes > 3);
+  for (let at = 1; at <= changes; at++) ones.push(await alone(c, `cut-${at}`, part));
+  await Promise.all(ones.map(async (one, i) => {
+    const at = i + 1;
+    let seen = 0;
+    await one.run({}, (e) => wrote(e) && ++seen === at);
+    const ran = await one.run();
+    assert.equal(ran.calls.at(-1)!.tool, 'submit', `cut off after change ${at}`);
+    assert.equal(await git(one.cwd, 'status', '--porcelain'), '', `cut off after change ${at}`);
+    assert.equal(await one.tree(), wanted, `cut off after change ${at}`);
+  }));
+}));
+
+test('cut off after a repair, it hands the repair in', () => crew(async (c) => {
+  const one = await alone(c, 'repair', DEMO_REQUESTS[0]!.parts[1]!), sent = back('check', 'Tests failed.');
+  await one.run();
+  const before = await one.tree();
+  await one.run(sent, (e) => e.type === 'tool.started' && (e as { name?: string }).name === 'submit');
+  assert.notEqual(await one.tree(), before, 'the repair is committed');
+  assert.equal((await one.run(sent)).calls.at(-1)!.tool, 'submit');
+}));
+
+test('work that clashes with a newer version is made again on top of it', () => crew(async (c) => {
+  const one = await alone(c, 'mine', DEMO_REQUESTS[2]!.parts[0]!);
+  await one.run();
+  const other = await alone(c, 'other', DEMO_REQUESTS[3]!.parts[0]!);
+  await other.run();
+  await git(c.main, 'merge', '-q', '--no-ff', '-m', 'Other', 'other');
+  const ran = await one.run(back('landing', 'It clashes.\n\nThe newest version is in this folder as the branch main. Run: git merge main\nMake both sides work together.'));
+  assert.equal(ran.calls.at(-1)!.tool, 'submit');
+  await git(one.cwd, 'merge-base', '--is-ancestor', 'main', 'HEAD');
+  assert.equal((await testsPass(one.cwd)).ok, true);
+}));
+
 test('it says what it does, and never makes up what it used', () => crew(async (c) => {
   const cwd = join(c.folder.path, 'events');
   await git(c.main, 'worktree', 'add', '-q', '-b', 'events', cwd, 'main');

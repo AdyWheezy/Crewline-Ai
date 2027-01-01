@@ -5,10 +5,11 @@ import type { Doctor } from '@crewline/protocol';
 import { hasScreen, openBrowser } from './cli/browser.ts';
 import { AlreadyRunning, claimFolder, clearDemo, takeInstance } from './cli/instance.ts';
 import { lookOver, newLink, saveBackup } from './cli/offline.ts';
-import { ConfigError, freePort, loadConfig, prepareDataDir, type LoadedConfig } from './config.ts';
+import { commandFor, programName } from './cli/program.ts';
+import { ConfigError, FLAGS, freePort, loadConfig, prepareDataDir, readOptions, type LoadedConfig } from './config.ts';
 import { isLoopback } from './http/gate.ts';
 
-const HELP = `Crewline directs a crew of coding agents on your own repositories.
+export const HELP = `Crewline directs a crew of coding agents on your own repositories.
 
   crewline                    Start it, and open it in your browser
   crewline demo               Try it with scripted agents and a sample project. No AI is used
@@ -26,30 +27,26 @@ const HELP = `Crewline directs a crew of coding agents on your own repositories.
   --team                      Several people, each with their own sign-in
   --trust-proxy               Believe the proxy in front about who is calling
   --isolation <level>         How agents run: local, user or container
+  --demo                      With link, doctor or backup: the demo, not your own work
   --no-open                   Don't open the browser
 `;
 const say = (text: string): void => { process.stdout.write(`${text}\n`); };
-const COMMANDS = ['start', 'demo', 'link', 'doctor', 'backup', 'version', 'help'];
+/** Each command, with how many more words it takes. */
+const COMMANDS: Record<string, number> = { start: 0, demo: 0, link: 1, doctor: 0, backup: 1, version: 0, help: 1 };
+export const OPTIONS = { ...FLAGS, speed: { type: 'string' }, reset: { type: 'boolean' }, 'no-open': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } as const;
 
-/** Takes the flags that belong to one command out, and leaves the rest for the settings. */
+/** Takes the options that belong to one command out, and leaves the rest for the settings. */
 export function readLine(line: readonly string[]): { command: string; words: string[]; argv: string[]; open: boolean; json: boolean; reset: boolean } {
-  const argv: string[] = [], words: string[] = [], has = new Set<string>();
-  const takesValue = new Set(['--port', '--host', '--data', '--origin', '--isolation', '--demo-speed', '--speed']);
-  for (let i = 0; i < line.length; i++) {
-    const word = line[i]!;
-    if (['--no-open', '--json', '--reset', '--help', '-h', '--version', '-v'].includes(word)) has.add(word);
-    else if (!word.startsWith('-')) words.push(word);
-    else {
-      argv.push(word.replace(/^--speed(?==|$)/, '--demo-speed'));
-      if (takesValue.has(word) && i + 1 < line.length) argv.push(line[++i]!);
-    }
+  const { values, positionals: words, tokens } = readOptions(line, OPTIONS), argv: string[] = [];
+  for (const t of tokens) if (t.kind === 'option') {
+    const name = t.name === 'speed' ? 'demo-speed' : t.name;
+    if (Object.hasOwn(FLAGS, name)) argv.push(...(t.value === undefined ? [`--${name}`] : t.value.startsWith('-') ? [`--${name}=${t.value}`] : [`--${name}`, t.value]));
   }
-  let command = words.shift() ?? 'start';
-  if (has.has('--help') || has.has('-h')) command = 'help';
-  else if (has.has('--version') || has.has('-v')) command = 'version';
-  if (!COMMANDS.includes(command)) throw new ConfigError(`Crewline doesn't know "${command}". Run "crewline help" to see what it can do.`);
-  if (command === 'demo') argv.unshift('demo');
-  return { command, words, argv, open: !has.has('--no-open'), json: has.has('--json'), reset: has.has('--reset') };
+  const asked = values.help ? 'help' : values.version ? 'version' : null, first = asked ?? words.shift() ?? 'start';
+  if (!Object.hasOwn(COMMANDS, first)) throw new ConfigError(`Crewline doesn't know "${first}". This shows what it can do: ${programName()} help`);
+  if (!asked && words.length > COMMANDS[first]!) throw new ConfigError(`Crewline doesn't know what to do with "${words[COMMANDS[first]!]}" after "${first}".${COMMANDS[first] ? ' Put quotes around a name with spaces in it.' : ''}`);
+  if (first === 'demo') argv.unshift('demo');
+  return { command: first, words, argv, open: !values['no-open'], json: !!values.json, reset: !!values.reset };
 }
 
 export function printDoctor({ ok, items }: Doctor): string {
@@ -61,7 +58,7 @@ async function start(config: LoadedConfig, { open, reset }: { open: boolean; res
   const show = open && isLoopback(config.host) && hasScreen();
   prepareDataDir(config);
   if (reset) {
-    if (!config.demo) throw new ConfigError('Only the demo can be reset. Run "crewline demo --reset".');
+    if (!config.demo) throw new ConfigError(`Only the demo can be reset, with: ${config.program} demo --reset`);
     const instance = takeInstance(config.dataDir);
     try { claimFolder(config); clearDemo(config.dataDir); } finally { instance.release(); }
   }
@@ -72,12 +69,13 @@ async function start(config: LoadedConfig, { open, reset }: { open: boolean; res
 
   say(config.demo ? `Crewline demo ${config.version}. The agents are scripted: no AI is used, and nothing leaves this computer.` : `Crewline ${config.version}`);
   say(`Running at ${server.url}`);
+  if (server.local !== server.url) say(`On this computer it listens at ${server.local}. That is where your proxy should lead.`);
   const link = server.signInLink();
   say(link.kind === 'setup' ? `\nNobody owns this Crewline yet. Open this to set it up:\n${link.url}\nThe setup code is ${link.secret}. It works once, today.` : `\nOpen this to sign in. It works once, for 15 minutes:\n${link.url}`);
   if (away && !config.origins.length) say(`\nOther computers can only open it once you name its address, for example --origin https://crewline.example.com`);
   if (away && config.origins.some((o) => o.startsWith('http://'))) say('\nThe address is plain http, so anyone on the same network can read what you send. Put https in front of it.');
   if (config.isolation === 'local' && away) say('\nAgents can reach everything this account can. Run Crewline in a container for work nobody watches.');
-  say(`\nRun "crewline link${config.demo ? ' --demo' : ''}" for a new link. Press Ctrl+C to stop.`);
+  say(`\nFor a new link, run this in another terminal:\n${commandFor(config, 'link')}\n\nPress Ctrl+C to stop.`);
   if (show) openBrowser(link.url);
 
   let stopping = false;
@@ -94,8 +92,9 @@ async function start(config: LoadedConfig, { open, reset }: { open: boolean; res
 
 export async function main(line: readonly string[]): Promise<number | null> {
   const { command, words, argv, open, json, reset } = readLine(line);
-  if (command === 'help') { say(HELP); return 0; }
-  const config = loadConfig({ argv });
+  const program = programName();
+  if (command === 'help') { say(program === 'crewline' ? HELP : `${HELP}\nHere, write "${program}" in place of "crewline", for example: ${program} doctor`); return 0; }
+  const config = { ...loadConfig({ argv }), program };
   switch (command) {
     case 'version': say(config.version); return 0;
     case 'doctor': {
@@ -105,8 +104,8 @@ export async function main(line: readonly string[]): Promise<number | null> {
     }
     case 'link': { const { url, name } = newLink(config, words[0]); say(`A sign-in link for ${name}. It works once:\n${url}`); return 0; }
     case 'backup':
-      if (!words[0]) throw new ConfigError('Say where to save it, for example: crewline backup crewline-backup.db');
-      say(`Saved ${await saveBackup(config, words[0])}\nSaved keys can only be opened together with ${config.dataDir}, and attached files are in its files folder.`);
+      if (!words[0]) throw new ConfigError(`Say where to save it, for example: ${commandFor(config, 'backup crewline-backup.db')}`);
+      say(`Saved ${await saveBackup(config, words[0])}\nCopy two more things from ${config.dataDir}: secret.key, which opens the saved keys, and the files folder, with what people attached.`);
       return 0;
     default:
       try { await start(config, { open, reset }); return null; } catch (err) {

@@ -1,4 +1,4 @@
-import { accessSync, constants, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 
 /** What to start: a real program, and any arguments that must come before the engine's own. */
@@ -25,6 +25,16 @@ export function findProgram(name: string, env: Record<string, string>, extraDirs
     if (found) return found;
   }
   return null;
+}
+
+/** Where winget puts a program. It adds that to PATH, but a Crewline that is already running keeps the PATH it started with. */
+export function wingetDirs(id: string, env: Record<string, string>): string[] {
+  const local = envValue(env, 'LOCALAPPDATA');
+  if (!WINDOWS || !local) return [];
+  const at = join(local, 'Microsoft', 'WinGet'), all = join(at, 'Packages');
+  let own: string[] = [];
+  try { own = readdirSync(all).filter((d) => d.startsWith(`${id}_`)).map((d) => join(all, d)); } catch { /* Nothing was installed this way. */ }
+  return [join(at, 'Links'), ...own];
 }
 
 function asProgram(path: string, env: Record<string, string>): Program | null {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Engine, ProjectSuggestion } from '@crewline/protocol';
+import { roleFor, type Engine, type ProjectSuggestion } from '@crewline/protocol';
 import { addFirstCrew } from '../src/cli/firstCrew.ts';
 import { keyFor } from '../src/commands/projects.ts';
 import { Search } from '../src/commands/search.ts';
@@ -45,6 +45,33 @@ test('a merge is approved for exactly the work that was shown, once', async () =
     assert.equal(s.store.get('decision', d.id)!.answer!.by, member.id);
     assert.ok(s.calls.includes('wake'));
   } finally { await s.close(); }
+});
+
+test('an answer needs the role that doing it directly needs', async () => {
+  const s = await open({ edition: 'team' });
+  try {
+    const member = s.person('member'), admin = s.person('admin'), project = addProject(s.store, { frozenReason: 'Tests fail' }), on = { id: '', jobId: '', projectId: project.id };
+    const frozen = () => ask(s, on, { kind: 'frozen', jobId: null, taskId: null, options: [{ id: 'fix', label: 'Start a fix' }, { id: 'unfreeze', label: 'It works again' }] });
+    const more = (payload: object | null) => ask(s, on, { kind: 'budget', jobId: null, taskId: null, options: [{ id: 'more', label: 'Allow as much again' }, { id: 'drop', label: 'Leave it out' }], payload });
+    const say = (d: { id: string; version: number }, option: string, who: { cookie: string }) => s.call('decision.answer', { id: d.id, version: d.version, option }, who.cookie);
+    await refused(s.call('project.unfreeze', { id: project.id }, member.cookie), 403, /Only an admin/);
+    const d = frozen();
+    await refused(say(d, 'unfreeze', member), 403, /Only an admin/);
+    assert.equal(s.store.get('decision', d.id)!.status, 'open');
+    await say(d, 'unfreeze', admin);
+    await say(frozen(), 'fix', member);
+    await refused(say(more({ daily: true }), 'more', member), 403, /Only an admin/);
+    await say(more({ daily: true }), 'drop', member);
+    await say(more({ daily: true }), 'more', admin);
+    await say(more(null), 'more', member);
+  } finally { await s.close(); }
+});
+
+test('what an answer needs is what the command behind it needs', async () => {
+  const { COMMANDS } = await import('@crewline/protocol/commands');
+  const same = (d: Parameters<typeof roleFor>[0], option: string, command: keyof typeof COMMANDS) => assert.equal(roleFor(d, option), COMMANDS[command].role, command);
+  same({ kind: 'frozen', payload: null }, 'unfreeze', 'project.unfreeze'); same({ kind: 'frozen', payload: null }, 'revert', 'landing.revert'); same({ kind: 'frozen', payload: null }, 'fix', 'job.create');
+  same({ kind: 'check', payload: null }, 'approve', 'project.setCheck'); same({ kind: 'budget', payload: { daily: true } }, 'more', 'settings.save'); same({ kind: 'budget', payload: null }, 'more', 'job.budget');
 });
 
 test('comments on lines reach the agent and the talk', async () => {

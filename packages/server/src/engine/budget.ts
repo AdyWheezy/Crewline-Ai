@@ -1,4 +1,4 @@
-import { NO_USAGE } from '@crewline/protocol';
+import { NO_USAGE, RANK } from '@crewline/protocol';
 import type { Actor } from '../store/store.ts';
 import type { Ctx } from './context.ts';
 import { settings } from './rows.ts';
@@ -115,12 +115,14 @@ export function usedUp(ctx: Ctx, job: Job): string | null {
   const share = budgetShare(ctx, job);
   return share.used >= 1 ? share.why : null;
 }
-/** Allows as much again, of whatever was used up and of nothing else. */
+/** For a question about a budget: whether the answer would raise the limit for the whole crew, which takes an admin. */
+export const aboutDaily = (ctx: Ctx, jobId: string): { daily: true } | null => { const daily = dailyLimit(ctx, jobId); return daily !== null && spentToday(ctx) >= daily ? { daily: true } : null; };
+/** Allows as much again, of whatever was used up and of nothing else. The day's limit may have run out after the question was asked, so that one is only raised by somebody who may. Anybody else's answer leads to a new question. */
 export function allowMore(ctx: Ctx, jobId: string, actor: Actor): void {
   const job = ctx.store.must('job', jobId), usd = job.usage.costUsd ?? 0, tokens = tokensOf(job.usage), daily = dailyLimit(ctx, jobId);
   const patch = { ...(job.budgetUsd !== null && usd >= job.budgetUsd ? { budgetUsd: usd + job.budgetUsd } : {}), ...(job.budgetTokens !== null && tokens >= job.budgetTokens ? { budgetTokens: tokens + job.budgetTokens } : {}) };
   if (Object.keys(patch).length) ctx.store.commit({ type: 'job.budget', text: 'The budget was raised', actor, projectId: job.projectId, jobId }, (w) => w.set('job', job, patch));
-  if (daily !== null && spentToday(ctx) >= daily) { ctx.store.planEffect(dailyKey(ctx, jobId), 'daily', null); ctx.store.finishEffect(dailyKey(ctx, jobId), spentToday(ctx) + settings(ctx).dailyBudgetUsd!); }
+  if (daily !== null && spentToday(ctx) >= daily && RANK[ctx.store.get('member', actor.id)?.role ?? 'viewer'] >= RANK.admin) { ctx.store.planEffect(dailyKey(ctx, jobId), 'daily', null); ctx.store.finishEffect(dailyKey(ctx, jobId), spentToday(ctx) + settings(ctx).dailyBudgetUsd!); }
 }
 export function budgetShare(ctx: Ctx, job: Job): { used: number; why: string } {
   const daily = dailyLimit(ctx, job.id);

@@ -1,6 +1,6 @@
-import type { Decision } from '@crewline/protocol';
+import { mayChoose, roleFor, type Decision } from '@crewline/protocol';
 import { Refused, type Handlers } from '../ports.ts';
-import { actor } from './shared.ts';
+import { NEEDS, actor } from './shared.ts';
 
 type Comment = { path: string; line: number | null; text: string };
 const remark = (c: Comment): string => `${c.path}${c.line === null ? '' : `, line ${c.line}`}: ${c.text}`;
@@ -20,6 +20,7 @@ export const needsYou: Handlers = {
       const chosen = d.options.find((o) => o.id === option), words = [text, ...comments.map(remark)].filter(Boolean).join('\n\n');
       // Where words are allowed, words by themselves are an answer.
       if (!chosen && !(d.allowText && (option === 'text' || !d.options.length))) throw new Refused(422, "That isn't one of the choices.");
+      if (!mayChoose(by.member.role, d, option)) throw new Refused(403, NEEDS[roleFor(d, option)]);
       if ((chosen ? chosen.needsText : true) && !words) throw new Refused(422, 'Say a few words about it first.');
       if (d.kind === 'land' && option === 'merge') {
         // The person approves the exact work they were shown, and nothing that came after it.

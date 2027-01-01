@@ -28,7 +28,7 @@ describe('plans', { concurrency: 6 }, () => {
     assert.equal(toPlan(submitPlan.parse(plan([{ key: 'a', risk: 'low', paths: ['auth/login.ts'] }])), project, 1).tasks[0]!.contract.risk, 'high');
   });
 
-  test('a plan with several tasks waits for a person, then runs in order', withCrew({ crew: ['planner'], scripts: { plan: planning([{ key: 'one', risk: 'low' }, { key: 'two', risk: 'low', dependsOn: ['one'] }]), build: async (agent) => makes({ [`${/Do (\w+)/.exec(agent.prompt)![1]}.txt`]: 'x\n' })(agent) } }, async (c) => {
+  test('a plan with several tasks waits for a person, then runs in order', withCrew({ crew: ['planner', 'reviewer'], scripts: { plan: planning([{ key: 'one', risk: 'low' }, { key: 'two', risk: 'low', dependsOn: ['one'] }]), build: async (agent) => makes({ [`${/Do (\w+)/.exec(agent.prompt)![1]}.txt`]: 'x\n' })(agent) } }, async (c) => {
     const job = c.ask('Both');
     const d = await c.decision('plan');
     assert.equal(c.tasks().length, 0);

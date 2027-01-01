@@ -45,7 +45,7 @@ test('commands are checked, and the answer says what is wrong', async () => {
   assert.equal((await s.send('POST', '/api/me.update', { headers: { origin: s.url, cookie: owner, 'content-type': 'application/json' }, body: '{nope' })).body.code, 'invalid');
   for (const name of ['nothing.here', '__proto__', 'constructor', 'toString', '%2e%2e%2fhealth']) assert.equal((await s.post(`/api/${name}`, {}, owner)).status, 404, name);
   assert.equal((await s.post('/api/me.update', { name: 'x' })).status, 401);
-  assert.deepEqual((await s.post('/api/me.update', { name: 'x' })).body, { error: 'Sign in first.', code: 'signed-out', next: 'link', edition: 'solo' });
+  assert.deepEqual((await s.post('/api/me.update', { name: 'x' })).body, { error: 'Sign in first.', code: 'signed-out', next: 'link', edition: 'solo', getLink: 'crewline link' }, 'and strangers are not told where the data is');
   assert.equal((await s.post('/api/job.load', { id: 'job_NOTHERE' }, owner)).body.code, 'not-found');
 });
 

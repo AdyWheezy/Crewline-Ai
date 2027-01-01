@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, rm } from 'node:fs/promises';
+import { chmod, mkdir, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import type { Project } from '@crewline/protocol';
 import { Refused } from '../ports.ts';
@@ -65,7 +65,7 @@ export class Mirrors {
 
   async temp(projectId: string): Promise<{ path: string; dispose(): Promise<void> }> {
     const path = join(this.paths(projectId).tmp, randomUUID().slice(0, 8));
-    await mkdir(path, { recursive: true });
+    await mkdir(path, { recursive: true, mode: 0o700 });
     return { path, dispose: () => removeFolder(path) };
   }
 
@@ -110,9 +110,21 @@ export class Mirrors {
       const format = origin.kind === 'folder' ? await this.#format(origin.folder) : await this.#remoteFormat(origin);
       await this.git.run(['init', '--bare', '--quiet', '--template=', `--object-format=${format}`, slashes(bare)]);
     }
+    await this.#keepPrivate(project.id);
     try {
       await this.git.run(['fetch', '--quiet', '--prune', '--no-tags', '--no-write-fetch-head', '--update-shallow', ...(origin.kind === 'folder' ? [UPLOAD_PACK] : []), '--', from, '+refs/heads/*:refs/heads/*'], this.bare(project, options));
     } catch (err) { throw explain(err, origin); }
+  }
+  /**
+   * Where each agent has a system user of its own, it may pass through to its own folder and see nothing else: not the
+   * mirror, which holds everybody's commits, and no names of other folders. Set each time, for folders made before this was so.
+   */
+  async #keepPrivate(projectId: string): Promise<void> {
+    const { base, bare, work, state, tmp } = this.paths(projectId);
+    for (const [dir, mode] of [[base, 0o711], [bare, 0o700], [state, 0o700], [work, 0o711], [tmp, 0o711]] as const) {
+      await mkdir(dir, { recursive: true, mode });
+      if (process.platform !== 'win32') await chmod(dir, mode);
+    }
   }
   async #format(folder: Folder): Promise<string> { return (await this.git.run(['rev-parse', '--show-object-format'], { gitDir: folder.gitDir })).trim(); }
   async #remoteFormat(origin: Extract<Origin, { kind: 'remote' }>): Promise<string> {
@@ -160,6 +172,16 @@ export class Mirrors {
 /** Deletes a folder. Links inside it are removed, never followed. */
 export async function removeFolder(path: string): Promise<void> { await rm(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 }); }
 
+/** Virus scanners on Windows hold new files open for a moment, and a rename fails until they let go. */
+export async function move(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await rename(from, to); } catch (err) {
+      if (attempt >= 8 || !['EPERM', 'EBUSY', 'EACCES'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
+      await new Promise((done) => setTimeout(done, 50 * 2 ** Math.min(attempt, 4)));
+    }
+  }
+}
+
 const lastLine = (text: string): string => text.split('\n').map((l) => l.replace(/^(fatal|error|remote): */i, '').trim()).filter(Boolean).at(-1) ?? '';
 
 /** What went wrong with a remote, in words a person can act on. */
@@ -168,9 +190,9 @@ export function trouble(stderr: string, host: string, signedIn: boolean): { reas
     return { reason: 'offline', detail: `Crewline couldn't reach ${host}. It will work again when the connection does.` };
   if (/host key verification failed/i.test(stderr)) return { reason: 'rejected', detail: `This computer hasn't connected to ${host} over ssh before. Connect to it once in a terminal, or use the https address.` };
   if (/authentication failed|could not read username|permission denied|access denied|returned error: 40[13]|HTTP 40[13]|write access|not authorized/i.test(stderr))
-    return { reason: 'rejected', detail: signedIn ? `${host} didn't accept the token. Check that it hasn't expired and may read and write this repository.` : `${host} wants you to sign in, or has no such repository. Check the address, and add a token under Connections if it is private.` };
+    return { reason: 'rejected', detail: signedIn ? `${host} didn't accept the token. Check that it hasn't expired and may read and write this repository.` : `${host} wants you to sign in, or has no such repository. Check the address, and add a token under Keys if it is private.` };
   if (/not found|returned error: 404|does not appear to be a git repository|does not exist/i.test(stderr))
-    return { reason: 'rejected', detail: signedIn ? `${host} says that repository doesn't exist, or the token can't see it.` : `${host} says that repository doesn't exist, or it's private. Add a token under Connections if it's private.` };
+    return { reason: 'rejected', detail: signedIn ? `${host} says that repository doesn't exist, or the token can't see it.` : `${host} says that repository doesn't exist, or it's private. Add a token under Keys if it's private.` };
   return { reason: 'rejected', detail: `${host} said no: ${lastLine(stderr).slice(0, 300) || 'it gave no reason'}` };
 }
 

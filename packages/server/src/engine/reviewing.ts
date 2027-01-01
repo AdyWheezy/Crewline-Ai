@@ -1,20 +1,20 @@
-import { mayLandAlone, newId, verdict } from '@crewline/protocol';
+import { isTest, newId, runsTests, verdict } from '@crewline/protocol';
 import { reviewPrompt } from './brief.ts';
 import { engineProblem, usable } from './building.ts';
 import { attachmentParts } from './attach.ts';
 import { jobRoom, usedUp } from './budget.ts';
-import { opKey, type Ctx } from './context.ts';
+import { RESTARTS, keepsDying, opKey, type Ctx } from './context.ts';
 import { latestReview } from './decisions.ts';
 import { holdTask } from './building.ts';
-import { rule } from './policy.ts';
-import { evidenceFor } from './proving.ts';
+import { lookAgain } from './flags.ts';
+import { landsAlone } from './proving.ts';
 import { moveTask, setActivity, where } from './rows.ts';
 import { runAgent } from './runs.ts';
 import { clip, count } from './text.ts';
 import type { Agent, Candidate, Finding, Project, Review, SubmitReview, Task } from './types.ts';
 
 const REMIND = 'You stopped without handing in your review. Call submit_review now. If you found nothing wrong, hand in an empty list of findings.';
-const TRIES = 2, COMMAND_SEC = 300, DIFF = 50_000;
+const TRIES = 2, DIFF = 50_000;
 
 /** Who may review this, best first: the one chosen for it, then one on another engine than the builder's. */
 export function reviewers(ctx: Ctx, project: Project, task: Task): Agent[] {
@@ -27,8 +27,10 @@ export async function review(ctx: Ctx, taskId: string, signal: AbortSignal): Pro
   const { store, s: { git } } = ctx, task = store.must('task', taskId), project = store.must('project', task.projectId), job = store.must('job', task.jobId), candidate = store.must('candidate', task.candidateId!);
   // Reviewed already, for example just before a restart, or its findings were let go since.
   const done = latestReview(ctx, task);
-  if (done) return conclude(ctx, project, task, candidate, done);
+  if (done) return conclude(ctx, taskId, candidate.id, done);
   const tried = store.list('run', `json_extract(doc, '$.candidateId') = ? and json_extract(doc, '$.kind') = 'review' and status = 'ended' order by id`, candidate.id).filter((r) => r.outcome !== 'interrupted' && r.outcome !== 'cancelled');
+  const stops = keepsDying(store.list('run', `json_extract(doc, '$.candidateId') = ? and json_extract(doc, '$.kind') = 'review' order by id desc limit ?`, candidate.id, RESTARTS));
+  if (stops) return withoutReview(ctx, task, `Crewline stopped ${RESTARTS} times in a row during the review, so you decide without one`);
   const able = reviewers(ctx, project, task), agent = able.find((a) => !tried.some((r) => r.agentId === a.id)) ?? able[0];
   if (!agent || tried.length >= TRIES) return withoutReview(ctx, task, agent ? "The reviewer couldn't finish, so you decide without a review" : 'There is nobody to review it, so you decide without a review');
   if (await engineProblem(ctx, agent)) return withoutReview(ctx, task, `${agent.name} can't work right now, so you decide without a review`);
@@ -63,34 +65,54 @@ export async function review(ctx: Ctx, taskId: string, signal: AbortSignal): Pro
     const findings = await confirm(ctx, project, task, candidate, r.live.review, signal);
     if (signal.aborted) return;
     const finished = store.commit({ type: 'review.finished', text: findings.length ? `${agent.name} found ${count(findings.length, 'thing')} to look at` : `${agent.name} found nothing wrong`, ...where(task) }, (w) =>
-      w.set('review', store.must('review', made.id), { status: 'done', verdict: verdict(findings), criteria: r.live.review!.criteria.map((c) => ({ ...c, evidence: ctx.s.vault.redact(c.evidence) })), findings }));
-    conclude(ctx, project, store.must('task', taskId), candidate, finished);
+      w.set('review', store.must('review', made.id), { status: 'done', verdict: verdict(findings), criteria: r.live.review!.criteria, findings }));
+    await conclude(ctx, taskId, candidate.id, finished);
   } finally { await folder.dispose().catch(() => {}); }
+}
+
+/**
+ * The approved check a reviewer means, if it names one: the very command, at most with one test file of this project after it.
+ * Everything else would be a command that nobody approved, written by an agent, so it is never run. A person sees it instead.
+ */
+async function approvedCommand(ctx: Ctx, project: Project, candidate: Candidate, said: string): Promise<{ command: string; timeoutSec: number } | null> {
+  const flat = (t: string): string => t.trim().replace(/\s+/g, ' '), wanted = flat(said);
+  for (const c of project.checks) {
+    if (!c.approvedBy) continue;
+    if (wanted === flat(c.command)) return c;
+    const path = wanted.startsWith(`${flat(c.command)} `) && runsTests(c) ? wanted.slice(flat(c.command).length + 1).replace(/^-- /, '').replace(/^\.\//, '') : '';
+    // Only letters that mean nothing to a shell, and only a file that is there.
+    if (/^(?!-)[\w@+-][\w@.+/-]*$/.test(path) && !path.split('/').includes('..') && isTest(project.testPaths, path) && await ctx.s.git.file(project, candidate.headSha, path) !== null)
+      return { command: `${c.command.trim()} ${path}`, timeoutSec: c.timeoutSec };
+  }
+  return null;
 }
 
 /** A command that is said to fail only counts when it fails for us too, in a clean checkout. */
 async function confirm(ctx: Ctx, project: Project, task: Task, candidate: Candidate, said: SubmitReview, signal: AbortSignal): Promise<Finding[]> {
-  const out: Finding[] = [], ids = new Set(task.contract.acceptance.map((c) => c.id)), redact = (t: string): string => ctx.s.vault.redact(t);
+  const out: Finding[] = [], ids = new Set(task.contract.acceptance.map((c) => c.id));
   for (const f of said.findings) {
     let confirmed: boolean | null = null;
     if (f.severity === 'blocking' && f.evidence.kind === 'failing_command') {
-      const safe = rule({ id: 'finding', kind: 'execute', title: f.evidence.detail, command: f.evidence.detail }, { cwd: process.cwd(), access: 'read-only' }).do === 'allow';
-      const r = safe && !signal.aborted ? await ctx.s.checks.run(project, { command: f.evidence.detail, timeoutSec: COMMAND_SEC }, candidate.headSha, { signal, logId: newId('step') }) : null;
-      // A command that doesn't exist fails everywhere, and shows nothing about the change.
-      confirmed = r?.status === 'fail' && ![126, 127, 9009].includes(r.exitCode ?? 0);
+      const known = signal.aborted ? null : await approvedCommand(ctx, ctx.store.must('project', project.id), candidate, f.evidence.detail);
+      const r = known && await ctx.s.checks.run(project, known, candidate.headSha, { signal, logId: newId('step') });
+      // One that took too long or couldn't run shows nothing either way.
+      confirmed = r?.status === 'fail' ? true : r?.status === 'pass' ? false : null;
     }
     // A criterion that isn't in the contract can't be broken.
     const named = f.evidence.kind !== 'criterion' || ids.has(f.evidence.detail.split(/[\s:]/)[0]!);
-    out.push({ id: `R${task.counters.reviews + 1}-${out.length + 1}`, severity: named ? f.severity : 'advice', topic: f.topic, file: f.file, line: f.line, claim: redact(f.claim), evidence: { kind: f.evidence.kind, detail: redact(f.evidence.detail) }, confirmed, answer: null, waivedBy: null });
+    out.push({ id: `R${task.counters.reviews + 1}-${out.length + 1}`, severity: named ? f.severity : 'advice', topic: f.topic, file: f.file, line: f.line, claim: f.claim, evidence: f.evidence, confirmed, answer: null, waivedBy: null });
   }
   return out;
 }
 
 /** The verdict is worked out from the findings. There is nowhere for a reviewer to say yes or no. */
-function conclude(ctx: Ctx, project: Project, task: Task, candidate: Candidate, r: Review): void {
+async function conclude(ctx: Ctx, taskId: string, candidateId: string, r: Review): Promise<void> {
+  // The project may have changed its rules while the reviewer was reading.
+  await lookAgain(ctx, candidateId);
+  const task = ctx.store.must('task', taskId), candidate = ctx.store.must('candidate', candidateId);
   if (task.phase !== 'reviewing' || task.hold || task.candidateId !== candidate.id) return;
   if (verdict(r.findings) === 'clear') {
-    const alone = mayLandAlone(project, task, candidate, evidenceFor(ctx, project, task, candidate));
+    const alone = landsAlone(ctx, ctx.store.must('project', task.projectId), task, candidate);
     moveTask(ctx, task.id, { type: 'review.clear', autoLand: alone.ok }, { type: 'review.clear', text: `The review by ${r.reviewerName} found nothing that has to change`, patch: { activity: alone.ok ? 'Waiting to be merged' : 'Ready for you', activityAt: ctx.store.now().toISOString() } });
     return;
   }

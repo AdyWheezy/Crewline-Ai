@@ -15,13 +15,19 @@ export async function combine(m: Mirrors, project: Project, headSha: string, mes
   return join(m, project, base, ['merge-tree', '--write-tree', '--no-messages', '--name-only', '-z', base, headSha], [base, headSha], message);
 }
 
-/** Undoes one merge as a new commit. Everything that came after it stays. */
-export async function revertCommit(m: Mirrors, project: Project, landedSha: string, message: string, onto?: string): Promise<Combined> {
+/**
+ * Undoes one merge as a new commit. Everything that came after it stays. A merge Crewline made, or a host, is reversed as it
+ * is. Work that came in another way has no one commit that holds all of it and nothing else: a host may have rebased it,
+ * or a person moved the branch up to it. Then the work itself is taken out, from where it began to where it ended.
+ */
+export async function revertCommit(m: Mirrors, project: Project, landedSha: string, message: string, onto?: string, work?: { base: string; head: string }): Promise<Combined> {
   const base = await latest(m, project, onto);
   if (!(await m.isAncestor(project, landedSha, base))) throw new Refused(409, `That merge isn't in ${onto ?? project.defaultBranch}, so there is nothing to undo.`);
-  const before = (await m.git.raw(['rev-parse', '--verify', '--quiet', `${landedSha}^1`], m.bare(project))).out.trim();
-  if (!before) throw new Refused(409, 'That is the very first commit, so it can\'t be undone.');
-  const made = await join(m, project, base, ['merge-tree', '--write-tree', '--no-messages', '--name-only', '-z', `--merge-base=${landedSha}`, base, before], [base], message);
+  const [, before, second] = (await m.git.run(['rev-list', '--parents', '-n', '1', landedSha], m.bare(project))).trim().split(' ');
+  const itself = work && (!second || landedSha === work.head), [from, to] = itself ? [work.head, work.base] : [landedSha, before];
+  if (!to) throw new Refused(409, 'That is the very first commit, so it can\'t be undone.');
+  if (itself && !((await m.has(project, from)) && (await m.has(project, to)))) throw new Refused(409, 'Crewline no longer has the exact work of that merge, so it can\'t take it out. Use "git revert" in your own folder.');
+  const made = await join(m, project, base, ['merge-tree', '--write-tree', '--no-messages', '--name-only', '-z', `--merge-base=${from}`, base, to], [base], message);
   if (made.ok && made.treeSha === await m.treeOf(project, base)) throw new Refused(409, 'That merge has been undone already.');
   return made;
 }

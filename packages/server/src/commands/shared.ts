@@ -13,7 +13,8 @@ export interface Outside {
 }
 
 export const actor = (by: Caller): Actor => ({ kind: 'person', id: by.member.id, name: by.member.name });
-export const RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2, owner: 3 };
+/** What a person is told when their role isn't enough. */
+export const NEEDS: Record<Role, string> = { viewer: 'Sign in first.', member: 'You can look, but not change anything here.', admin: 'Only an admin can do that.', owner: 'Only the owner can do that.' };
 /** Keeps only the fields that were given, so leaving one out never clears it. */
 export const given = <T extends object>(patch: T): Partial<T> => Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as Partial<T>;
 
