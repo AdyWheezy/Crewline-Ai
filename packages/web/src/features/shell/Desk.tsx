@@ -22,7 +22,7 @@ export function Desk({ id, tab }: Partial<JobPageProps>) {
   const open = id ?? first;
   return (
     <div className="flex min-h-0 flex-1">
-      <section role={open ? undefined : 'main'} aria-label={beside ? 'Jobs' : 'Now'} className={cx('min-h-0 overflow-y-auto', wide && open ? 'w-[41.7vw] max-w-150 min-w-105 shrink-0' : 'flex-1', id && 'max-lg:hidden', hidden && 'hidden')} {...(id ? {} : { id: 'main', tabIndex: -1 })}>
+      <section role={open ? undefined : 'main'} aria-label={beside ? 'Jobs' : 'Now'} className={cx('min-h-0 overflow-x-hidden overflow-y-auto', wide && open ? 'w-[41.7vw] max-w-150 min-w-105 shrink-0' : 'flex-1', id && 'max-lg:hidden', hidden && 'hidden')} {...(id ? {} : { id: 'main', tabIndex: -1 })}>
         {beside ? <Suspense fallback={null}><JobsBeside selected={open ?? null} /></Suspense> : <NowList selected={open ?? null} />}
       </section>
       {open && (

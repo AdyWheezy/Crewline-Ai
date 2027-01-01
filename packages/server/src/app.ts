@@ -7,13 +7,14 @@ import type { Session } from './auth/sessions.ts';
 import { answerFor, refuse } from './http/answers.ts';
 import { attachment } from './http/attachments.ts';
 import { readBody } from './http/body.ts';
-import { cookieName, readCookie, sessionCookie } from './http/cookie.ts';
-import { HEADERS, type Gate } from './http/gate.ts';
+import { readCookie, sessionCookie } from './http/cookie.ts';
+import { HEADERS, isLoopback, type Gate } from './http/gate.ts';
+import { KEYED, PAGE_KEY, type Pass } from './http/pass.ts';
 import type { Site } from './http/site.ts';
 import type { Handlers, Services } from './ports.ts';
 
 export interface AppParts {
-  services: Services; accounts: Accounts; handlers: Handlers; gate: Gate; site: Site;
+  services: Services; accounts: Accounts; handlers: Handlers; gate: Gate; pass: Pass; site: Site;
   /** The agents' own way in. It has its own token and never looks at the cookie. */
   agentDoor(request: Request): Promise<Response>;
 }
@@ -22,14 +23,18 @@ type Env = { Bindings: HttpBindings };
 const RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2, owner: 3 };
 const NEEDS: Record<Role, string> = { viewer: 'Sign in first.', member: 'You can look, but not change anything here.', admin: 'Only an admin can do that.', owner: 'Only the owner can do that.' };
 const WITH_FILES: readonly CommandName[] = ['job.create', 'job.say'];
-const SMALL = 1024 * 1024, LARGE = 48 * 1024 * 1024;
+const SMALL = 1024 * 1024, LARGE = 48 * 1024 * 1024, AGENT = 2 * 1024 * 1024;
 /** The demo has scripted agents and one sample project, and touches nothing else. */
 const NOT_IN_DEMO: readonly CommandName[] = ['folders.list', 'project.inspect', 'project.create', 'connection.save', 'engine.save'];
 
-export function createApp({ services, accounts, handlers, gate, site, agentDoor }: AppParts): Hono<Env> {
-  const { config, log } = services, app = new Hono<Env>(), cookie = cookieName(config);
+/** An IPv4 address looks different on a server that listens on every kind of address. */
+const plain = (address = ''): string => address.replace(/^::ffff:/i, '');
+
+export function createApp({ services, accounts, handlers, gate, pass, site, agentDoor }: AppParts): Hono<Env> {
+  const { config, log } = services, app = new Hono<Env>(), { cookie } = pass;
   const me = (member: Member): Me => ({ member, edition: config.edition, version: config.version, demo: config.demo });
-  const session = (request: Request): Session | null => accounts.sessions.find(readCookie(request.headers.get('cookie'), cookie));
+  const secretIn = (request: Request): string | undefined => readCookie(request.headers.get('cookie'), cookie);
+  const session = (request: Request): Session | null => { const secret = secretIn(request); return pass.fits(secret, request.headers.get(PAGE_KEY)) ? accounts.sessions.find(secret) : null; };
   const signedOut = (edition: Edition = config.edition): Response => refuse(401, 'signed-out', 'Sign in first.', { next: accounts.next(), edition });
   const address = (env: HttpBindings, request: Request): string =>
     (config.trustProxy ? request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim() : undefined) || env.incoming.socket.remoteAddress || 'unknown';
@@ -99,13 +104,13 @@ export function createApp({ services, accounts, handlers, gate, site, agentDoor 
     if (body instanceof Response) return body;
     const parsed = check<unknown>(STEP_INPUT[step], body.value);
     if (parsed instanceof Response) return parsed;
-    const from = address(c.env, request), secure = gate.secure(c.env.incoming.headers.origin), had = session(request);
+    const from = address(c.env, request), secure = gate.secure(c.env.incoming.headers.origin), had = session(request), keyed = request.headers.has(PAGE_KEY);
     const said = parsed.input as AuthSteps[AuthStep], input = <K extends AuthStep>(_step: K) => said as AuthSteps[K];
     const enter = (member: Member, byLink = false): Response => {
       if (had) accounts.sessions.end(had.hash);
-      const secret = accounts.sessions.create(member.id);
+      const secret = accounts.sessions.create(member.id, keyed ? KEYED : '');
       if (byLink) accounts.markLinkSession(accounts.sessions.find(secret)!.hash);
-      return Response.json(me(member), { headers: { 'set-cookie': sessionCookie(cookie, secret, secure) } });
+      return Response.json(me(member), { headers: { 'set-cookie': sessionCookie(cookie, secret, secure), ...(keyed ? { [PAGE_KEY]: pass.keyFor(secret) } : {}) } });
     };
     switch (step) {
       case 'link': return enter(accounts.link(input(step), from), true);
@@ -124,14 +129,18 @@ export function createApp({ services, accounts, handlers, gate, site, agentDoor 
   });
 
   app.get('/files/:id', async (c) => {
-    if (!session(c.req.raw)) return signedOut();
+    // An address in a page can't carry the key. These names are long and random, and only somebody with the key can learn them.
+    if (!accounts.sessions.find(secretIn(c.req.raw))) return signedOut();
     return (await attachment(services, c.req.param('id'))) ?? refuse(404, 'not-found', 'That file no longer exists.');
   });
 
-  app.all('/agent/mcp', (c) => {
+  app.all('/agent/mcp', async (c) => {
     // Agents aren't browsers. Anything that says it comes from a page isn't an agent.
-    if (c.env.incoming.headers.origin) return refuse(403, 'not-allowed', 'Only agents use this address.');
-    return agentDoor(c.req.raw);
+    const { headers, socket } = c.env.incoming, from = plain(socket.remoteAddress);
+    // They all run on this computer, so nothing that came over the network, through a proxy included, is one either.
+    if (headers.origin || headers['x-forwarded-for'] || headers.forwarded || !(isLoopback(from) || from === plain(socket.localAddress))) return refuse(403, 'not-allowed', 'Only agents on this computer use this address.');
+    const { method, url, headers: sent } = c.req.raw;
+    return agentDoor(new Request(url, { method, headers: sent, ...(method === 'GET' || method === 'HEAD' ? {} : { body: Buffer.from(await readBody(c.req.raw, AGENT)) }) }));
   });
 
   app.all('*', (c) => {

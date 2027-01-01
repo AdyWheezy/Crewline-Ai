@@ -67,7 +67,7 @@ test('stopping ends everything it started, not only itself', async () => {
 test('what a program leaves running when it ends by itself is ended too', async () => {
   const file = join(work, 'left');
   // It holds the output open, as a server started in the background does.
-  const p = node(`require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(stay(file))}], { stdio: ['ignore', 'inherit', 'inherit'] }); setTimeout(() => process.exit(3), 400);`);
+  const p = node(`require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(stay(file))}], { stdio: ['ignore', 'inherit', 'inherit'] }); setInterval(() => { if (require('fs').existsSync(${JSON.stringify(file)})) setTimeout(() => process.exit(3), 100); }, 20);`);
   p.stdout.on('data', () => {});
   const pid = await pidIn(file);
   assert.equal((await p.exited).code, 3);

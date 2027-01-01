@@ -9,6 +9,21 @@ type More = Partial<Pick<CommandInput<'decision.answer'>, 'text' | 'candidateId'
 /** Where the words about a decision are kept until they are sent. For a merge that is the candidate, so notes on its lines belong to it. */
 export const wordsKey = (d: Decision): string => d.candidateId && d.kind === 'land' ? d.candidateId : d.id;
 
+/**
+ * True for the second half of a double click, which was meant for the button that stood here before. A first click always counts, however fast.
+ * Keys don't say which press it was, and some phones don't either, so for those it goes by how long the button has been here.
+ */
+export function wasMeantForTheLast(e: Pick<MouseEvent, 'detail'> & { pointerType?: string }, since: number, now = Date.now()): boolean {
+  return e.detail > 1 || now - since < (e.detail === 0 ? 700 : e.pointerType === 'touch' ? 300 : 0);
+}
+
+/** The button that was pressed is gone, and with it the place of whoever works with the keyboard. Goes to the button that opened this, or else to the page itself. */
+export function keepFocus(opener?: string): void {
+  if (document.activeElement !== document.body) return;
+  const at = (opener && document.querySelector<HTMLElement>(`[data-decide] ${opener}`)) || document.querySelector<HTMLElement>('[data-scroller] [role=tabpanel]');
+  at?.focus({ preventScroll: true });
+}
+
 /** Sends an answer, and forgets what was written only once it has arrived. */
 export function useAnswer(d: Decision): { busy: boolean; answer: (option: string, more?: More) => Promise<boolean> } {
   const [busy, setBusy] = useState(false);
@@ -18,6 +33,7 @@ export function useAnswer(d: Decision): { busy: boolean; answer: (option: string
     setBusy(true);
     const key = wordsKey(d), sent = draftOf(key), r = await act('decision.answer', { id: d.id, version: d.version, option, ...more });
     setBusy(false);
+    if (r.ok) setTimeout(() => keepFocus(), 0);
     if (r.ok && draftOf(key) === sent && (more.text || more.comments?.length)) saveDraft(key, { comments: [], text: '' });
     return r.ok;
   };

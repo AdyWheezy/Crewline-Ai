@@ -7,11 +7,13 @@ import { projects } from '../../state/select.ts';
 import { useCan, useTitle } from '../../state/ui.ts';
 import { EmptyLine } from '../../ui/Quiet.tsx';
 import { LINK } from '../settings/parts.tsx';
+import { isReady } from '../crew/engines.ts';
 import { ApproveChecks } from './ApproveChecks.tsx';
 import { Engines } from './Engines.tsx';
 import { FirstAsk } from './FirstAsk.tsx';
 import { PickProject } from './PickProject.tsx';
-import { STEPS, stepFor, type Draft } from './steps.ts';
+import { StepLine } from './StepLine.tsx';
+import { stepFor, type Draft } from './steps.ts';
 
 /** From nothing to a first job, and later the way to add one more project. */
 export default function StartPage({ step }: StartPageProps) {
@@ -27,7 +29,7 @@ export default function StartPage({ step }: StartPageProps) {
   return (
     <Frame>
       <div ref={top} tabIndex={-1} className="outline-none">
-        {first && <p className="mb-2 text-small text-ink-3">Step {STEPS.indexOf(at) + 1} of {STEPS.length}</p>}
+        {first && <StepLine at={at} engine={Object.values(data.engine).some(isReady)} />}
         {at === 'engines' ? <Engines onNext={() => go(to.start(all.length ? 'ask' : 'project'))} />
           : at === 'project' ? <PickProject start={draft?.source ?? ''} onFound={(d) => { setDraft(d); go(to.start('checks')); }} />
             : at === 'checks' && draft ? <ApproveChecks draft={draft} onChange={setDraft} onBack={() => go(to.start('project'))} onAdded={(p) => { setAdded(p); setDraft(null); go(to.start('ask'), { replace: true }); }} />

@@ -38,7 +38,7 @@ function WhyAsked() {
   const parts = d?.kind === 'land' && d.candidateId === c.id ? d.detail.split('\n\n').filter((p) => p !== c.summary && !p.startsWith('Worth a look:')) : [];
   const why = parts.find((p) => p.startsWith('Why you are asked:')), assumed = parts.find((p) => p.startsWith('Assumed without an answer:'));
   // The reason is often the flag itself. Once is enough.
-  const reason = why && !flags.some((f) => why.toLowerCase().includes(f.toLowerCase())) && mode !== 'everything' ? why.replace('Why you are asked: ', 'You are asked because: ') : null;
+  const reason = why && !flags.some((f) => why.toLowerCase().includes(f.toLowerCase())) && mode !== 'everything' ? why.replace('Why you are asked: ', 'Why it waits for you: ') : null;
   if (!reason && !flags.length && !assumed) return null;
   return (
     <div className="mt-3 flex max-w-[66ch] flex-col gap-1 text-ui text-ink-2">

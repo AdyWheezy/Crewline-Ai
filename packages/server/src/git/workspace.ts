@@ -42,7 +42,7 @@ export class Workspaces {
   /** One thing at a time in one folder: they share an index and a record. */
   alone<T>(folder: string, work: () => Promise<T>): Promise<T> { return this.#m.exclusive(`folder:${basename(folder)}`, work); }
 
-  async create(project: Project, o: { attemptId: string; branch: string; from: string }): Promise<Worktree> {
+  async create(project: Project, o: { attemptId: string; branch: string; from: string; base?: string }): Promise<Worktree> {
     const { work } = this.#m.paths(project.id), path = join(work, safeId(o.attemptId));
     branchRef(o.branch);
     if (!isSha(o.from)) throw new Error('A worktree starts from an exact commit.');
@@ -52,7 +52,7 @@ export class Workspaces {
     if (had && !had.removedAt && existsSync(path)) return this.#update(project, path, had, o.from);
     if (existsSync(path)) await rename(path, `${path}.aside-${Date.now()}`);
     // A folder that was lost starts again from the work handed in last. What that work is measured against stays the same.
-    const bases = had?.bases.length ? had.bases : [o.from], base = bases.at(-1)!, refs = had?.refs ?? [`refs/crewline/base/${o.attemptId}/1`];
+    const bases = had?.bases.length ? had.bases : [o.base ?? o.from], base = bases.at(-1)!, refs = had?.refs ?? [`refs/crewline/base/${o.attemptId}/1`];
     if (!had) await this.#m.setRef(project, refs[0]!, base);
     const baseName = had?.baseName ?? await this.#nameFor(project, base), making = join(work, `.new-${randomUUID().slice(0, 8)}`);
     try {

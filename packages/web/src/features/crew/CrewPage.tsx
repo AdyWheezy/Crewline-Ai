@@ -22,7 +22,7 @@ import { ROLE } from './roles.ts';
 import { weekWords } from './week.ts';
 
 const ORDER = ['builder', 'reviewer', 'planner'];
-const GRID = 'lg:grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1.9fr)_minmax(0,1fr)] lg:items-center lg:gap-x-6';
+const GRID = 'sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1.6fr)_minmax(0,1.1fr)] sm:items-baseline sm:gap-x-6';
 
 /** Who works here, and the engines they run on. The address says which sheet is open, so Back closes it. */
 export default function CrewPage({ id }: CrewPageProps) {
@@ -65,11 +65,11 @@ function AgentRow({ agent: a, open }: { agent: Agent; open: boolean }) {
   const week = useTold((s, now) => weekWords(s.data, a, report, now));
   const model = [modelName(engine, a.model), a.effort && `${a.effort} effort`].filter(Boolean).join(', ');
   return (
-    <li className={`relative border-t px-3 py-3 max-sm:px-4 has-[[data-row]:focus-visible]:outline-2 has-[[data-row]:focus-visible]:-outline-offset-2 has-[[data-row]:focus-visible]:outline-link ${open ? 'bg-sheet' : 'hover:bg-hover'} ${GRID}`}>
-      <div className="min-w-0 max-lg:flex max-lg:items-baseline max-lg:gap-2"><Link href={to.crew(a.id)} data-row="" className="font-mid outline-none after:absolute after:inset-0 after:content-['']">{a.name}</Link><p className="text-small text-ink-3">{ROLE[a.role].name}</p></div>
-      <p className="min-w-0 max-lg:mt-1 max-lg:text-small max-lg:text-ink-2">{engine?.label ?? a.engine}<span className="text-ink-3 max-lg:before:content-[',_'] lg:block lg:text-small">{model}</span></p>
-      <div className="min-w-0 max-lg:mt-1"><Doing agent={a} /></div>
-      <p className="text-small text-ink-3 max-lg:mt-1">{week && <span className="lg:hidden">Last seven days: </span>}{week}</p>
+    <li className={`relative border-t px-3 py-3 max-sm:px-4 sm:py-2.5 has-[[data-row]:focus-visible]:outline-2 has-[[data-row]:focus-visible]:-outline-offset-2 has-[[data-row]:focus-visible]:outline-link ${open ? 'bg-sheet' : 'hover:bg-hover'} ${GRID}`}>
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2"><Link href={to.crew(a.id)} data-row="" className="font-mid outline-none after:absolute after:inset-0 after:content-['']">{a.name}</Link><p className="text-small text-ink-3">{ROLE[a.role].name}</p></div>
+      <p className="min-w-0 max-sm:mt-1 max-sm:text-small max-sm:text-ink-2">{engine?.label ?? a.engine}<span className="text-ink-3">, {model.replace(/^Usual/, 'usual')}</span></p>
+      <div className="min-w-0 max-sm:mt-1"><Doing agent={a} /></div>
+      <p className="text-small text-ink-3 max-sm:mt-1">{week && <span className="sm:hidden">Last seven days: </span>}{week}</p>
     </li>
   );
 }
@@ -82,7 +82,7 @@ function Doing({ agent: a }: { agent: Agent }) {
   if (run) {
     const task = run.taskId ? data.task[run.taskId] : undefined, job = data.job[run.jobId], title = firstLine(task?.title ?? job?.title ?? 'a job', 70);
     const verb = { build: 'Building', review: 'Reviewing', plan: 'Planning', chat: 'Answering in' }[run.kind];
-    return <p className="flex items-start gap-2"><StateMark mark="working" className="mt-1" /><span className="min-w-0">{verb} <Link href={to.job(run.jobId, 'work', { task: run.taskId, run: run.id })} className="relative z-10 underline decoration-line-strong underline-offset-2 hover:decoration-ink">{title}</Link>{runs.length > 1 && <span className="text-ink-3"> and {runs.length - 1} more</span>}</span></p>;
+    return <p className="flex items-start gap-2"><StateMark mark="working" className="mt-1" /><span className="min-w-0">{verb} <Link href={to.job(run.jobId, 'work', { task: run.taskId, run: run.id })} className="relative z-10 underline decoration-line-strong underline-offset-2 hover:decoration-ink pointer-coarse:py-1">{title}</Link>{runs.length > 1 && <span className="text-ink-3"> and {runs.length - 1} more</span>}</span></p>;
   }
   if (a.paused) return say('stopped', 'Paused');
   if (!engine) return say('fail', 'Its engine is gone. Choose another');

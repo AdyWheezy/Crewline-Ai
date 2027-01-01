@@ -1,0 +1,27 @@
+# docker compose up -d --build, then docker compose logs crewline for the code that makes you the owner.
+services:
+  crewline:
+    build:
+      context: .
+      args:
+        # The agent programs to put in, with a space between: claude codex opencode
+        ENGINES: ${ENGINES:-}
+    image: crewline
+    restart: unless-stopped
+    ports:
+      # Only this computer. To let others in, put a proxy with https in front and name its address below.
+      - "127.0.0.1:${CREWLINE_PORT:-4747}:4747"
+    environment:
+      # CREWLINE_ORIGINS: https://crewline.example.com
+      # CREWLINE_EDITION: team
+      # CREWLINE_TRUST_PROXY: "true"
+      TZ: ${TZ:-UTC}
+    volumes:
+      - data:/data
+    stop_grace_period: 30s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Never mount the Docker socket here: an agent could use it to take over the whole computer.
+
+volumes:
+  data:

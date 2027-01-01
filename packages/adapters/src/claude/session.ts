@@ -76,7 +76,7 @@ export class ClaudeSession extends WireSession {
     if (!this.active || this.stopping) return { behavior: 'deny', message: 'The work was stopped.' };
     const key = JSON.stringify([ask.toolName, ask.input]);
     if (this.#remembered.has(key)) return { behavior: 'allow' };
-    const answer = await this.decide(toRequest(randomUUID(), ask.toolName, ask.input, this.ref.cwd, ask.toolUseId), gone);
+    const answer = await this.decide(toRequest(randomUUID(), ask.toolName, ask.input, this.ref.cwd, ask.toolUseId, this.#servers), gone);
     if (answer.allow) {
       if (answer.remember) this.#remembered.add(key);
       return { behavior: 'allow' };
@@ -138,7 +138,7 @@ export class ClaudeSession extends WireSession {
       } else if (block.type === 'thinking' && str(block.thinking)?.trim()) {
         this.emit({ type: 'reasoning', id: randomUUID(), text: String(block.thinking), ...child });
       } else if (block.type === 'tool_use' && str(block.id) && str(block.name)) {
-        const tool = String(block.name), input = obj(block.input), { kind, name, title } = describe(tool, input, this.ref.cwd);
+        const tool = String(block.name), input = obj(block.input), { kind, name, title } = describe(tool, input, this.ref.cwd, this.#servers);
         this.#calls.set(String(block.id), { tool, input });
         this.startTool({ id: String(block.id), kind, name, title, input, ...child });
       }

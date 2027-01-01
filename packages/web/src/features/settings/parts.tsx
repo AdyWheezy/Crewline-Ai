@@ -35,7 +35,7 @@ export const Items = ({ label, children }: { label: string; children: ReactNode 
 export function Item({ label, about, children, id, className }: { label: ReactNode; about?: ReactNode; children?: ReactNode; /** The control this labels. */ id?: string; className?: string }) {
   return (
     <div className={cx('grid gap-x-8 gap-y-2 border-t py-4 sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]', className)}>
-      <div className="min-w-0">{id ? <label htmlFor={id} className="font-mid">{label}</label> : <h3 className="text-ui font-mid">{label}</h3>}{about && <p className="mt-0.5 text-small text-ink-3">{about}</p>}</div>
+      <div className="min-w-0">{id ? <label htmlFor={id} className="font-mid">{label}</label> : <p className="font-mid">{label}</p>}{about && <p className="mt-0.5 text-small text-ink-3">{about}</p>}</div>
       <div className="min-w-0">{children}</div>
     </div>
   );
@@ -92,7 +92,7 @@ export function Options<V extends string>({ value, onChange, choices, label, dis
     </fieldset>
   );
 }
-export const LINK = 'text-link underline underline-offset-2';
+export const LINK = 'text-link underline underline-offset-2 pointer-coarse:py-1';
 /** Opens beside Crewline, without telling the other site where the person came from. */
 export const Out = ({ href, children }: { href: string; children: ReactNode }) => <a href={href} target="_blank" rel="noreferrer" className={LINK}>{children}</a>;
 /** A command to run somewhere else, with a button to copy it that is always in view. */

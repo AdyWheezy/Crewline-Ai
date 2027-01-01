@@ -13,6 +13,8 @@ import { bars, dayName, fresh, totals, type Measure } from './usage.ts';
 
 const NAME: Record<Measure, string> = { tokens: 'Tokens', runs: 'Runs', cost: 'Cost' };
 const HEAD = 'py-1.5 pr-4 text-left font-normal text-ink-3 last:pr-0', NUM = 'py-1.5 pr-4 text-right last:pr-0';
+/** Work always takes tokens, so none at all means the engine didn't say. */
+const told = (l: UsageLine): boolean => fresh(l) + l.cacheRead > 0;
 const cost = (n: number | null): string => (n === null ? 'Not reported' : money(n));
 
 /** What the crew used, by day, by engine, by agent and by project. A cost is only shown when an engine said it. */
@@ -36,7 +38,7 @@ function Report({ r, measure, table, oneProject }: { r: UsageReport; measure: Me
   return (
     <>
       <p className="max-w-[66ch] text-ui">
-        {r.landed ? `${count(r.landed, 'task')} merged` : 'Nothing merged'}, {r.sentBack ? `and reviewers sent work back ${count(r.sentBack, 'time')}` : 'and nothing was sent back'}. {all.costUsd === null ? 'No engine reported what it cost.' : `Engines reported ${money(all.costUsd)}${r.costPerLandedUsd !== null ? `, or ${money(r.costPerLandedUsd)} for each merged task` : ''}${partly ? '. Some don’t say what they cost, so the real cost is higher' : ''}.`}
+        {r.landed ? `${count(r.landed, 'task')} merged` : 'Nothing merged'}, {r.sentBack ? `and reviewers sent work back ${r.sentBack === 1 ? 'once' : count(r.sentBack, 'time')}` : 'and nothing was sent back'}. {all.costUsd === null ? 'No engine reported what it cost.' : `Engines reported ${money(all.costUsd)}${r.costPerLandedUsd !== null ? `, or ${money(r.costPerLandedUsd)} for each merged task` : ''}${partly ? '. Some don’t say what they cost, so the real cost is higher' : ''}.`}
       </p>
       <Section title={title} className="mt-6" actions={measure === 'tokens' && !table && <Legend />}>
         {table ? <DaysTable r={r} /> : measure === 'cost' && all.costUsd === null ? <EmptyLine>No engine reported a cost in this time.</EmptyLine> : measure === 'tokens' && !fresh(all) && !all.cacheRead ? <EmptyLine>No engine reported any tokens in this time.</EmptyLine> : <DayChart bars={bars(r.days, measure)} measure={measure} label={title} />}
@@ -62,7 +64,7 @@ function Split({ title, lines, measure }: { title: string; lines: UsageLine[]; m
           <tr key={l.key} className="border-t">
             <th scope="row" className="truncate py-1.5 pr-4 text-left font-mid">{l.label}</th>
             <td aria-hidden className="pr-4"><span className="block h-2 rounded-r-[4px] bg-ink" style={{ width: most && of(l) ? `max(2px, ${(of(l) / most) * 100}%)` : 0 }} /></td>
-            <td className={col('tokens')}>{short(fresh(l))}</td><td className={cx(NUM, 'text-ink-3 max-lg:hidden')}>{short(l.cacheRead)}</td><td className={col('runs')}>{l.runs}</td><td className={cx(col('cost'), l.costUsd === null && 'text-ink-3')}>{cost(l.costUsd)}</td>
+            <td className={cx(col('tokens'), !told(l) && 'text-ink-3')}>{told(l) ? short(fresh(l)) : 'Not reported'}</td><td className={cx(NUM, 'text-ink-3 max-lg:hidden')}>{told(l) ? short(l.cacheRead) : '–'}</td><td className={col('runs')}>{l.runs}</td><td className={cx(col('cost'), l.costUsd === null && 'text-ink-3')}>{cost(l.costUsd)}</td>
           </tr>
         ))}</tbody>
       </table>

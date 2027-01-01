@@ -138,8 +138,8 @@ export function sample(name: SampleName = 'busy', now = Date.now()): Snapshot {
     decide('dec_tax', 'land', 12 * MIN, taxTask, 'job_tax', 'Merge “Round tax once, on the total”?', 'Why you are asked: touches a protected path.\n\nWorth a look:\n- Touches a protected path', [{ id: 'merge', label: 'Merge' }, { id: 'changes', label: 'Ask for changes', needsText: true }, { id: 'drop', label: 'Leave it out', hint: 'The branch is kept for 14 days' }]);
 
     // A plan with a question in it.
-    const search = (t: string, id: string): Contract => contract(t, [crit(id, `${t} works on its own`)]);
-    job('job_search', 112, 46 * MIN, 'Move search to its own service', { state: 'plan_ready', ask: 'Search slows the whole shop down when the catalogue is rebuilt. Move it out.', plan: planOf('Rebuilding the catalogue no longer slows the shop', [['Search service with its own index', search('Search service', 'a1')], ['Send catalogue changes to it', search('Catalogue changes', 'b1'), ['t1']], ['Shop asks the new service', search('Shop uses the service', 'c1'), ['t1']], ['Fall back when search is down', search('Fallback', 'd1'), ['t3']], ['Remove the old index', search('Old index gone', 'e1'), ['t2', 't3']]], { approvedBy: null, notDoing: ['Changing how results are ranked'], decisions: ['The shop calls it over HTTP, so it can be deployed by itself.'] }) });
+    const search = (id: string, t: string, shown: string): Contract => contract(t, [crit(id, shown)]);
+    job('job_search', 112, 46 * MIN, 'Move search to its own service', { state: 'plan_ready', ask: 'Search slows the whole shop down when the catalogue is rebuilt. Move it out.', plan: planOf('Rebuilding the catalogue no longer slows the shop', [['Search service with its own index', search('a1', 'A small service that answers searches from an index of its own.', 'It finds the same products as the shop does today')], ['Send catalogue changes to it', search('b1', 'The shop tells the service when a product is added, changed or removed.', 'A new price can be found within a minute'), ['t1']], ['Shop asks the new service', search('c1', 'The search box asks the service instead of the shop database.', 'Searching still works while the catalogue is rebuilt'), ['t1']], ['Fall back when search is down', search('d1', 'The shop uses its old search when the service does not answer.', 'With the service stopped, a search still gives results'), ['t3']], ['Remove the old index', search('e1', 'The old index and the job that rebuilt it are no longer needed.', 'Nothing in the shop reads the old index'), ['t2', 't3']]], { approvedBy: null, notDoing: ['Changing how results are ranked'], decisions: ['The shop calls it over HTTP, so it can be deployed by itself.'] }) });
     decide('dec_search', 'plan', 40 * MIN, null, 'job_search', 'The plan is ready: 5 tasks', 'Search moves out in five steps. The shop keeps working after each one.', [{ id: 'start', label: 'Start' }, { id: 'changes', label: 'Ask for changes', needsText: true }, { id: 'drop', label: 'Cancel the job' }], { payload: { planVersion: 1 } });
 
     job('job_login', 115, 70 * MIN, 'Let people sign in with a passkey');
@@ -205,6 +205,14 @@ export function sample(name: SampleName = 'busy', now = Date.now()): Snapshot {
 /** What an agent did in one run, for the work view. */
 export function sampleSteps(runId: string, now = Date.now()): Step[] {
   const step = (n: number, kind: Step['kind'], title: string, more: Partial<Step> = {}): Step => ({ runId, n, at: new Date(now - (14 - n) * 45_000).toISOString(), kind, tool: null, name: null, title, body: null, status: kind === 'tool' ? 'ok' : null, exitCode: null, ms: kind === 'tool' ? 240 + n * 130 : null, ...more });
+  if (runId === 'run_cartsr') return [
+    step(1, 'notice', 'Started in a copy it can only read'), step(2, 'message', 'I start with what was asked: a cart has to survive signing out, and an old one must not come back.'),
+    step(3, 'tool', 'Read db/migrations/018-saved-carts.sql', { tool: 'read', name: 'Read' }), step(4, 'tool', 'Read src/carts/save.ts', { tool: 'read', name: 'Read' }), step(5, 'tool', 'Read src/carts/save.test.ts', { tool: 'read', name: 'Read' }),
+    step(6, 'message', 'The table keeps one cart for each person, so saving twice replaces the first. That is what the plan says.'),
+    step(7, 'tool', 'npm test -- carts', { tool: 'execute', name: 'Bash', exitCode: 0, ms: 6100, body: '31 tests, 31 pass' }), step(8, 'note', 'Robin Vale: Look at what happens to an item that is no longer sold.'),
+    step(9, 'tool', 'Search for “discontinued”', { tool: 'search', name: 'Grep', body: 'src/carts/save.ts:41' }), step(10, 'message', 'It is left out when the cart is opened again, and the customer is told. I am checking that a test covers it.'),
+    step(11, 'tool', 'npm test -- carts/discontinued', { tool: 'execute', name: 'Bash', status: 'running', ms: null }),
+  ];
   return [
     step(1, 'notice', 'Started in a clean copy of main'), step(2, 'message', "I'll look at how the total is worked out first."),
     step(3, 'tool', 'Read src/orders/tax.ts', { tool: 'read', name: 'Read' }), step(4, 'tool', 'Search for “round(”', { tool: 'search', name: 'Grep', body: 'src/orders/tax.ts:12\nsrc/orders/refund.ts:18' }),
@@ -218,7 +226,7 @@ export function sampleSteps(runId: string, now = Date.now()): Step[] {
 export const SAMPLE_PATCH = `diff --git a/src/orders/tax.ts b/src/orders/tax.ts
 --- a/src/orders/tax.ts
 +++ b/src/orders/tax.ts
-@@ -9,9 +9,11 @@ import { round } from './money.ts';
+@@ -9,8 +9,9 @@ import { round } from './money.ts';
  
  /** Tax for a whole order, in cents. */
  export function orderTax(items: Item[], rate: number): number {

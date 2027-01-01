@@ -7,8 +7,17 @@ const toml = (text: string): string => JSON.stringify(text);
  * Codex reads a repository's own .codex folder (settings, hooks, MCP servers) only when the project is trusted, and an
  * answer for the exact folder wins over any other. So this says no, for this run, whatever was said before.
  */
-export function serverArgs(cwd: string): string[] {
-  return ['app-server', '-c', `projects={${toml(cwd)}={trust_level="untrusted"}}`, '-c', 'check_for_update_on_startup=false'];
+export function serverArgs(cwd: string, access: Key = {}): string[] {
+  return ['app-server', '-c', `projects={${toml(cwd)}={trust_level="untrusted"}}`, '-c', 'check_for_update_on_startup=false',
+    // A key from Crewline is only for this run. Kept in memory, it never replaces the sign-in the person has.
+    ...(access.key ? ['-c', 'cli_auth_credentials_store="ephemeral"'] : []), ...(access.key && access.address ? ['-c', `openai_base_url=${toml(access.address)}`] : [])];
+}
+
+export interface Key { key?: string; address?: string }
+/** Codex doesn't read a key from its environment in this mode, so it is taken out, where the agent's commands would see it, and handed over when it signs in. */
+export function takeKey(env: Record<string, string>): { env: Record<string, string>; access: Key } {
+  const { OPENAI_API_KEY: key, OPENAI_BASE_URL: address, ...rest } = env;
+  return { env: rest, access: { ...(key ? { key } : {}), ...(address ? { address } : {}) } };
 }
 
 const ACCESS: Record<Access, { sandbox: string; approvalPolicy: string }> = {

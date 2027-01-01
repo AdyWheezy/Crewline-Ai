@@ -55,7 +55,8 @@ export function AskBox({ large, start = '' }: { /** For an empty screen: always 
     if (!ask) { box.current?.focus(); return; }
     const kept = files;
     setText(''); setFiles([]); saveDraft('');
-    if (!large) box.current?.focus();
+    // The large box goes away with the first job. Whoever works with the keyboard goes on from the page itself.
+    if (large) setTimeout(() => { if (document.activeElement === document.body) document.getElementById('main')?.focus({ preventScroll: true }); }, 100); else box.current?.focus();
     const made = await act('job.create', { projectId: project.id, ask, planMode: plan, builderId: builder || undefined, attachments: kept.map(({ name, mime, data }) => ({ name, mime, data })) });
     if (!made.ok) { setText((now) => now || ask); setFiles(kept); setOpen(true); return; }
     const job = made.value;

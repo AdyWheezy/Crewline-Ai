@@ -29,6 +29,7 @@ export function Changes() {
   const [whole, setWhole] = useState(false), since = before && !whole ? before.id : null;
   const asked = useAsk('candidate.diff', c ? { id: c.id, ...(since ? { since } : {}) } : null, { forever: true }), files = asked.data?.files ?? NONE;
   const groups = useMemo(() => groupFiles(files, c?.startHere.map((s) => s.path) ?? []), [files, c]), order = useMemo(() => groups.flatMap((g) => g.files.map((f) => ({ f, folded: g.folded }))), [groups]);
+  const builder = useApp((s) => s.data.agent[focus.task?.builderId ?? '']?.name);
   const viewed = useViewed(), look = useDiffView(), phone = useMedia(PHONE), wrap = look.wrap ?? phone;
   const draftKey = c?.id ?? '', draft = useDraft(draftKey), d = focus.decision, asking = can && d?.kind === 'land' && d.candidateId === c?.id && !shown.newer;
   const [opened, setOpened] = useState<Record<string, boolean>>({}), [writing, setWriting] = useState<{ path: string; at: { line: number | null; removed?: number } } | null>(null);
@@ -107,7 +108,7 @@ export function Changes() {
                     {groups.length > 1 && <h2 className="pt-2 pb-1.5 text-ui font-strong">{g.title}{g.folded && <span className="ml-2 font-normal text-ink-3">{count(g.files.length, 'file')}, folded</span>}</h2>}
                     {g.files.map((f) => {
                       const mine = writing?.path === f.path ? writing.at : undefined, notes = draft.comments.some((n) => n.path === f.path) ? draft.comments.filter((n) => n.path === f.path) : NONE;
-                      return <FilePane key={f.path} file={f} why={c.startHere.find((s) => s.path === f.path)?.why} open={isOpen({ f, folded: g.folded })} viewed={isViewed(f.path)} split={look.split} wrap={wrap} notes={notes} writing={mine}
+                      return <FilePane key={f.path} file={f} why={c.startHere.find((s) => s.path === f.path)?.why} by={builder} open={isOpen({ f, folded: g.folded })} viewed={isViewed(f.path)} split={look.split} wrap={wrap} notes={notes} writing={mine}
                         onOpen={onOpen} onViewed={onViewed} onWrite={asking ? onWrite : undefined} onSave={onSave} onChange={onChange} onDrop={onDrop} />;
                     })}
                   </div>

@@ -25,7 +25,7 @@ export interface CheckDef {
   /** Must pass before anything lands. */
   required: boolean;
   timeoutSec: number;
-  /** Goes up when the command changes, so old results are not reused. */
+  /** Goes up when the command or what is run before it changes, so old results are not reused. */
   version: number;
   /** A person must approve a check before Crewline runs it. Null while it is only suggested. */
   approvedBy: string | null;
@@ -137,7 +137,7 @@ export interface Task extends Row {
   feedback: Feedback[];
   doneAt: string | null; landedSha: string | null;
 }
-export interface Feedback { from: 'check' | 'review' | 'person' | 'landing' | 'system'; text: string; at: string }
+export interface Feedback { from: 'check' | 'review' | 'person' | 'landing' | 'system'; text: string; at: string; files?: Attachment[] }
 
 export interface Attempt extends Row {
   taskId: string; n: number; branch: string; worktree: string; builderId: string; engine: EngineId;
@@ -228,7 +228,9 @@ export interface Decision extends Row {
   title: string; detail: string;
   options: { id: string; label: string; hint?: string; needsText?: boolean }[];
   suggested: string | null; allowText: boolean;
-  payload: { command?: string; paths?: string[]; cwd?: string; planVersion?: number; checkId?: string; resumeAt?: string } | null;
+  payload: { command?: string; paths?: string[]; cwd?: string; planVersion?: number; checkId?: string; resumeAt?: string;
+    /** The branch that broke, or the engine that can't work, when that is what this is about. */
+    branch?: string; engine?: EngineId } | null;
   status: 'open' | 'answered' | 'expired'; snoozedUntil: string | null;
   answer: { option: string; text: string | null; by: string; at: string } | null;
 }
@@ -247,6 +249,8 @@ export interface Settings extends Row {
   quietMinutes: number;
   dailyBudgetUsd: number | null;
   instructions: string;
+  /** How many days the steps of finished runs are kept. 30 when it isn't set. */
+  keepStepsDays?: number;
 }
 
 // ---------------------------------------------------------------- tables

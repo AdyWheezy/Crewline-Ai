@@ -6,6 +6,7 @@ import type { Writer } from '../store/store.ts';
 import { Recorder } from './activity.ts';
 import { instructionsFor } from './brief.ts';
 import { Meter, addUsage, budgetShare, countedBefore, saveUsageDay } from './budget.ts';
+import { files, pictures } from './attach.ts';
 import type { Ctx, LiveRun } from './context.ts';
 import { hostFor } from './permissions.ts';
 import { agentActor, once, settings, engineRow } from './rows.ts';
@@ -50,7 +51,7 @@ export async function runAgent(ctx: Ctx, spec: RunSpec, signal: AbortSignal): Pr
     return row;
   });
   const live: LiveRun = {
-    run, agent, cwd: spec.cwd, access: spec.access, session: null, handedIn: false, plan: null, planTries: 0, review: null, notes: [], toldAt: store.now().toISOString(), waiting: 0, answers: new Map(), stopping: null,
+    run, agent, cwd: spec.cwd, access: spec.access, session: null, handedIn: false, plan: null, planTries: 0, review: null, notes: [], told: new Set((spec.kind === 'build' && task?.feedback || []).map((f) => f.text)), waiting: 0, answers: new Map(), stopping: null,
     stop(outcome, reason) { if (live.stopping) return; live.stopping = { outcome, reason }; abort.abort(); },
     finishSoon() { live.handedIn = true; setTimeout(() => { if (ctx.live.has(run.id)) abort.abort(); }, ctx.time.endTurnMs).unref(); },
   };
@@ -153,12 +154,11 @@ export async function runAgent(ctx: Ctx, spec: RunSpec, signal: AbortSignal): Pr
 
     let prompt = spec.prompt, reminded = false;
     for (;;) {
-      live.toldAt = store.now().toISOString();
       const end = await turn(session, prompt, abort.signal, ctx.time.stopMs, on);
       if (end.status === 'failed') { ({ outcome, failure, error } = meaning(end)); retryAt = end.retryAt ?? retryAt; break; }
       if (live.stopping || live.handedIn) break;
       if (end.status === 'stopped') { outcome = 'infra'; failure = 'unknown'; error = 'The engine stopped by itself.'; break; }
-      if (live.notes.length) { prompt = text(takeNotes(ctx, live)); recorder.note('Passed on a message'); continue; }
+      if (live.notes.length) { const said = takeNotes(ctx, live); prompt = [...text(said.text), ...said.images]; recorder.note('Passed on a message'); continue; }
       if (!spec.remind || reminded) break;
       reminded = true;
       recorder.note(`Reminded ${agent.name} to hand in`);
@@ -214,10 +214,10 @@ function noteLimit(ctx: Ctx, agent: Agent, e: Extract<AgentEvent, { type: 'limit
 }
 
 /** Hands over what people have said since the agent last looked, and records that it arrived. */
-export function takeNotes(ctx: Ctx, live: LiveRun): string {
+export function takeNotes(ctx: Ctx, live: LiveRun): { text: string; images: ReturnType<typeof pictures> } {
   const notes = live.notes.splice(0);
-  live.toldAt = ctx.store.now().toISOString();
+  for (const n of notes) live.told.add(n.text);
   const rows = notes.flatMap((n) => { const m = n.messageId ? ctx.store.get('message', n.messageId) : null; return m && m.delivery !== 'delivered' ? [m] : []; });
   if (rows.length) ctx.store.commit({ type: 'message.delivered', text: `${live.agent.name} got the message`, projectId: live.run.projectId, jobId: live.run.jobId, taskId: live.run.taskId }, (w) => rows.forEach((m) => w.set('message', m, { delivery: 'delivered' })));
-  return notes.map((n) => (n.messageId ? `The person you work for says:\n${n.text}` : n.text)).join('\n\n');
+  return { text: notes.map((n) => [n.messageId ? `The person you work for says:\n${n.text}` : n.text, files(n.more ?? [])].filter(Boolean).join('\n\n')).join('\n\n'), images: pictures(notes.flatMap((n) => n.more ?? [])) };
 }

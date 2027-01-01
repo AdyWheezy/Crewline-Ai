@@ -6,8 +6,8 @@ import type { AgentProvider, ClientFrame, Engine, Member, Project, Role, ServerF
 import { NO_USAGE, ZERO } from '@crewline/protocol';
 import type { CommandName, CommandOutput } from '@crewline/protocol/commands';
 import { WebSocket } from 'ws';
-import { cookieName } from '../src/http/cookie.ts';
 import { Front, type FrontOptions } from '../src/http/listen.ts';
+import { KEY_PREFIX, KEYED, PAGE_KEY, SPEAKS } from '../src/http/pass.ts';
 import type { Config, Services } from '../src/ports.ts';
 import { Store } from '../src/store/store.ts';
 
@@ -30,9 +30,11 @@ export async function open(config: Partial<Config> = {}, fakes: Fakes = {}, opti
   for (const [k, v] of Object.entries(fakes)) Object.assign((services as unknown as Record<string, object>)[k]!, v);
   await front.listen(services, async () => Response.json({ agent: true }));
 
-  const url = front.local, name = cookieName(cfg), sockets: WebSocket[] = [];
+  const url = front.local, name = front.pass.cookie, sockets: WebSocket[] = [];
+  /** Our own page adds its key to everything it sends. For tests of what happens without it, send an empty one. */
+  const keyOf = (cookie: string | null | undefined): string => (cookie?.startsWith(`${name}=`) ? front.pass.keyFor(cookie.slice(name.length + 1)) : '');
   const send = (method: string, path: string, { headers = {}, body }: { headers?: Record<string, string>; body?: string | Buffer } = {}): Promise<Reply> => new Promise((done, fail) => {
-    const req = request(`${url}/`, { method, path, headers }, (res) => {
+    const req = request(`${url}/`, { method, path, headers: { ...(headers.cookie ? { [PAGE_KEY]: keyOf(headers.cookie) } : {}), ...headers } }, (res) => {
       const parts: Buffer[] = [];
       res.on('data', (d: Buffer) => parts.push(d)).on('end', () => {
         const text = Buffer.concat(parts).toString();
@@ -46,7 +48,7 @@ export async function open(config: Partial<Config> = {}, fakes: Fakes = {}, opti
   });
   const post = (path: string, input: unknown = {}, cookie?: string, headers: Record<string, string> = {}): Promise<Reply> =>
     send('POST', path, { headers: { origin: url, 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...headers }, body: JSON.stringify(input) });
-  const cookieFor = (memberId: string): string => `${name}=${front.accounts.sessions.create(memberId)}`;
+  const cookieFor = (memberId: string): string => `${name}=${front.accounts.sessions.create(memberId, KEYED)}`;
   const person = (role: Role, email: string | null = null): { member: Member; cookie: string } => {
     const member = front.accounts.addMember({ name: role[0]!.toUpperCase() + role.slice(1), email, role });
     return { member, cookie: cookieFor(member.id) };
@@ -58,8 +60,8 @@ export async function open(config: Partial<Config> = {}, fakes: Fakes = {}, opti
       if (r.status !== 200) throw Object.assign(new Error(`${r.status} ${r.body?.error ?? r.text}`), { reply: r });
       return r.body;
     },
-    live: (cookie: string | null, headers: Record<string, string> = { origin: url }) => {
-      const ws = new WebSocket(`${url.replace('http', 'ws')}/live`, { headers: { ...headers, ...(cookie ? { cookie } : {}) } });
+    live: (cookie: string | null, headers: Record<string, string> = { origin: url }, key = keyOf(cookie)) => {
+      const ws = new WebSocket(`${url.replace('http', 'ws')}/live`, [SPEAKS, ...(key ? [KEY_PREFIX + key] : [])], { headers: { ...headers, ...(cookie ? { cookie } : {}) } });
       const frames: ServerFrame[] = [];
       sockets.push(ws);
       ws.on('message', (d) => frames.push(JSON.parse(String(d))));

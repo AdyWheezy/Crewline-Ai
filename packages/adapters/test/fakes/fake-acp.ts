@@ -10,7 +10,7 @@ start();
 if (process.argv.includes('--version')) { console.log('fake 2.7.0'); process.exit(0); }
 if (!process.argv.includes('acp')) { console.error('error: unknown command'); process.exit(2); }
 
-let sessionId = '', promptId: unknown = null, prompts = 0, spent = 0, n = 0, command: ChildProcess | null = null, heard: ((text: string) => void) | null = null, busy = '';
+let sessionId = '', promptId: unknown = null, spent = 0, n = 0, command: ChildProcess | null = null, heard: ((text: string) => void) | null = null, busy = '';
 const asking = new Map<unknown, (r: Json) => void>(), chosen: Record<string, string> = { model: 'cloud/big', effort: 'medium', mode: as.has('yolo') ? 'yolo' : 'default' };
 const rpc = (m: Json): void => send({ jsonrpc: '2.0', ...m });
 const update = (u: Json, id = sessionId): void => rpc({ method: 'session/update', params: { sessionId: id, update: u } });
@@ -35,7 +35,6 @@ function end(stopReason: string): void {
   if (promptId === null) return;
   const id = promptId;
   promptId = null;
-  prompts++;
   spent += 0.25;
   if (as.has('cost')) update({ sessionUpdate: 'usage_update', used: 1070, size: 200000, cost: { amount: spent, currency: 'USD' } });
   // OpenCode's figures: cached tokens are counted apart, and are in the total.
@@ -98,6 +97,16 @@ async function turn(said: string): Promise<void> {
       words('and last.', 'm1');
       return end('end_turn');
     }
+    case 'helper': {
+      const _meta = { 'opencode/child-session': { id: 'kid', parentID: sessionId, depth: 1 } };
+      update({ sessionUpdate: 'session_info_update', _meta: { 'opencode/retry': { attempt: 1, error: { type: 'provider.rate-limit', message: 'Slow down' } } } });
+      update({ sessionUpdate: 'session_info_update', _meta: { 'opencode/retry': null } });
+      words('Mine.', 'm1');
+      update({ sessionUpdate: 'tool_call', toolCallId: 'kid:k1', name: 'read', title: 'read', kind: 'read', status: 'in_progress', rawInput: { path: 'a.js' }, _meta });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'kid:k1', status: 'completed', content: text('x'), _meta });
+      update({ sessionUpdate: 'agent_message_chunk', messageId: 'k', content: { type: 'text', text: 'The helper is done.' }, _meta });
+      return end('end_turn');
+    }
     case 'cut-off': words('Half'); return end('max_tokens');
     case 'refusal': return end('refusal');
     default: return hello();
@@ -122,7 +131,7 @@ listen((m) => {
       sessionId = String(p.sessionId ?? `ses_${randomUUID()}`);
       if (m.method === 'session/load') { update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Old question' } }); words('Old answer', 'old'); update({ sessionUpdate: 'tool_call', toolCallId: 'old', title: 'Old', status: 'completed', kind: 'read' }); }
       return reply({ ...(m.method === 'session/new' ? { sessionId } : {}), ...(as.has('older-models') ? { models: { currentModelId: 'one', availableModels: [{ modelId: 'one', name: 'One' }, { modelId: 'two', name: 'Two' }] } } : as.has('no-options') ? {} : options()) });
-    case 'session/set_config_option': chosen[String(p.configId)] = String(p.value); return reply(options());
+    case 'session/set_config_option': if (p.configId === 'model' && !/^(cloud\/(big|small)|local\/tiny)(\/high)?$/.test(String(p.value))) return refuse(-32602, `model not found: ${String(p.value)}`); chosen[String(p.configId)] = String(p.value); return reply(options());
     case 'session/set_model': case 'session/close': return reply({});
     case 'session/prompt': promptId = m.id; return void turn((p.prompt as Json[]).map((b) => String(b.text ?? '')).join('\n'));
     case '_session/steering':

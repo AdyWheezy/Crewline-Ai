@@ -84,6 +84,7 @@ listen((m) => {
   switch (m.method) {
     case 'initialize': ready = true; return reply({ userAgent: 'crewline/0.180.0 (Test 1.0; x86_64) unknown', codexHome: process.cwd(), platformFamily: 'unix', platformOs: 'linux' });
     case 'initialized': return;
+    case 'account/login/start': return reply({ type: 'apiKey' });
     case 'account/read': return reply({ account: scenario === 'signed-out' ? null : { type: 'chatgpt', email: 'someone@example.com', planType: 'pro' }, requiresOpenaiAuth: true });
     case 'model/list': {
       const model = (id: string, hidden = false): Json => ({ id, model: id, displayName: id.toUpperCase(), description: '', hidden, isDefault: false, defaultReasoningEffort: 'medium', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'high', description: '' }] });

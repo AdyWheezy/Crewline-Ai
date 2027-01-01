@@ -38,8 +38,7 @@ export function App() {
 
 /** Nearly always too short to see. Says something only when it isn't. */
 function Opening() {
-  const lost = useApp((s) => s.link === 'lost');
-  return lost ? (
-    <main className="grid h-dvh place-items-center p-6"><p role="status" className="max-w-[44ch] text-read">Can't reach Crewline. Check that it's running. This page keeps trying.</p></main>
-  ) : null;
+  const lost = useApp((s) => s.link === 'lost'), [late, setLate] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setLate(true), 600); return () => clearTimeout(t); }, []);
+  return <main className="grid h-dvh place-items-center p-6"><p role="status" className="max-w-[44ch] text-read text-ink-2">{lost ? "Can't reach Crewline. Check that it's running. This page keeps trying." : late ? 'Opening Crewline' : ''}</p></main>;
 }

@@ -1,5 +1,7 @@
 /** Shapes that are almost certainly a credential, whoever they belong to. Every repeat has a limit or a single way to match, so long output stays quick. */
 const SHAPES = new RegExp([
+  // What an agent shows Crewline to use its tools.
+  String.raw`\bcrewrun_[\w-]{20,}`,
   String.raw`\bsk-(?=[\w-]{0,60}\d)[\w-]{20,}`,
   String.raw`\b[sr]k_(?:live|test)_\w{16,}`,
   String.raw`\bgh[pousr]_\w{20,}`,
@@ -15,7 +17,7 @@ const SHAPES = new RegExp([
   String.raw`-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----(?:[^-]|-(?!----))*(?:-----END[A-Z ]{0,40}-{0,5})?`,
 ].join('|'), 'g');
 /** A quick look first: most output has none of these, and one short scan is far cheaper than the full patterns. */
-const HINT = /sk[-_]|rk_|gh[pousr]_|github_pat_|glpat-|xox|npm_|hf_|AIza|AKIA|ASIA|eyJ|PRIVATE KEY/;
+const HINT = /crewrun_|sk[-_]|rk_|gh[pousr]_|github_pat_|glpat-|xox|npm_|hf_|AIza|AKIA|ASIA|eyJ|PRIVATE KEY/;
 const IN_URL = /(:\/\/)[^\s/:@"']{0,200}:[^\s/@"']{1,400}@/g;
 const IN_HEADER = /\b(authorization["']?\s{0,4}[:=]\s{0,4}["']?(?:bearer|basic|token)\s{1,4})[^\s"']{8,}/gi;
 

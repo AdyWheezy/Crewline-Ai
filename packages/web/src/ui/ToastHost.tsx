@@ -10,7 +10,7 @@ export function ToastHost() {
   const [held, setHeld] = useState(false);
   return (
     <div role="region" aria-label="Messages" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)} onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-60 flex flex-col items-center gap-2 p-4 pb-[calc(--spacing(4)+var(--bottom-bar,0px)+env(safe-area-inset-bottom))]">
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-60 flex flex-col items-center gap-2 p-4 lg:items-start lg:px-5 pb-[calc(--spacing(4)+var(--bottom-bar,0px)+var(--foot,0px)+env(safe-area-inset-bottom))]">
       <div role="status" aria-live="polite" className="contents">{items.map((t) => <One key={t.id} toast={t} held={held} />)}</div>
     </div>
   );

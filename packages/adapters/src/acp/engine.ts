@@ -12,6 +12,8 @@ export interface AcpEngine {
   program?: Program;
   tested?: { from: string; before: string };
   steers?: boolean; usage?: Capabilities['usage']; cost?: Capabilities['cost'];
+  /** Only when `prepare` makes sure of it. */
+  ignoresRepoConfig?: Capabilities['ignoresRepoConfig'];
   /** Settings for one run, handed over in the environment and never written into the repository. */
   prepare?(at: { env: Record<string, string>; access: Access; servers: string[]; model?: string }): Promise<Prepared>;
 }

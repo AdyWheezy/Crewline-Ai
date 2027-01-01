@@ -1,12 +1,20 @@
+import { checksState } from '@crewline/protocol';
 import type { Ctx } from './context.ts';
 import { where } from './rows.ts';
-import type { CheckDef, CheckResult, Project, Task } from './types.ts';
+import type { Candidate, CheckDef, CheckResult, Project, Task } from './types.ts';
 
 export interface Place { on: CheckResult['on']; sha: string; /** What the result is filed under: the tree, so that the same files are never checked twice. */ tree: string }
 
 /** For the default branch results are filed under the commit, because that is all we know it by. A commit is never also a tree. */
 export const baseOf = (sha: string): Place => ({ on: 'base', sha, tree: sha });
 export const required = (project: Project): CheckDef[] => project.checks.filter((c) => c.required && c.approvedBy);
+
+/** Changes when a person changes what has to pass, so results are never mixed up with those of other checks. */
+export const checksKey = (project: Project): string => JSON.stringify([project.setup?.command ?? null, ...required(project).map((c) => [c.id, c.version])]);
+/** The checks as they are now haven't been run on this candidate. */
+export function isStale(ctx: Ctx, project: Project, candidate: Candidate): boolean {
+  return checksState(candidate, project.checks, ctx.store.list('check_result', 'taskId = ?', candidate.taskId)).state === 'pending';
+}
 
 const same = (ctx: Ctx, project: Project, check: CheckDef, tree: string): CheckResult[] =>
   ctx.store.list('check_result', 'treeSha = ? and checkId = ? order by id desc', tree, check.id).filter((r) => r.projectId === project.id && r.checkVersion === check.version);

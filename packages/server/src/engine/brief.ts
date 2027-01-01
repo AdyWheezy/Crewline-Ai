@@ -75,7 +75,7 @@ function contractText(ctx: Ctx, job: Job, task: Task, project: Project): string 
     bullets('Out of scope:', c.outOfScope), bullets('Probably these files:', c.expectedPaths),
     bullets('This task provides, exactly like this:', c.provides.map((p) => `${p.name}: ${p.shape}`)),
     bullets('It can count on, already merged:', c.consumes.map((u) => `${u.name}: ${job.plan?.tasks.find((t) => t.key === u.from)?.contract.provides.find((p) => p.name === u.name)?.shape ?? 'see the code'}`)),
-    bullets('Already decided:', job.plan?.decisions ?? []), bullets('Not part of the job:', job.plan?.notDoing ?? []),
+    bullets('Already decided:', job.plan?.decisions ?? []), bullets('The person answered:', answersFor(ctx, job.id, task.id).map((a) => `${a.question} ${a.answer}`)), bullets('Not part of the job:', job.plan?.notDoing ?? []),
     bullets('Other tasks in this job, done by others. Leave their parts alone:', others.map((t) => `${t.title}${t.phase === 'done' ? ' (merged)' : ''}`)),
   ].filter(Boolean).join('\n\n');
 }
@@ -142,13 +142,16 @@ export function handoffFrom(ctx: Ctx, task: Task, attempt: Attempt, why: string,
 const openFindings = (ctx: Ctx, task: Task): Brief['findings'] => (ctx.store.list('review', `taskId = ? and json_extract(doc, '$.status') = 'done' order by id desc limit 1`, task.id)[0]?.findings ?? [])
   .filter((f) => isBlocking(f) && !f.waivedBy).map((f) => ({ id: f.id, claim: f.claim, file: f.file, answer: f.answer }));
 
+/** What was asked about this task, and what was settled before there were any tasks. */
+const answersFor = (ctx: Ctx, jobId: string, taskId: string | null): Brief['answers'] => ctx.store.list('decision', `jobId = ? and status = 'answered' and json_extract(doc, '$.kind') = 'question' order by id`, jobId)
+  .filter((d: Decision) => d.taskId === null || d.taskId === taskId).map((d) => ({ question: d.title, answer: answerText(d) }));
+
 export function briefFor(ctx: Ctx, live: LiveRun): Brief {
   const { run } = live, project = ctx.store.must('project', run.projectId), job = ctx.store.must('job', run.jobId), task = run.taskId ? ctx.store.must('task', run.taskId) : null;
-  const answers = ctx.store.list('decision', `jobId = ? and status = 'answered' and json_extract(doc, '$.kind') = 'question'`, job.id).filter((d: Decision) => d.taskId === run.taskId).map((d) => ({ question: d.title, answer: answerText(d) }));
   return {
     kind: run.kind, job: { title: job.title, request: job.ask, goal: job.plan?.goal ?? null, decisions: job.plan?.decisions ?? [], notDoing: job.plan?.notDoing ?? [] },
     task: task && { title: task.title, ...task.contract, checklist: task.checklist }, checks: checksOf(project), notes: project.notes,
-    feedback: run.kind === 'build' ? task?.feedback ?? [] : [], findings: task && run.kind !== 'chat' ? openFindings(ctx, task) : [], answers,
+    feedback: run.kind === 'build' ? task?.feedback ?? [] : [], findings: task && run.kind !== 'chat' ? openFindings(ctx, task) : [], answers: answersFor(ctx, job.id, run.taskId),
     limits: task ? { repairsLeft: LIMITS.repairs - task.counters.repairs, reviewRoundsLeft: LIMITS.reviews - task.counters.reviews, budgetUsd: job.budgetUsd, usedUsd: job.usage.costUsd } : { tasksAtMost: 7 },
     instructions: instructionsFor(ctx, run.kind, project, live.agent.instructions),
   };

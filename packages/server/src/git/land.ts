@@ -16,9 +16,9 @@ export async function combine(m: Mirrors, project: Project, headSha: string, mes
 }
 
 /** Undoes one merge as a new commit. Everything that came after it stays. */
-export async function revertCommit(m: Mirrors, project: Project, landedSha: string, message: string): Promise<Combined> {
-  const base = await latest(m, project);
-  if (!(await m.isAncestor(project, landedSha, base))) throw new Refused(409, `That merge isn't in ${project.defaultBranch}, so there is nothing to undo.`);
+export async function revertCommit(m: Mirrors, project: Project, landedSha: string, message: string, onto?: string): Promise<Combined> {
+  const base = await latest(m, project, onto);
+  if (!(await m.isAncestor(project, landedSha, base))) throw new Refused(409, `That merge isn't in ${onto ?? project.defaultBranch}, so there is nothing to undo.`);
   const before = (await m.git.raw(['rev-parse', '--verify', '--quiet', `${landedSha}^1`], m.bare(project))).out.trim();
   if (!before) throw new Refused(409, 'That is the very first commit, so it can\'t be undone.');
   const made = await join(m, project, base, ['merge-tree', '--write-tree', '--no-messages', '--name-only', '-z', `--merge-base=${landedSha}`, base, before], [base], message);

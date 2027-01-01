@@ -23,7 +23,7 @@ const http: Backend = async (path, { method, body, signal }) => {
   }
   const data: unknown = await res.json().catch(() => undefined);
   if (res.ok && data !== undefined) return data;
-  const refusal = data && typeof data === 'object' && 'error' in data ? (data as Refusal) : null;
+  const refusal = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string' ? (data as Refusal) : null;
   // A proxy or the dev server answers for a server that isn't there, in its own words.
   if (!refusal) throw new ApiError(res.status >= 500 ? 'offline' : 'failed', res.status >= 500 ? "Can't reach Crewline. Check that it's running, then try again." : 'Something went wrong. Try again.');
   if (refusal.code === 'signed-out' && path !== '/api/me') onSignedOut(refusal);

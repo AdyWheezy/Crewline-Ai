@@ -27,7 +27,7 @@ export function Row({ title, href, onOpen, line, lead, aside, foot, selected, cl
         </div>
         {aside && <div className="relative z-10 flex shrink-0 flex-col items-end gap-0.5 text-small text-ink-3">{aside}</div>}
       </div>
-      {foot && <div className="-mt-1 pb-3 pl-4 sm:hidden">{foot}</div>}
+      {foot && <div className="-mt-1 px-4 pb-3 sm:hidden">{foot}</div>}
       {children && <div className="relative z-10">{children}</div>}
     </li>
   );

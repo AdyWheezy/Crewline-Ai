@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { Route, Switch, useLocation, useRoute } from 'wouter';
 import { useStore } from 'zustand';
+import { cx } from '../../lib/cx.ts';
+import { PHONE, useMedia } from '../../lib/media.ts';
 import { notify } from '../../lib/notify.ts';
 import { tabTitle } from '../../lib/title.ts';
 import { PATTERN, placeOf, to, type CrewPageProps, type HistoryPageProps, type JobPageProps, type ProjectPageProps, type SettingsPageProps, type StartPageProps } from '../../routes.ts';
@@ -11,6 +13,7 @@ import { app } from '../../state/store.ts';
 import { listenForKeys, openMenu, ui, useKeys } from '../../state/ui.ts';
 import { asking } from '../../ui/confirm.ts';
 import { ErrorBoundary } from '../../ui/ErrorBoundary.tsx';
+import { loadMenus } from '../../ui/Menu.tsx';
 import { EmptyLine } from '../../ui/Quiet.tsx';
 import { stepRow } from '../../ui/Row.tsx';
 import { focusAsk } from '../ask/focus.ts';
@@ -19,7 +22,7 @@ import { BottomBar, DemoBanner, LinkLine, TopBar } from './Bars.tsx';
 
 const load = {
   jobs: () => import('../jobs/JobsPage.tsx'), crew: () => import('../crew/CrewPage.tsx'), history: () => import('../history/HistoryPage.tsx'), settings: () => import('../settings/SettingsPage.tsx'),
-  project: () => import('../project/ProjectPage.tsx'), start: () => import('../start/StartPage.tsx'), menu: () => import('./CommandMenu.tsx'), keys: () => import('./KeysSheet.tsx'), confirm: () => import('../../ui/ConfirmHost.tsx'),
+  project: () => import('../project/ProjectPage.tsx'), start: () => import('../start/StartPage.tsx'), menu: () => import('./CommandMenu.tsx'), keys: () => import('./KeysSheet.tsx'), confirm: () => import('../../ui/ConfirmHost.tsx'), menus: loadMenus,
 };
 const JobsPage = lazy(load.jobs), CrewPage = lazy(load.crew), HistoryPage = lazy(load.history), SettingsPage = lazy(load.settings), ProjectPage = lazy(load.project), StartPage = lazy(load.start);
 const CommandMenu = lazy(load.menu), KeysSheet = lazy(load.keys), ConfirmHost = lazy(load.confirm);
@@ -28,6 +31,8 @@ export function Shell() {
   const [path, go] = useLocation();
   const [inJob, job] = useRoute(PATTERN.job), list = usePrefs((p) => p.list);
   const desk = path === '/' || inJob, place = inJob ? list : placeOf(path);
+  // On a phone an open job has the whole screen. Its own way back is above it.
+  const alone = useMedia(PHONE) && inJob;
   useEffect(listenForKeys, []);
   // Fetched once the page is idle, so going somewhere later is instant.
   useEffect(() => { const t = setTimeout(() => { for (const f of Object.values(load)) void f().catch(() => {}); }, 1500); return () => clearTimeout(t); }, []);
@@ -47,10 +52,10 @@ export function Shell() {
   }, { base: true });
 
   return (
-    <div className="flex h-dvh flex-col max-sm:[--bottom-bar:--spacing(14)]">
+    <div className={cx('flex h-dvh flex-col', !alone && 'max-sm:[--bottom-bar:--spacing(14)]')}>
       <a href="#main" className="sr-only z-60 rounded-control bg-act px-3 py-2 text-act-ink focus:not-sr-only focus:absolute focus:top-2 focus:left-2">Skip to the page</a>
       <DemoBanner />
-      <TopBar place={place} />
+      {!alone && <TopBar place={place} />}
       <LinkLine />
       <ErrorBoundary key={desk ? 'desk' : path.split('/')[1]}>
         <Suspense fallback={<div className="flex-1" />}>
@@ -69,7 +74,7 @@ export function Shell() {
           )}
         </Suspense>
       </ErrorBoundary>
-      <BottomBar place={place} />
+      {!alone && <BottomBar place={place} />}
       <Suspense fallback={null}><OnTop /></Suspense>
     </div>
   );

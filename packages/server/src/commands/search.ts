@@ -36,7 +36,8 @@ export class Search {
   #catchUp(): void {
     const mark = this.#store.one<{ body: string }>('select body from search where rowid = ?', MARK);
     this.#seq = this.#store.seq;
-    if (mark && Number(mark.body) <= this.#seq) {
+    // What the log no longer tells in full is read from the rows themselves.
+    if (mark && Number(mark.body) <= this.#seq && Number(mark.body) >= this.#store.trimmed) {
       for (const { changes } of this.#store.all<{ changes: string }>('select changes from event where seq > ? order by seq', Number(mark.body)))
         for (const c of JSON.parse(changes) as Change[]) if (isKind(c.table)) this.#dirty.set('gone' in c ? c.id : c.row.id, c);
     } else {

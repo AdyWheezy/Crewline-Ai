@@ -6,7 +6,7 @@ export const KEYMAP: { title: string; keys: [keys: string[], does: string][] }[]
   ] },
   { title: 'In a list', keys: [[['J'], 'Down'], [['K'], 'Up'], [['Enter'], 'Open'], [['H'], 'Set aside until it changes'], [['Esc'], 'Back']] },
   { title: 'In a job', keys: [
-    [['1'], 'Review'], [['2'], 'Plan'], [['3'], 'Work'], [['4'], 'Changes'], [['5'], 'Talk'], [['R'], 'Ask for changes'], [['M'], 'Go to Merge. Enter confirms'],
+    [['1'], 'Review'], [['2'], 'Plan'], [['3'], 'Work'], [['4'], 'Changes'], [['5'], 'Talk'], [['R'], 'Ask for changes'], [['M'], 'Go to what you can decide. Enter confirms'],
   ] },
   { title: 'While reading changes', keys: [[['V'], 'Mark a file as viewed'], [[']'], 'Next change'], [['['], 'Previous change']] },
   { title: 'While writing', keys: [[['mod+Enter'], 'Send'], [['Esc'], 'Leave the box. What you wrote is kept']] },

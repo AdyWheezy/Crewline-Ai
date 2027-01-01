@@ -62,6 +62,8 @@ export const projects: Handlers = {
       ...given(rest),
       ...(checkWith ? { checkWith: { ...p.checkWith, ...given(checkWith) } } : {}),
       ...(setup === undefined ? {} : { setup: setup?.command ? { ...setup, approvedBy: by.member.id } : null }),
+      // What runs before the checks decides what they find, so what they found before no longer counts.
+      ...(setup === undefined || (setup?.command || null) === (p.setup?.command ?? null) ? {} : { checks: p.checks.map((c) => ({ ...c, version: c.version + 1 })) }),
     }));
   },
 
@@ -70,7 +72,7 @@ export const projects: Handlers = {
       const had = checks.find((c) => c.id === checkId);
       if (checkId && !had) throw new Refused(404, 'That check no longer exists.');
       if (checks.some((c) => c !== had && c.name.toLowerCase() === input.name.toLowerCase())) throw new Refused(409, `There is already a check called "${input.name}".`);
-      const next = { ...input, id: had?.id ?? CHECK_ID(), version: had ? had.version + (had.command === input.command ? 0 : 1) : 1, approvedBy: by.member.id };
+      const next = { ...input, id: had?.id ?? CHECK_ID(), version: had ? had.version + (had.command === input.command && had.timeoutSec === input.timeoutSec ? 0 : 1) : 1, approvedBy: by.member.id };
       return { checks: had ? checks.map((c) => (c === had ? next : c)) : [...checks, next] };
     }),
 

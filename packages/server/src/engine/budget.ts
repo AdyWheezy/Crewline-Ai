@@ -1,6 +1,7 @@
 import { NO_USAGE } from '@crewline/protocol';
-import type { Ctx, LiveRun } from './context.ts';
-import { settings, wasDone } from './rows.ts';
+import type { Actor } from '../store/store.ts';
+import type { Ctx } from './context.ts';
+import { settings } from './rows.ts';
 import type { Job, Run, TokenUsage, UsageTotal } from './types.ts';
 
 type Count = Pick<UsageTotal, 'input' | 'cacheRead' | 'cacheWrite' | 'output' | 'costUsd' | 'costBasis'>;
@@ -75,14 +76,34 @@ function usual(ctx: Ctx, projectId: string, kind: Run['kind']): { usd: number; t
   return past.length ? { usd: mean((r) => r.usage.costUsd ?? 0), tokens: mean((r) => tokensOf(r.usage)) } : { usd: 0.25, tokens: 50_000 };
 }
 
+interface Going { jobId: string; projectId: string; kind: Run['kind']; used: UsageTotal }
+/** Every run that is going, and every one that has a yes but hasn't begun. `self` is the one that asks. */
+function underWay(ctx: Ctx, self?: string): Going[] {
+  const live = [...ctx.live.values()].map((l) => l.run), out: Going[] = live.map((r) => ({ jobId: r.jobId, projectId: r.projectId, kind: r.kind, used: r.usage }));
+  for (const [key, { kind, subject }] of ctx.ops) {
+    if (key === self || (kind !== 'build' && kind !== 'review' && kind !== 'plan' && kind !== 'chat') || live.some((r) => r.kind === kind && (r.taskId ?? r.jobId) === subject)) continue;
+    const of = kind === 'build' || kind === 'review' ? ctx.store.get('task', subject) : ctx.store.get('job', subject);
+    if (of) out.push({ jobId: 'jobId' in of ? of.jobId : of.id, projectId: of.projectId, kind, used: { ...NO_USAGE } });
+  }
+  return out;
+}
+const dailyKey = (ctx: Ctx, jobId: string): string => `daily:${jobId}:${ctx.store.now().toISOString().slice(0, 10)}`;
+/** What the whole crew may have used today before this job has to stop. A person may have raised it for this job and this day. */
+function dailyLimit(ctx: Ctx, jobId: string): number | null {
+  const usual = settings(ctx).dailyBudgetUsd, raised = usual === null ? null : ctx.store.one<{ result: string | null }>('select result from effect where key = ?', dailyKey(ctx, jobId))?.result;
+  return raised ? Math.max(usual!, JSON.parse(raised) as number) : usual;
+}
+
 /**
  * Whether a run may start. What running agents are expected to still use counts as spent, so several starting at
  * once can't go past the limit together. The last run always gets to use what is left.
  */
-export function jobRoom(ctx: Ctx, job: Job, kind: Run['kind'] = 'build'): { ok: boolean; why: string } {
-  const daily = wasDone(ctx, `daily:${job.id}:${ctx.store.now().toISOString().slice(0, 10)}`) ? null : settings(ctx).dailyBudgetUsd;
-  const held = (runs: LiveRun[]) => runs.reduce((sum, l) => { const u = usual(ctx, l.run.projectId, l.run.kind); return { usd: sum.usd + Math.max(0, u.usd - (l.run.usage.costUsd ?? 0)), tokens: sum.tokens + Math.max(0, u.tokens - tokensOf(l.run.usage)) }; }, { usd: 0, tokens: 0 });
-  const all = [...ctx.live.values()], mine = all.filter((l) => l.run.jobId === job.id), next = usual(ctx, job.projectId, kind);
+export function jobRoom(ctx: Ctx, job: Job, kind: Run['kind'] = 'build', self?: string): { ok: boolean; why: string } {
+  const daily = dailyLimit(ctx, job.id);
+  if (daily === null && job.budgetUsd === null && job.budgetTokens === null) return { ok: true, why: '' };
+  const known = new Map<string, ReturnType<typeof usual>>(), guess = (projectId: string, k: Run['kind']) => { const key = `${projectId} ${k}`, had = known.get(key) ?? usual(ctx, projectId, k); known.set(key, had); return had; };
+  const held = (runs: Going[]) => runs.reduce((sum, r) => { const u = guess(r.projectId, r.kind); return { usd: sum.usd + Math.max(0, u.usd - (r.used.costUsd ?? 0)), tokens: sum.tokens + Math.max(0, u.tokens - tokensOf(r.used)) }; }, { usd: 0, tokens: 0 });
+  const all = underWay(ctx, self), mine = all.filter((r) => r.jobId === job.id), next = guess(job.projectId, kind);
   const fits = (used: number, holding: number, cap: number, want: number, busy: boolean): boolean => used < cap && (!busy || used + holding + want <= cap);
   if (job.budgetUsd !== null && !fits(job.usage.costUsd ?? 0, held(mine).usd, job.budgetUsd, next.usd, mine.length > 0)) return { ok: false, why: `The job may use $${job.budgetUsd.toFixed(2)}, and that is used up.` };
   if (job.budgetTokens !== null && !fits(tokensOf(job.usage), held(mine).tokens, job.budgetTokens, next.tokens, mine.length > 0)) return { ok: false, why: `The job may use ${job.budgetTokens.toLocaleString('en')} tokens, and they are used up.` };
@@ -94,8 +115,15 @@ export function usedUp(ctx: Ctx, job: Job): string | null {
   const share = budgetShare(ctx, job);
   return share.used >= 1 ? share.why : null;
 }
+/** Allows as much again, of whatever was used up and of nothing else. */
+export function allowMore(ctx: Ctx, jobId: string, actor: Actor): void {
+  const job = ctx.store.must('job', jobId), usd = job.usage.costUsd ?? 0, tokens = tokensOf(job.usage), daily = dailyLimit(ctx, jobId);
+  const patch = { ...(job.budgetUsd !== null && usd >= job.budgetUsd ? { budgetUsd: usd + job.budgetUsd } : {}), ...(job.budgetTokens !== null && tokens >= job.budgetTokens ? { budgetTokens: tokens + job.budgetTokens } : {}) };
+  if (Object.keys(patch).length) ctx.store.commit({ type: 'job.budget', text: 'The budget was raised', actor, projectId: job.projectId, jobId }, (w) => w.set('job', job, patch));
+  if (daily !== null && spentToday(ctx) >= daily) { ctx.store.planEffect(dailyKey(ctx, jobId), 'daily', null); ctx.store.finishEffect(dailyKey(ctx, jobId), spentToday(ctx) + settings(ctx).dailyBudgetUsd!); }
+}
 export function budgetShare(ctx: Ctx, job: Job): { used: number; why: string } {
-  const daily = wasDone(ctx, `daily:${job.id}:${ctx.store.now().toISOString().slice(0, 10)}`) ? null : settings(ctx).dailyBudgetUsd;
+  const daily = dailyLimit(ctx, job.id);
   const parts = [
     job.budgetUsd === null ? null : { used: (job.usage.costUsd ?? 0) / job.budgetUsd, why: `The job may use $${job.budgetUsd.toFixed(2)}, and that is used up.` },
     job.budgetTokens === null ? null : { used: tokensOf(job.usage) / job.budgetTokens, why: `The job may use ${job.budgetTokens.toLocaleString('en')} tokens, and they are used up.` },

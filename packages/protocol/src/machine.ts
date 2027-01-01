@@ -22,6 +22,10 @@ export type TaskEvent =
   | { type: 'review.blocking' }
   | { type: 'person.approved'; candidateId: string }
   | { type: 'person.requested_changes' }
+  /** A person changed the checks, so what was proved before says nothing about the checks as they are now. */
+  | { type: 'proof.stale' }
+  /** It was going to merge by itself, but the project no longer allows that. */
+  | { type: 'approval.needed' }
   | { type: 'landed' }
   | { type: 'ejected'; reason: string }
   | { type: 'base.moved' }
@@ -61,6 +65,9 @@ export function move(task: State, event: TaskEvent): Move {
   }
   if (event.type === 'held') return task.hold ? no() : hold(event.hold, event.reason, event.until ?? null);
   if (task.hold) return no();
+  // A person can want something else for as long as it isn't merged. Nothing they said is left behind.
+  if (event.type === 'person.requested_changes' && ['proving', 'reviewing', 'approving', 'landing'].includes(task.phase)) return to('building', { counters: ZERO_KEEP_ATTEMPT(task.counters) });
+  if (event.type === 'proof.stale' && ['reviewing', 'approving', 'landing'].includes(task.phase)) return to('proving');
 
   switch (task.phase) {
     case 'draft':
@@ -91,10 +98,10 @@ export function move(task: State, event: TaskEvent): Move {
       return no();
     case 'approving':
       if (event.type === 'person.approved') return event.candidateId === task.candidateId ? to('landing') : no();
-      if (event.type === 'person.requested_changes') return to('building', { counters: ZERO_KEEP_ATTEMPT(task.counters) });
       return no();
     case 'landing':
       if (event.type === 'landed') return to('done');
+      if (event.type === 'approval.needed') return to('approving');
       if (event.type === 'ejected') return back('ejects', 'stuck', event.reason);
       if (event.type === 'base.moved')
         return task.counters.moved < LIMITS.moved

@@ -22,9 +22,12 @@ class OrPlain extends Component<{ code: CodeProps; children: ReactNode }, { fail
   override render(): ReactNode { return this.state.failed ? <PlainCode {...this.props.code} /> : this.props.children; }
 }
 
+/** Agents often write a label. Beside their name it has to read as something they said. */
+export const sentence = (t: string): string => { const s = t.trim(); return !s || /[.!?…]$/.test(s) ? s : `${s}.`; };
+
 const CHANGE: Record<FileState, string> = { added: 'New', modified: '', deleted: 'Deleted', renamed: 'Renamed' };
 export interface PaneProps {
-  file: FileDiff; why?: string; open: boolean; viewed: boolean; split: boolean; wrap: boolean;
+  file: FileDiff; /** What the builder said about this file, and who that is. */ why?: string; by?: string; open: boolean; viewed: boolean; split: boolean; wrap: boolean;
   notes: LineNote[]; /** The line somebody is writing about now. `null` is the file as a whole. */ writing: { line: number | null; removed?: number } | undefined;
   onOpen: (path: string, open: boolean) => void; onViewed: (path: string, viewed: boolean) => void;
   /** Missing when nobody is being asked about this work, so there is nobody to send a note with. */
@@ -56,7 +59,7 @@ export const FilePane = memo(function FilePane(p: PaneProps) {
       </div>
       {p.open && (
         <>
-          {p.why && <p className="border-b px-3 py-1.5 text-small text-ink-2">{p.why}</p>}
+          {p.why && <p className="border-b px-3 py-2 text-ink-2"><span className="font-mid text-ink">{p.by ?? 'The agent'}</span> says: {sentence(p.why)}</p>}
           {(whole.length > 0 || (writing && writing.line === null)) && <div className="flex flex-col gap-2 border-b bg-sunk px-3 py-2">{whole.map(text)}{writing?.line === null && form}</div>}
           {code ? <OrPlain key={f.patch} code={code}><Suspense fallback={<div style={{ height: Math.min(600, (f.added + f.removed + 6) * 20) }} />}><CodeDiff {...code} /></Suspense></OrPlain>
             : <p className="px-3 py-3 text-ink-3">{f.binary ? "This isn't text, so there's nothing to show." : f.added + f.removed === 0 ? 'Only the name changed.' : `Too large to show here: ${count(f.added + f.removed, 'line')}. Take over the work to read it on your computer.`}</p>}

@@ -4,10 +4,10 @@ import { buildPrompt, handoffFrom } from './brief.ts';
 import { attachmentParts } from './attach.ts';
 import { opKey, type Ctx } from './context.ts';
 import { OPT } from './decisions.ts';
-import { moveTask, targetOf, where, type NewDecision, engineRow } from './rows.ts';
+import { moveTask, targetOf, wasDone, where, type NewDecision, engineRow } from './rows.ts';
 import { runAgent, type RunResult } from './runs.ts';
 import { oneLine } from './text.ts';
-import type { Agent, Attempt, Handoff, Job, Project, Task } from './types.ts';
+import type { Agent, Attachment, Attempt, Handoff, Job, Project, PromptPart, Task } from './types.ts';
 
 const REMIND = `You stopped without handing anything in, so nothing has happened with your work yet. If it is ready, commit everything and call submit. If you can't go on, call report_blocked and say why. If only the person can settle something, use ask.`;
 const FRESH_SESSIONS = 1;
@@ -19,16 +19,21 @@ export async function build(ctx: Ctx, taskId: string, signal: AbortSignal): Prom
   if (engine) { hold(ctx, task, 'environment', engine.reason, engine.decision); return; }
   const attempt = await place(ctx, project, job, task, agent);
   if (signal.aborted) return;
-  const now = store.must('task', taskId), before = store.list('run', 'taskId = ? order by id desc limit 1', taskId).find((r) => r.attemptId === attempt.id);
+  const before = store.list('run', 'taskId = ? order by id desc limit 1', taskId).find((r) => r.attemptId === attempt.id);
   const can = ctx.s.engines.get(agent.engine) ? engineRow(store, agent.engine)?.probe?.capabilities.resume !== 'no' : false;
   const resume = can && attempt.session?.engine === agent.engine && attempt.session.cwd === attempt.worktree ? attempt.session : undefined;
+  // Files take a moment to read, and a person may say something meanwhile. What the agent is told is what is on record when it starts.
+  let now: Task, attached: PromptPart[];
+  do { now = store.must('task', taskId); attached = await attachmentParts(ctx, resume ? now.feedback.flatMap((f) => f.files ?? []) : filesFor(ctx, job, now)); } while (store.must('task', taskId).version !== now.version);
+  // It may have been stopped, dropped or given to somebody else while its folder was made.
+  if (signal.aborted || now.phase !== 'building' || now.hold || now.builderId !== agent.id || store.must('job', job.id).paused) return;
   const prompt = buildPrompt(ctx, job, now, project, {
     resumed: Boolean(resume), interrupted: before?.outcome === 'interrupted' || before?.outcome === 'infra', handoff: resume ? null : attempt.handoff,
     failingAlready: failingAlready(ctx, project, now, attempt),
   });
   const result = await runAgent(ctx, {
     kind: 'build', job, task: now, attempt, agent, cwd: attempt.worktree, access: accessOf(ctx, agent), resume, remind: REMIND,
-    prompt: [{ type: 'text', text: prompt }, ...(before ? [] : await attachmentParts(ctx, job.attachments))],
+    prompt: [{ type: 'text', text: prompt }, ...attached],
     snapshot: async () => (await ctx.s.git.snapshot(project, attempt.worktree, snapshotRef(attempt.id))) !== null,
   }, signal);
   const row = store.must('attempt', attempt.id);
@@ -37,6 +42,11 @@ export async function build(ctx: Ctx, taskId: string, signal: AbortSignal): Prom
   after(ctx, taskId, result);
 }
 
+/** Everything people have attached that is about this task. */
+function filesFor(ctx: Ctx, job: Job, task: Task): Attachment[] {
+  const said = ctx.store.list('message', 'jobId = ? order by id', job.id).filter((m) => m.from.kind === 'person' && (!m.taskId || m.taskId === task.id)).flatMap((m) => m.attachments);
+  return [...new Map([...job.attachments, ...said].map((f) => [f.id, f])).values()];
+}
 export const snapshotRef = (attemptId: string): string => `refs/crewline/attempts/${attemptId}/latest`;
 /** Full access is only for agents that are walled in some other way. */
 const accessOf = (ctx: Ctx, agent: Agent) => (agent.access === 'read-only' || (agent.access === 'full' && ctx.s.config.isolation === 'local') ? 'workspace-write' : agent.access);
@@ -67,14 +77,14 @@ async function place(ctx: Ctx, project: Project, job: Job, task: Task, agent: Ag
     });
   }
   const row = attempt, there = Boolean(row.worktree) && existsSync(row.worktree);
-  if (there) {
-    // Sent back from merging: the agent needs the newest version of the branch beside its own work to sort it out.
-    if (task.feedback.some((f) => f.from === 'landing')) await git.createWorktree(project, { attemptId: row.id, branch: row.branch, from: await git.sync(project, targetOf(project, job)) });
-    return row;
-  }
-  // New, or the folder is gone: start where it started, then put back the last thing that was saved.
-  const tree = await git.createWorktree(project, { attemptId: row.id, branch: row.branch, from: row.baseSha ?? (await git.sync(project, targetOf(project, job))) });
+  // Sent back from merging: the agent needs the newest version of the branch beside its own work to sort it out.
+  const bringNewest = async (): Promise<void> => { if (task.feedback.some((f) => f.from === 'landing')) await git.createWorktree(project, { attemptId: row.id, branch: row.branch, from: await git.sync(project, targetOf(project, job)) }); };
+  if (there) { await bringNewest(); return row; }
+  // New, or the folder is gone: start from what was handed in last, or from where it began, then put back the last thing that was saved.
+  const last = store.list('candidate', 'taskId = ? order by id desc', task.id).find((c) => c.attemptId === row.id), base = row.baseSha ?? (await git.sync(project, targetOf(project, job)));
+  const tree = await git.createWorktree(project, { attemptId: row.id, branch: row.branch, from: last?.headSha ?? base, base });
   if (row.snapshots) await git.restore(project, tree.path, snapshotRef(row.id)).catch((err: unknown) => ctx.s.log('warn', 'A snapshot could not be put back', { attempt: row.id, error: String(err) }));
+  await bringNewest();
   return store.commit({ type: 'attempt.ready', text: `A folder for “${task.title}” is ready`, ...where(task) }, (w) => w.set('attempt', store.must('attempt', row.id), { worktree: tree.path, branch: tree.branch, session: null }));
 }
 const lastWords = (ctx: Ctx, attemptId: string): string => {
@@ -102,7 +112,7 @@ function signedOut(ctx: Ctx, agent: Agent): { reason: string; fix: string } {
   return { reason: `${label} is signed out, so ${agent.name} can't work.`, fix: signIn ? `Run this in a terminal on the computer Crewline runs on: ${signIn}` : 'Add a key for it under Settings.' };
 }
 const environmentDecision = (agent: Agent, p: { reason: string; fix: string }): NewDecision =>
-  ({ kind: 'environment', title: `${agent.name} can't work right now`, detail: `${p.reason}\n\n${p.fix}\n\nWork carries on by itself once that is done.`, options: [{ ...OPT.retry, label: 'Check again' }, OPT.drop], suggested: 'retry' });
+  ({ kind: 'environment', title: `${agent.name} can't work right now`, detail: `${p.reason}\n\n${p.fix}\n\nWork carries on by itself once that is done.`, options: [{ ...OPT.retry, label: 'Check again' }, OPT.drop], suggested: 'retry', payload: { engine: agent.engine } });
 
 function hold(ctx: Ctx, task: Task, kind: 'environment' | 'budget' | 'limit' | 'stuck', reason: string, decision?: NewDecision, until?: string): void {
   const now = ctx.store.must('task', task.id);
@@ -169,7 +179,7 @@ export function exhausted(ctx: Ctx, task: Task, attempt: Attempt, r: Pick<RunRes
 /** Another builder, on another engine if possible. Null when there is nobody else, or a person chose this one. */
 function someoneElse(ctx: Ctx, task: Task): Agent | null {
   const now = ctx.store.get('agent', task.builderId), job = ctx.store.must('job', task.jobId);
-  if (job.builderId) return null;
+  if (job.builderId || wasDone(ctx, `chosen:${task.id}`)) return null;
   const others = builders(ctx).filter((a) => a.id !== task.builderId);
   return others.find((a) => a.engine !== now?.engine) ?? others[0] ?? null;
 }

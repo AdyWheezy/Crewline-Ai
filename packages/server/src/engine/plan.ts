@@ -2,11 +2,11 @@ import { ZERO } from '@crewline/protocol';
 import { attachmentParts } from './attach.ts';
 import { planPrompt } from './brief.ts';
 import { builders, engineProblem, usable } from './building.ts';
-import { jobRoom } from './budget.ts';
-import { launch, opKey, tooSoon, type Ctx } from './context.ts';
+import { allowMore, jobRoom, usedUp } from './budget.ts';
+import { gaveUp, launch, opKey, tooSoon, type Ctx } from './context.ts';
 import { OPT, actorOf, answerText } from './decisions.ts';
 import { onePlan, toPlan } from './planRules.ts';
-import { agentActor, addMessage, moveTask, raise, targetOf, type NewDecision, engineRow } from './rows.ts';
+import { agentActor, addMessage, moveTask, once, raise, targetOf, type NewDecision, engineRow } from './rows.ts';
 import { runAgent } from './runs.ts';
 import { count, oneLine } from './text.ts';
 import type { Agent, Decision, Job, Plan, Project } from './types.ts';
@@ -21,11 +21,15 @@ const drop = (ctx: Ctx, job: Job, by: string): void => { ctx.store.commit({ type
 
 /** Moves a job that has no tasks yet one step on. */
 export function stepJob(ctx: Ctx, job: Job): void {
-  if (job.state === 'plan_ready') return planWaits(ctx, job);
   const last = jobDecisions(ctx, job)[0];
-  if (last?.status === 'open' && last.kind !== 'question') { if ((last.kind === 'environment' && solved(ctx, job, last)) || (last.kind === 'budget' && jobRoom(ctx, job, 'plan').ok)) expire(ctx, job, last); return; }
+  if (last?.status === 'open' && last.kind !== 'question' && last.kind !== 'plan') { if ((last.kind === 'environment' && solved(ctx, job, last)) || (last.kind === 'budget' && jobRoom(ctx, job, 'plan').ok)) expire(ctx, job, last); return; }
   if (last?.status === 'open' && isBlockingQuestion(ctx, last)) return;
   if (last?.status === 'answered' && last.answer!.option === 'drop') return drop(ctx, job, last.answer!.by);
+  if (last?.kind === 'budget' && last.status === 'answered' && once(ctx, `more:${last.id}`)) allowMore(ctx, job.id, actorOf(ctx, last.answer!.by));
+  if (job.state === 'plan_ready') return planWaits(ctx, job);
+  if (job.paused) return;
+  const trouble = gaveUp(ctx, opKey('plan', job.id));
+  if (trouble) return askJob(ctx, job, { kind: 'stuck', title: `“${titleOf(job)}” can't start`, detail: `Crewline tried several times. The last problem was: ${trouble}`, options: [OPT.retry, OPT.cancel], suggested: 'retry' });
   const project = ctx.store.must('project', job.projectId);
   if (!someBuilder(ctx, job, project)) return askJob(ctx, job, { kind: 'environment', title: 'There is no builder who can start', detail: `Nobody on the crew can work on “${job.title}” right now. Add a builder under Crew, or check that its engine is installed and signed in. The job starts by itself after that.`, options: [{ ...OPT.retry, label: 'Check again' }, OPT.cancel], suggested: 'retry' });
   const planner = pickPlanner(ctx, job, project), title = titleOf(job);
@@ -33,7 +37,8 @@ export function stepJob(ctx: Ctx, job: Job): void {
   const failed = failures(ctx, job);
   if (failed >= TRIES) return propose(ctx, job, onePlan(job.ask, title, (job.plan?.version ?? 0) + 1), "The planner couldn't make a plan, so this is the whole request as one task.");
   const room = jobRoom(ctx, job, 'plan');
-  if (!room.ok) { if (!ctx.live.size) askJob(ctx, job, { kind: 'budget', title: 'There is no budget to plan this', detail: room.why, options: [OPT.retry, OPT.cancel] }); return; }
+  // Only spoken for by agents that are still working: it goes on when they are done.
+  if (!room.ok) { if (usedUp(ctx, job)) askJob(ctx, job, { kind: 'budget', title: 'There is no budget to plan this', detail: room.why, options: [OPT.more, OPT.cancel] }); return; }
   if (!tooSoon(ctx, opKey('plan', job.id))) launch(ctx, 'plan', job.id, (signal) => makePlan(ctx, job.id, planner, signal));
 }
 
@@ -67,20 +72,22 @@ const titleOf = (job: Job): string => job.title || oneLine(job.ask.split('\n')[0
 
 async function makePlan(ctx: Ctx, jobId: string, planner: Agent, signal: AbortSignal): Promise<void> {
   const { store, s: { git } } = ctx, job = store.must('job', jobId), project = store.must('project', job.projectId);
-  const engine = await engineProblem(ctx, planner);
-  if (engine) return askJob(ctx, job, { ...engine.decision, options: [{ ...OPT.retry, label: 'Check again' }, OPT.cancel] });
+  // The next look finds another planner, or goes on without one.
+  if (await engineProblem(ctx, planner)) { ctx.notBefore.set(opKey('plan', jobId), ctx.now() + ctx.time.backoffMs); return; }
   const sha = await git.sync(project, targetOf(project, job)), folder = await git.checkout(project, sha, `plan-${job.id}`);
   try {
     const said = jobDecisions(ctx, job).filter((d) => d.status === 'answered' && ['question', 'plan'].includes(d.kind)).reverse().map((d) => ({ question: d.kind === 'plan' ? 'About the plan' : d.title, answer: d.kind === 'plan' ? d.answer!.text ?? '' : answerText(d) })).filter((s) => s.answer);
-    const spoken = store.list('message', `jobId = ? order by id`, job.id).filter((m) => m.from.kind === 'person' && m.delivery !== null && m.text !== job.ask).map((m) => ({ question: 'In the talk', answer: m.text }));
+    const messages = store.list('message', `jobId = ? order by id`, job.id).filter((m) => m.from.kind === 'person' && m.delivery !== null && m.text !== job.ask), spoken = messages.map((m) => ({ question: 'In the talk', answer: m.text }));
+    const attached = await attachmentParts(ctx, [...job.attachments, ...messages.flatMap((m) => m.attachments)]), before = store.must('job', jobId);
+    if (signal.aborted || before.state !== 'planning' || before.paused) return;
     const r = await runAgent(ctx, { kind: 'plan', job, agent: planner, cwd: folder.path, access: 'read-only', remind: REMIND,
-      prompt: [{ type: 'text', text: planPrompt(job, project, [...said, ...spoken]) }, ...(await attachmentParts(ctx, job.attachments))] }, signal);
+      prompt: [{ type: 'text', text: planPrompt(job, project, [...said, ...spoken]) }, ...attached] }, signal);
     const now = store.must('job', jobId);
     if (now.state !== 'planning') return;
     if (r.live.plan) return handIn(ctx, now, r.live.plan, planner);
     if (r.outcome === 'auth') askJob(ctx, now, { kind: 'environment', runId: r.run.id, title: `${planner.name} can't plan right now`, detail: r.error ?? 'Its engine is signed out.', options: [{ ...OPT.retry, label: 'Check again' }, OPT.cancel], suggested: 'retry' });
     else if (r.outcome === 'limit') ctx.notBefore.set(opKey('plan', jobId), r.retryAt ? Date.parse(r.retryAt) : ctx.now() + ctx.time.limitMs);
-    else if (r.outcome === 'budget') askJob(ctx, now, { kind: 'budget', title: 'The budget ran out while planning', detail: r.error ?? '', options: [OPT.retry, OPT.cancel] });
+    else if (r.outcome === 'budget') askJob(ctx, now, { kind: 'budget', title: 'The budget ran out while planning', detail: r.error ?? '', options: [OPT.more, OPT.cancel] });
     else if (r.outcome !== 'interrupted') ctx.notBefore.set(opKey('plan', jobId), ctx.now() + ctx.time.backoffMs);
   } finally { await folder.dispose().catch(() => {}); }
 }

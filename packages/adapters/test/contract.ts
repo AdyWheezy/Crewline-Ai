@@ -291,12 +291,12 @@ export function contract(h: Harness): void {
       if (session.capabilities.readOnly === 'enforced') assert.ok(h.sawReadOnly(diary()));
     }, { access: 'read-only' }));
 
-    it('gets exactly the environment it was given', async () => {
+    it('gets the environment it was given, and only settings of its own on top', async () => {
       process.env.CREWLINE_TEST_SECRET = 'do not pass on';
       try {
         await open('hello', async ({ session, launched, diary, spec }) => {
           saidHello(await read(session.prompt(say('Hi'), never)));
-          for (const cmd of launched) { assert.deepEqual(cmd.env, spec.env); assert.equal(cmd.cwd, spec.cwd); }
+          for (const cmd of launched) { assert.deepEqual({ ...cmd.env, ...spec.env }, cmd.env); assert.deepEqual(Object.keys(cmd.env).filter((k) => !(k in spec.env) && !/^(CREWLINE_MCP_\d+|OPENCODE_\w+)$/.test(k)), []); assert.equal(cmd.cwd, spec.cwd); }
           assert.equal(diary().start.env.CREWLINE_TEST_SECRET, undefined);
           assert.equal(realpathSync(diary().start.cwd), root);
         });

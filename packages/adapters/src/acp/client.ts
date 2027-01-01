@@ -7,6 +7,8 @@ import { Wire } from '../shared/wire.ts';
 export type Json = Record<string, unknown>;
 /** What one engine tells us about the agents its agent started. It only sends this because we ask for it in CLIENT. */
 export const CHILD_UPDATE = 'opencode/session/child_update';
+/** The same news in another form, for clients that don't ask. Mixed up with the agent's own words, it would read as its answer. */
+export const CHILD_SESSION = 'opencode/child-session', RETRY = 'opencode/retry';
 export const STEER = '_session/steering';
 
 export interface Heard {

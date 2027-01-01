@@ -10,14 +10,15 @@ import { FIELD, Grow } from '../../../ui/TextField.tsx';
 import { cx } from '../../../lib/cx.ts';
 import { dropNote, saveDraft, useDraft } from '../changes/notes.ts';
 import { useView } from '../view.ts';
-import { useAnswer, wordsKey } from './answer.ts';
+import { keepFocus, useAnswer, wordsKey } from './answer.ts';
 import { Frame } from './Frame.tsx';
 
 /** One message, with every note made on a line. Nothing is sent before this. */
-export function AskForChanges({ d, onClose }: { d: Decision; onClose: () => void }) {
+export function AskForChanges({ d, onClose: close }: { d: Decision; onClose: () => void }) {
   const { focus, go } = useView(), key = wordsKey(d), { comments, text } = useDraft(key), { busy, answer } = useAnswer(d), box = useRef<HTMLTextAreaElement>(null);
   const plan = d.kind === 'plan', who = useApp((s) => (plan ? 'The planner' : s.data.agent[focus.task?.builderId ?? '']?.name ?? 'The agent'));
   useEffect(() => { box.current?.focus(); }, []);
+  const onClose = (): void => { close(); setTimeout(() => keepFocus('[aria-keyshortcuts=r]'), 0); };
   const ready = !!text.trim() || comments.length > 0;
   const send = async (): Promise<void> => {
     if (!ready) { box.current?.focus(); return; }

@@ -3,17 +3,21 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createScriptedProvider, type Script, type ScriptedOptions } from '@crewline/adapters/demo';
-import type { Agent, AgentProvider, Capabilities, Decision, EngineId, Job, LogEvent, Member, Project, Task } from '@crewline/protocol';
+import type { Agent, AgentProvider, Attachment, Capabilities, Decision, EngineId, Job, LogEvent, Member, Project, Task } from '@crewline/protocol';
 import { NO_USAGE } from '@crewline/protocol';
+import type { CommandName, CommandOutput, CommandParsed } from '@crewline/protocol/commands';
+import { jobs } from '../src/commands/jobs.ts';
+import { needsYou } from '../src/commands/needsYou.ts';
+import { projects } from '../src/commands/projects.ts';
 import { createDoor, createSupervisor, type Timing } from '../src/engine/index.ts';
 import { createGit } from '../src/git/index.ts';
 import { smallGit } from './crewGit.ts';
 import { Processes } from '../src/launch/index.ts';
-import type { GitService, PullRequests, Services, Supervisor } from '../src/ports.ts';
+import type { GitService, Handlers, PullRequests, Services, Supervisor } from '../src/ports.ts';
 import { Store } from '../src/store/store.ts';
 
 export type Scripts = Partial<Record<'plan' | 'build' | 'review' | 'chat', Script>>;
-export type Checks = Record<string, (at: string) => string | null>;
+export type Checks = Record<string, (at: string) => string | null | Promise<string | null>>;
 /** Where the next call to git or a check may be cut off, as `before push` or `after push`. */
 export type CrashAt = `${'before' | 'after'} ${'sync' | 'combine' | 'push' | 'submit' | 'check' | 'contains'}`;
 export interface KitOptions {
@@ -22,7 +26,14 @@ export interface KitOptions {
   /** Name of the check to what is wrong, or null when it passes. Runs on a real checkout. */
   checks?: Checks; project?: Partial<Project>; crew?: ('planner' | 'reviewer')[]; timing?: Partial<Timing>;
   git?: (git: GitService) => GitService; pulls?: Partial<PullRequests>; engine?: ScriptedOptions; settings?: { quietMinutes?: number; maxRunning?: number };
+  /** What was attached, by its id. */
+  attached?: Record<string, string | Promise<string>>;
+  /** For tests about faults that Crewline has to log. */
+  mayFail?: boolean;
+  /** Sees every event with the data as it is right after it, in every life of the server. */
+  watch?: (e: LogEvent, store: Store) => void;
 }
+const handlers: Handlers = { ...jobs, ...projects, ...needsYou };
 export const FAST: Partial<Timing> = { tickMs: 250, backoffMs: 20, snapshotMs: 0, endTurnMs: 300, progressMs: 0, watchMs: 20, pullMs: 20, limitMs: 200, stopMs: 500 };
 
 export const git = (at: string, ...args: string[]): string => execFileSync('git', ['-c', 'user.name=Someone', '-c', 'user.email=someone@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: at, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
@@ -46,6 +57,15 @@ export async function commit(agent: Parameters<Script>[0], message = 'Work'): Pr
 export async function waitUntil(agent: Parameters<Script>[0], look: () => unknown): Promise<void> {
   while (!(await look())) { await new Promise((done) => setTimeout(done, 5)); await agent.pause(0); }
 }
+/** Something a test opens when it is ready for what comes next. */
+export function gate(): { reached: boolean; open(): void; wait(): Promise<void> } {
+  let open!: () => void;
+  const opened = new Promise<void>((done) => { open = done; }), g = { reached: false, open: () => open(), wait: () => { g.reached = true; return opened; } };
+  return g;
+}
+/** Git with something put in the way of one of its steps. */
+export const before = <K extends keyof GitService>(step: K, wait: (...args: Parameters<GitService[K]>) => unknown) => (g: GitService): GitService =>
+  new Proxy(g, { get: (t, k: keyof GitService) => { const f = (t[k] as (...a: unknown[]) => unknown).bind(t); return k !== step ? f : async (...a: unknown[]) => { await wait(...a as Parameters<GitService[K]>); return f(...a); }; } });
 export const clean: Script = async (agent) => { await agent.call('submit_review', { criteria: [], findings: [] }); };
 
 /** A real store, real git, real processes and the real door, around scripted agents and instant checks. */
@@ -79,21 +99,26 @@ export async function crew(o: KitOptions = {}) {
 
   const signedOut = new Set<EngineId>(), timing = { ...FAST, ...o.timing };
 
+  /** What is left of it in this process is told to stop, and has nothing any more to write that down in. */
+  const end = (): void => { life++; store.close(); void supervisor.stop().catch(() => {}); };
+
   /** One life of the server. When it is cut off, nothing it was still doing reaches the outside or the database again. */
   const boot = (): void => {
     const mine = ++life, forever = new Promise<never>(() => {});
-    const die = (at: string): Promise<never> | null => { if (mine !== life) return forever; if (crashAt !== at) return null; crashAt = null; life++; store.close(); crashed?.(); return forever; };
+    const die = (at: string): Promise<never> | null => { if (mine !== life) return forever; if (crashAt !== at) return null; crashAt = null; end(); crashed?.(); return forever; };
     const cut = <T extends object>(target: T, name: (key: string) => string): T => new Proxy(target, { get: (t, key: string) => { const f = (t as Record<string, unknown>)[key]; return typeof f !== 'function' ? f : async (...args: unknown[]) => { await die(`before ${name(key)}`); const r = await (f as (...a: unknown[]) => unknown).apply(t, args); await die(`after ${name(key)}`); return r; }; } });
     store = new Store(join(dataDir, 'crewline.db'));
-    store.onEvent((e) => events.push(e));
+    const mineOnly = store;
+    store.onEvent((e) => { events.push(e); o.watch?.(e, mineOnly); });
     services = {
       config: { edition: 'solo', version: 'test', demo: false, dataDir, host: '127.0.0.1', port: 0, origins: [], trustProxy: false, isolation: 'local', webDir: null, demoSpeed: 0 },
       store, git: cut(o.git ? o.git(real) : real, (k) => k), pulls: { available: async () => false, open: async () => { throw new Error('no'); }, state: async () => ({ state: 'open', sha: null }), ...o.pulls },
       checks: cut({
-        async run(project: Project, check: { command: string }, sha: string) {
+        async run(project: Project, check: { command: string }, sha: string, { signal }: { signal: AbortSignal }) {
           const at = await real.checkout(project, sha, 'check');
           try {
-            const say = checks[check.command], wrong = say ? say(at.path) : check.command.startsWith('fails') ? 'no' : null;
+            const say = checks[check.command], stopped = new Promise<'BROKEN'>((done) => { if (signal.aborted) done('BROKEN'); signal.addEventListener('abort', () => done('BROKEN'), { once: true }); });
+            const wrong = say ? await Promise.race([say(at.path), stopped]) : check.command.startsWith('fails') ? 'no' : null;
             ran.push(`${check.command} ${wrong ? 'fail' : 'pass'}`);
             return { status: wrong === 'BROKEN' ? 'error' : wrong ? 'fail' : 'pass', exitCode: wrong ? 1 : 0, ms: 1, tail: wrong ?? '' };
           } finally { await at.dispose(); }
@@ -104,7 +129,7 @@ export async function crew(o: KitOptions = {}) {
         list: () => [...providers.values()], get: (id: EngineId) => providers.get(id) ?? null, probeAll: async () => {}, reload: () => {}, env: () => ({ ...process.env, HOME: homedir() }), launcher: (x: { home: string; workspace: string }) => processes.launcher(x),
         probe: async (id: EngineId) => { const p = await providers.get(id)!.probe({}, processes.launcher({ home: homedir(), workspace: dir })), row = store.list('engine').find((e) => e.engine === id)!; store.commit({ type: 'engine.checked', text: '' }, (w) => w.set('engine', row, { probe: { ...p, auth: signedOut.has(id) ? 'signed-out' : 'subscription' }, probedAt: store.now().toISOString() })); },
       },
-      vault: { put() {}, get: () => null, remove() {}, redact: (t: string) => t.replaceAll('hunter2', '[hidden]') }, sink: { step() {}, live() {} }, files: { save: async () => { throw new Error('no'); }, read: async () => null }, log,
+      vault: { put() {}, get: () => null, remove() {}, redact: (t: string) => t.replaceAll('hunter2', '[hidden]') }, sink: { step() {}, live() {} }, files: { save: async () => { throw new Error('no'); }, read: async (id: string) => { const text = await o.attached?.[id]; return text === undefined ? null : Buffer.from(text); } }, log,
     } as unknown as Services;
     door = createDoor(services, { url: () => 'http://127.0.0.1:1/agent/mcp' });
     services.door = door;
@@ -160,8 +185,8 @@ export async function crew(o: KitOptions = {}) {
       supervisor.wake();
       return d;
     },
-    async say(jobId: string, text: string, taskId: string | null = null): Promise<string> {
-      const m = store.commit({ type: 'job.message', text: '', actor: { kind: 'person', id: me.id, name: me.name } }, (w) => w.add('message', { jobId, taskId, from: { kind: 'person', id: me.id, name: me.name }, text, attachments: [], delivery: 'queued' }));
+    async say(jobId: string, text: string, taskId: string | null = null, attachments: Attachment[] = []): Promise<string> {
+      const m = store.commit({ type: 'job.message', text: '', actor: { kind: 'person', id: me.id, name: me.name } }, (w) => w.add('message', { jobId, taskId, from: { kind: 'person', id: me.id, name: me.name }, text, attachments, delivery: 'queued' }));
       await supervisor.say(jobId, taskId, m.id);
       return m.id;
     },
@@ -170,10 +195,20 @@ export async function crew(o: KitOptions = {}) {
     main: (f: string): string | null => { if (small) return small.file(f); try { return git(repo, 'show', `main:${f}`); } catch { return null; } },
     merges: (): number => small?.merges() ?? Number(git(repo, 'rev-list', '--count', '--merges', 'main')),
     async restart(): Promise<void> { await supervisor.stop(); store.close(); boot(); await supervisor.start(); },
+    /** What a person does in the browser, through the same handlers. */
+    async act<N extends CommandName>(name: N, input: CommandParsed<N>): Promise<CommandOutput<N>> { return (await handlers[name]!(services, input, { member: me, via: 'browser' })) as CommandOutput<N>; },
+    addBuilder(id = 'agt_9', name = 'Bolt', engine: EngineId = 'codex'): void { store.commit({ type: 'test', text: '' }, (w) => w.add('agent', { id, name, role: 'builder', engine, model: null, effort: null, instructions: '', access: 'workspace-write', paused: false, archivedAt: null })); },
     /** The next time it gets there, everything ends at once, as when the power goes. */
     crash(at: CrashAt): Promise<void> { crashAt = at; return new Promise((done, fail) => { const late = setTimeout(() => fail(new Error(`Never got to ${at}\n${state()}`)), 45_000); crashed = () => { clearTimeout(late); done(); }; }); },
+    /** The same, for when it may not get there: false after a while, and then it goes on. */
+    async crashSoon(at: CrashAt, ms: number): Promise<boolean> {
+      const down = new Promise<boolean>((done) => { crashAt = at; crashed = () => done(true); }), late = new Promise<boolean>((done) => { setTimeout(() => done(false), ms); });
+      const got = await Promise.race([down, late]);
+      if (!got) { crashAt = null; crashed = null; }
+      return got;
+    },
     /** Cuts it off right now. */
-    cutOff(): void { life++; store.close(); },
+    cutOff: () => end(),
     async comeBack(): Promise<void> { void supervisor.stop().catch(() => {}); await processes.stopAll(); boot(); await supervisor.start(); },
     async close(keep = false): Promise<void> {
       await supervisor.stop();
@@ -188,7 +223,7 @@ export type Crew = Awaited<ReturnType<typeof crew>>;
 /** Runs a scenario with its own crew and always clears up after it. */
 export const withCrew = (o: KitOptions, fn: (c: Crew) => Promise<void>) => async (): Promise<void> => {
   const c = await crew(o);
-  try { await c.start(); await fn(c); const bad = c.logs.filter((l) => l.startsWith('error')); if (bad.length) throw new Error(`Something went wrong on the way:\n${bad.join('\n')}`); } finally { await c.close(); }
+  try { await c.start(); await fn(c); const bad = c.logs.filter((l) => l.startsWith('error')); if (bad.length && !o.mayFail) throw new Error(`Something went wrong on the way:\n${bad.join('\n')}`); } finally { await c.close(); }
 };
 export const plan = (tasks: { key: string; title?: string; risk?: string; dependsOn?: string[]; proof?: string; paths?: string[]; provides?: object[]; consumes?: object[]; goal?: string }[]) => ({
   title: 'The plan', goal: 'It works', acceptance: [{ id: 'J1', text: 'It works', proof: 'person' }], notDoing: [], decisions: ['Dates are plain text'],

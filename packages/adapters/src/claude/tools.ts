@@ -1,15 +1,22 @@
 import type { FileChange, PermissionRequest, ToolKind } from '@crewline/protocol';
 import { list, obj, oneLine, shortPath, str } from '../shared/text.ts';
+import { mcpTitle } from '../shared/tools.ts';
 
 export interface Described { kind: ToolKind; name: string; title: string; command?: string; paths?: string[]; url?: string; diff?: string }
 
-/** A tool call in Crewline's words. */
-export function describe(tool: string, input: Record<string, unknown>, cwd: string): Described {
+/** How Claude Code writes the name of a server inside the name of its tools. */
+export const serverName = (name: string): string => name.replace(/[^A-Za-z0-9_-]/g, '_');
+
+/** A tool call in Crewline's words. `servers` are the tool servers it was given. */
+export function describe(tool: string, input: Record<string, unknown>, cwd: string, servers: readonly string[] = []): Described {
   const path = str(input.file_path) ?? str(input.notebook_path) ?? str(input.path);
   const where = path ? shortPath(cwd, path) : '';
   const on = path ? { paths: [path] } : {};
-  const mcp = tool.match(/^mcp__(.+?)__(.+)$/);
-  if (mcp) return { kind: 'mcp', name: `${mcp[1]}.${mcp[2]}`, title: `${mcp[1]}: ${mcp[2]!.replaceAll('_', ' ')}` };
+  if (tool.startsWith('mcp__')) {
+    const given = servers.find((s) => tool.startsWith(`mcp__${serverName(s)}__`)), at = given ? 5 + serverName(given).length : tool.indexOf('__', 5);
+    const server = given ?? (at < 0 ? tool.slice(5) : tool.slice(5, at)), name = at < 0 ? '' : tool.slice(at + 2);
+    return { kind: 'mcp', name: `${server}.${name}`, title: mcpTitle(server, name, servers) };
+  }
   switch (tool) {
     case 'Bash': case 'PowerShell': {
       const command = str(input.command) ?? '';
@@ -33,8 +40,8 @@ function swap(input: Record<string, unknown>): string {
   return [...mark(input.old_string, '-'), ...mark(input.new_string, '+')].join('\n');
 }
 
-export function toRequest(id: string, tool: string, input: Record<string, unknown>, cwd: string, toolId?: string): PermissionRequest {
-  const { name: _, ...rest } = describe(tool, input, cwd);
+export function toRequest(id: string, tool: string, input: Record<string, unknown>, cwd: string, toolId?: string, servers: readonly string[] = []): PermissionRequest {
+  const { name: _, ...rest } = describe(tool, input, cwd, servers);
   return { id, ...(toolId ? { toolId } : {}), ...rest, input };
 }
 

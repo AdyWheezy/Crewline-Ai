@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { Sessions } from '../auth/sessions.ts';
 import { readCookie } from '../http/cookie.ts';
 import type { Gate } from '../http/gate.ts';
+import { SPEAKS, keyIn, type Pass } from '../http/pass.ts';
 import type { Hub, Tab } from './hub.ts';
 
 const Frame = z.discriminatedUnion('t', [
@@ -14,12 +15,14 @@ const Frame = z.discriminatedUnion('t', [
   z.object({ t: z.literal('ping') }),
 ]);
 const MAX_TABS = 40;
+/** A page sends a few of these a minute, and some more while somebody scrolls. A whole snapshot is a lot of work to put together, so asking for one counts for more. */
+const BUDGET = 400, REFILL_MS = 10_000, COST = { hello: 20, watch: 1, ping: 1 };
 
-export interface SocketParts { server: Server; hub: Hub; sessions: Sessions; gate: Gate; cookie: string; beat?: number }
+export interface SocketParts { server: Server; hub: Hub; sessions: Sessions; gate: Gate; pass: Pass; beat?: number }
 
 /** Lets tabs in and keeps an eye on them. Everything is checked before the upgrade, while it is still a plain request. */
-export function openSocket({ server, hub, sessions, gate, cookie, beat = 25_000 }: SocketParts): { close(): Promise<void> } {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024, perMessageDeflate: false, clientTracking: true });
+export function openSocket({ server, hub, sessions, gate, pass, beat = 25_000 }: SocketParts): { close(): Promise<void> } {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024, perMessageDeflate: false, clientTracking: true, handleProtocols: (asked) => (asked.has(SPEAKS) ? SPEAKS : false) });
   const alive = new WeakSet<WebSocket>();
 
   const no = (socket: Duplex, status: string): void => { socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); };
@@ -28,7 +31,7 @@ export function openSocket({ server, hub, sessions, gate, cookie, beat = 25_000 
     if (req.url?.split('?')[0] !== LIVE_PATH) return no(socket, '404 Not Found');
     if (!gate.host(req.headers.host)) return no(socket, '421 Misdirected Request');
     if (!gate.origin(req.headers.origin, req.headers.host)) return no(socket, '403 Forbidden');
-    const session = sessions.find(readCookie(req.headers.cookie, cookie));
+    const secret = readCookie(req.headers.cookie, pass.cookie), session = pass.fits(secret, keyIn(req.headers['sec-websocket-protocol'])) ? sessions.find(secret) : null;
     if (!session) return no(socket, '401 Unauthorized');
     if ([...hub.tabs].filter((t) => t.memberId === session.member.id).length >= MAX_TABS) return no(socket, '429 Too Many Requests');
     wss.handleUpgrade(req, socket, head, (ws) => join(ws, session.hash, session.member.id));
@@ -42,6 +45,7 @@ export function openSocket({ server, hub, sessions, gate, cookie, beat = 25_000 
       close: (code, reason) => { ws.close(code, reason); setTimeout(() => ws.terminate(), 2000).unref(); },
       kill: () => ws.terminate(),
     } };
+    let left = BUDGET, since = Date.now();
     hub.tabs.add(tab);
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
@@ -52,6 +56,10 @@ export function openSocket({ server, hub, sessions, gate, cookie, beat = 25_000 
       alive.add(ws);
       let said: z.output<typeof Frame>;
       try { if (binary) throw new Error('binary'); said = Frame.parse(JSON.parse(String(data))); } catch { return ws.close(1008, 'Not understood'); }
+      const now = Date.now();
+      left = Math.min(BUDGET, left + (now - since) * BUDGET / REFILL_MS) - COST[said.t];
+      since = now;
+      if (left < 0) { hub.tabs.delete(tab); return ws.close(1008, 'Too much at once'); }
       if (said.t === 'hello') hub.hello(tab, said.since);
       else if (said.t === 'watch') hub.watch(tab, said.runs);
       else hub.pong(tab);

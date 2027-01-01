@@ -70,7 +70,7 @@ describe('Claude messages', () => {
 });
 
 describe('Claude command line', () => {
-  const args = (s: Partial<SessionSpec>) => buildArgs(spec(s), { id: 'abc', resume: false }, { url: 'http://127.0.0.1:1/mcp', token: 't' }, { text: s.instructions ?? '' });
+  const args = (s: Partial<SessionSpec>) => buildArgs(spec(s), { id: 'abc', resume: false }, { url: 'http://127.0.0.1:1/mcp', token: 't' }, { text: s.instructions ?? '' }).args;
   it('never loads settings or MCP servers from the repository', () => {
     const line = args({});
     for (const flag of ['--setting-sources=', '--strict-mcp-config', '--disable-slash-commands']) assert.ok(line.includes(flag), flag);
@@ -87,12 +87,29 @@ describe('Claude command line', () => {
   });
 });
 
+describe('What others on the computer can see', () => {
+  it('has no tokens in it: those are in the environment, which only the same person can read', () => {
+    const mcpServers: SessionSpec['mcpServers'] = [{ name: 'crewline', type: 'http', url: 'http://x', headers: { Authorization: 'Bearer run-token' } }, { name: 'more', type: 'stdio', command: 'node', args: ['b.mjs'], env: { TOKEN: 'other-token' } }];
+    const { args, env } = buildArgs(spec({ mcpServers }), { id: 'abc', resume: false }, { url: 'http://127.0.0.1:1/mcp', token: 'ask-token' }, { text: '' });
+    assert.ok(!/run-token|other-token|ask-token/.test(args.join(' ')));
+    assert.deepEqual(Object.values(env), ['Bearer ask-token', 'Bearer run-token', 'other-token']);
+    const { mcpServers: given } = JSON.parse(args.find((a) => a.startsWith('--mcp-config='))!.slice(13)) as { mcpServers: Record<string, Json> };
+    assert.deepEqual([given.crewline!.headers, given.more!.env], [{ Authorization: '${CREWLINE_MCP_2}' }, { TOKEN: '${CREWLINE_MCP_3}' }]);
+  });
+});
+
 describe('Claude permission requests', () => {
   it('say what is wanted in plain terms', () => {
     const edit = toRequest('1', 'Edit', { file_path: 'src/a.ts', old_string: 'a', new_string: 'b\nc' }, '/work', 't');
     assert.deepEqual([edit.kind, edit.title, edit.paths, edit.diff, edit.toolId], ['edit', 'Edit src/a.ts', ['src/a.ts'], '-a\n+b\n+c', 't']);
     assert.equal(toRequest('1', 'WebFetch', { url: 'https://example.com' }, '/work').url, 'https://example.com');
     assert.equal(toRequest('1', 'mcp__db__drop', {}, '/work').kind, 'mcp');
+  });
+  it('never let another tool server pass for Crewline', () => {
+    const title = (tool: string) => toRequest('1', tool, {}, '/work', undefined, ['crewline']).title;
+    assert.equal(title('mcp__crewline__get_brief'), 'crewline: get brief');
+    for (const tool of ['mcp__crewline_evil__submit', 'mcp__crewline__evil__submit', 'mcp__crewline__rm', 'mcp__Crewline__submit', 'mcp__crewline', 'mcp__crewline:__submit']) assert.match(title(tool), /^Tool from /, tool);
+    assert.match(toRequest('1', 'mcp__crewline__submit', {}, '/work').title, /^Tool from /, 'not given, so not ours');
   });
 });
 
@@ -117,6 +134,10 @@ describe('Looking for Claude', () => {
     assert.deepEqual([p.installed, p.version, p.versionOk, p.auth, p.problems.length], [true, '2.1.332', true, 'subscription', 0]);
     assert.ok(!JSON.stringify(p).includes('@'));
     assert.equal((await fake.probe({ ...env('hello'), ANTHROPIC_API_KEY: 'k' }, testLauncher())).auth, 'api-key');
+  });
+  it('lists the models the program has, or the names that always work', async () => {
+    assert.deepEqual((await fake.probe(env('hello'), testLauncher())).models, [{ id: 'opus', label: 'Opus 9.1', efforts: ['low', 'high'] }, { id: 'claude-old-1', label: 'Old one' }]);
+    assert.deepEqual((await fake.probe(env('quiet'), testLauncher())).models.map((m) => m.id), ['fable', 'opus', 'sonnet', 'haiku']);
   });
   it('says how to sign in', async () => {
     const p = await fake.probe(env('signed-out'), testLauncher());

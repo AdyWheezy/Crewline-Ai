@@ -39,6 +39,7 @@ export async function watchPull(ctx: Ctx, landingId: string): Promise<void> {
   ctx.notBefore.set(opKey('pull', l.id), ctx.now() + ctx.time.pullMs);
   const { state, sha } = await ctx.s.pulls.state(project, l.prUrl!);
   if (state === 'open') return;
+  if (ctx.store.must('landing', l.id).status !== 'pr_open') return;
   if (state === 'merged') { await ctx.s.git.sync(project, l.target).catch(() => {}); return landed(ctx, l, sha ?? ctx.store.must('candidate', l.candidateId).headSha); }
   const now = ctx.store.must('task', task.id);
   if (now.phase !== 'landing' || now.hold) return;

@@ -122,12 +122,36 @@ export class Store {
   /** Called after each commit, in order, once the data is safely stored. */
   onEvent(fn: (event: LogEvent) => void): () => void { this.#listeners.add(fn); return () => this.#listeners.delete(fn); }
   get seq(): number { return this.one<{ s: number | null }>('select max(seq) as s from event')!.s ?? 0; }
-  /** Null when `since` is too far back to be worth replaying: send a snapshot instead. */
+  /** Up to here the log still says what happened, but no longer how the rows changed. */
+  get trimmed(): number { return this.one<{ seq: number }>('select seq from trimmed')!.seq; }
+  /** Null when `since` is too far back to be replayed: send a snapshot instead. */
   eventsSince(since: number, max = 2000): LogEvent[] | null {
-    const oldest = this.one<{ s: number | null }>('select min(seq) as s from event')!.s ?? 0;
-    if (since > this.seq || since < oldest - 1) return null;
+    if (since > this.seq || since < this.trimmed) return null;
     const rows = this.all<Record<string, string> & { seq: number }>('select * from event where seq > ? order by seq limit ?', since, max + 1);
     return rows.length > max ? null : rows.map((r) => ({ ...r, actor: JSON.parse(r.actor!), changes: JSON.parse(r.changes!) }) as unknown as LogEvent);
+  }
+
+  /**
+   * Makes the part of the log before `before` small: what was only of interest while it happened goes, and of the rest the
+   * words stay. The newest event always stays, because its number is where everybody counts from. Does a bit at a time, and
+   * says whether there is more to do.
+   */
+  trimLog(before: string, passing: readonly string[], batch = 200): boolean {
+    return this.tx(() => {
+      const from = this.trimmed, last = this.seq - 1;
+      // The numbers go up with time, so the place is found in a few looks.
+      let low = from, high = last;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2), e = this.one<{ at: string }>('select at from event where seq <= ? order by seq desc limit 1', mid);
+        if (!e || e.at < before) low = mid; else high = mid - 1;
+      }
+      const to = Math.min(low, from + batch);
+      if (to <= from) return false;
+      this.run(`delete from event where seq > ? and seq <= ? and (text = '' or type in (${passing.map(() => '?').join(', ')}))`, from, to, ...passing);
+      this.run(`update event set changes = '[]' where seq > ? and seq <= ?`, from, to);
+      this.run('update trimmed set seq = ?', to);
+      return to < low;
+    });
   }
 
   /** What a browser needs to draw every screen at once: open work, recent work, and nothing heavy. */
@@ -162,6 +186,19 @@ export class Store {
   }
   steps(runId: string, before = Number.MAX_SAFE_INTEGER, limit = 200): Step[] {
     return this.all<Step>('select * from step where runId = ? and n < ? order by n desc limit ?', runId, before, limit).reverse();
+  }
+
+  /** Forgets the steps of the next run that ended before `before`, and returns that run, or null when there are no more. */
+  forgetSteps(before: string, after = ''): string | null {
+    for (let id = after; ;) {
+      const next = this.one<{ runId: string }>('select runId from step where runId > ? order by runId limit 1', id);
+      if (!next) return null;
+      const run = this.get('run', next.runId);
+      // Runs are numbered by when they began, so everything after this one is newer still.
+      if (run && run.createdAt >= before) return null;
+      if (!run || (run.status === 'ended' && (run.endedAt ?? run.updatedAt) < before)) { this.run('delete from step where runId = ?', next.runId); return next.runId; }
+      id = next.runId;
+    }
   }
 
   // ---- outside effects: written down before they happen, so a crash can ask what became of them

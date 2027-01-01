@@ -3,11 +3,11 @@ import { test } from 'node:test';
 import { IllegalMove, LIMITS, ZERO, face, move, type Counters, type Move, type TaskEvent } from '../src/index.ts';
 
 const start = (): Move => ({ phase: 'draft', hold: null, counters: { ...ZERO }, candidateId: null });
-const BY_PERSON: TaskEvent[] = [{ type: 'approved' }, { type: 'person.approved', candidateId: 'c' }, { type: 'person.requested_changes' },
+const BY_PERSON: TaskEvent[] = [{ type: 'approved' }, { type: 'person.approved', candidateId: 'c' }, { type: 'person.requested_changes' }, { type: 'proof.stale' },
   { type: 'released', to: 'same', byPerson: true }, { type: 'released', to: 'building', byPerson: true }, { type: 'dropped' }];
 const BY_CODE = (autoLand: boolean): TaskEvent[] => [{ type: 'slot.granted' }, { type: 'candidate.submitted', candidateId: 'c' }, { type: 'run.infra' },
   { type: 'attempt.exhausted', reason: 'x' }, { type: 'checks.passed', review: true, autoLand }, { type: 'checks.passed', review: false, autoLand }, { type: 'checks.failed' },
-  { type: 'checks.unrunnable', reason: 'x' }, { type: 'review.clear', autoLand }, { type: 'review.blocking' }, { type: 'landed' }, { type: 'ejected', reason: 'x' }, { type: 'base.moved' },
+  { type: 'checks.unrunnable', reason: 'x' }, { type: 'review.clear', autoLand }, { type: 'review.blocking' }, { type: 'landed' }, { type: 'ejected', reason: 'x' }, { type: 'base.moved' }, { type: 'approval.needed' },
   { type: 'held', hold: 'question', reason: 'x' }, { type: 'held', hold: 'budget', reason: 'x' }];
 const key = (s: Move) => JSON.stringify([s.phase, s.hold?.kind, s.candidateId, ...(Object.keys(LIMITS) as (keyof Counters)[]).map((k) => s.counters[k])]);
 const after = (s: Move, events: TaskEvent[]) => events.flatMap((e) => { try { return [move(s, e)]; } catch (err) { assert.ok(err instanceof IllegalMove); return []; } });
@@ -44,6 +44,14 @@ test('approval only counts for the exact candidate that was looked at', () => {
   const s: Move = { ...start(), phase: 'approving', candidateId: 'cnd_new' };
   assert.throws(() => move(s, { type: 'person.approved', candidateId: 'cnd_old' }), IllegalMove);
   assert.equal(move(s, { type: 'person.approved', candidateId: 'cnd_new' }).phase, 'landing');
+});
+
+test('what a person says reaches the builder until the work is merged, and a changed check is run before anything goes on', () => {
+  const at = (phase: Move['phase']): Move => ({ ...start(), phase, candidateId: 'cnd_1', counters: { ...ZERO, attempts: 2, repairs: 2 } });
+  for (const phase of ['proving', 'reviewing', 'approving', 'landing'] as const) assert.deepEqual([move(at(phase), { type: 'person.requested_changes' }).phase, move(at(phase), { type: 'person.requested_changes' }).counters.repairs], ['building', 0]);
+  for (const phase of ['reviewing', 'approving', 'landing'] as const) assert.deepEqual([move(at(phase), { type: 'proof.stale' }).phase, move(at(phase), { type: 'proof.stale' }).counters.repairs], ['proving', 2]);
+  for (const phase of ['ready', 'building', 'done'] as const) assert.throws(() => move(at(phase), { type: 'person.requested_changes' }), IllegalMove);
+  assert.equal(move(at('landing'), { type: 'approval.needed' }).phase, 'approving');
 });
 
 test('a held task goes back to where it was, and only a person clears the counts', () => {

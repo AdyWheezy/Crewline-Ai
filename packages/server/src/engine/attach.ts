@@ -12,3 +12,5 @@ export async function attachmentParts(ctx: Ctx, files: Attachment[]): Promise<Pr
   }));
   return parts;
 }
+export const files = (parts: PromptPart[]): string => parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n\n');
+export const pictures = (parts: PromptPart[]): Extract<PromptPart, { type: 'image' }>[] => parts.filter((p) => p.type === 'image');

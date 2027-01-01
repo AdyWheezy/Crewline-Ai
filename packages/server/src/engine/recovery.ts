@@ -3,7 +3,8 @@ import { snapshotRef } from './building.ts';
 import type { Ctx } from './context.ts';
 import { OPT } from './decisions.ts';
 import { holdTask } from './building.ts';
-import { where } from './rows.ts';
+import { wasDone, where } from './rows.ts';
+import { say } from './say.ts';
 import { problem } from './text.ts';
 import type { Run } from './types.ts';
 
@@ -29,6 +30,11 @@ export async function recover(ctx: Ctx): Promise<void> {
   });
   for (const run of cut) if (run.kind === 'build') await saveWork(ctx, run);
   for (const run of cut) if (run.kind === 'build') limitRestarts(ctx, run);
+  // Words that were written down but not passed on yet.
+  for (const m of store.list('message', `json_extract(doc, '$.delivery') = 'queued'`)) {
+    if (!wasDone(ctx, `said:${m.id}`)) await say(ctx, m.jobId, m.taskId, m.id);
+    else if (!store.one(`select 1 from effect where key = ? and status = 'planned'`, `chat:${m.id}`)) store.commit({ type: 'message.delivery', text: '', jobId: m.jobId, taskId: m.taskId }, (w) => w.set('message', store.must('message', m.id), { delivery: 'next-turn' }));
+  }
   if (cut.length) store.commit({ type: 'system.recovered', text: 'Crewline is back and carries on where it was' }, () => {});
 }
 

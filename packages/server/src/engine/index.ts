@@ -11,6 +11,7 @@ import { oneLine, problem } from './text.ts';
 
 export { createDoor, type Door } from './door.ts';
 export { TIMING, type Timing } from './context.ts';
+export { tidyUp } from './tidy.ts';
 
 /**
  * The supervisor. `services` may be filled in after this returns (it and the door need each other), but has to be
@@ -32,7 +33,9 @@ export function createSupervisor(services: Omit<Services, 'supervisor'>, timing:
     if (ctx.stopping) return;
     try { tick(ctx); } catch (err) { s.log('error', 'The supervisor could not look at everything', { error: err instanceof Error ? err.stack : problem(err) }); }
     // Come back exactly when the next wait is over, not only at the next regular look.
-    const now = ctx.now(), next = Math.min(...[...ctx.notBefore.values()].filter((t) => t > now), ...ctx.store.list('task', `phase not in ('done', 'dropped')`).flatMap((t) => (t.hold?.until && Date.parse(t.hold.until) > now ? [Date.parse(t.hold.until)] : [])));
+    const now = ctx.now();
+    for (const [key, at] of ctx.notBefore) if (at <= now) ctx.notBefore.delete(key);
+    const next = Math.min(...ctx.notBefore.values(), ...ctx.store.list('task', `phase not in ('done', 'dropped')`).flatMap((t) => (t.hold?.until && Date.parse(t.hold.until) > now ? [Date.parse(t.hold.until)] : [])));
     if (alarm) clearTimeout(alarm);
     alarm = Number.isFinite(next) && next - now < time.tickMs ? setTimeout(ctx.wake, next - now + 5) : null;
     alarm?.unref();

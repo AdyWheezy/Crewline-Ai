@@ -2,4 +2,4 @@
 try {
   var theme = JSON.parse(localStorage.getItem('crewline.prefs') || '{}').theme;
   if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
-} catch (e) { /* storage is off: follow the system */ }
+} catch { /* storage is off: follow the system */ }

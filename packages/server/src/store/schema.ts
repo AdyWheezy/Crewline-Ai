@@ -38,4 +38,19 @@ export const MIGRATIONS: string[] = [
   create table link (hash text primary key, kind text not null, doc text not null, expiresAt text not null, usedAt text) strict;
   create table effect (key text primary key, kind text not null, doc text not null, status text not null, result text, at text not null) strict;
   create virtual table search using fts5(kind unindexed, id unindexed, jobId unindexed, projectId unindexed, title, body, tokenize = 'unicode61 remove_diacritics 2');`,
+
+  // What is open is looked at many times a minute, among thousands of rows that are not. The words have to match the query.
+  `create index job_open on job(id) where state not in ('done', 'dropped');
+  create index job_created on job(json_extract(doc, '$.createdAt'), id);
+  create index task_open on task(projectId, id) where phase not in ('done', 'dropped');
+  create index landing_open on landing(projectId, id) where status not in ('landed', 'ejected');
+  create index run_open on run(id) where status != 'ended';
+  create index run_attempt on run(json_extract(doc, '$.attemptId'), id);
+  create index run_candidate on run(json_extract(doc, '$.candidateId'), id);
+  create index run_kind on run(json_extract(doc, '$.projectId'), json_extract(doc, '$.kind'), id);
+  create index decision_frozen on decision(json_extract(doc, '$.projectId'), id) where json_extract(doc, '$.kind') = 'frozen';
+  create index effect_planned on effect(kind, at) where status = 'planned';
+  -- Up to which event the log has been trimmed.
+  create table trimmed (one integer primary key check (one = 1), seq integer not null) strict;
+  insert into trimmed (one, seq) values (1, 0);`,
 ];

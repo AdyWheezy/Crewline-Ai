@@ -7,7 +7,7 @@ import { COST, GONE, HELLO, LONG, RESETS, listen, longCommand, note, raw, scenar
 type Json = Record<string, unknown>;
 const MODEL = 'claude-fake-1';
 const KNOWN = ['-p', '--input-format', '--output-format', '--verbose', '--include-partial-messages', '--setting-sources', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome', '--settings', '--mcp-config',
-  '--permission-mode', '--permission-prompt-tool', '--tools', '--allowedTools', '--resume', '--session-id', '--model', '--effort', '--append-system-prompt', '--append-system-prompt-file'];
+  '--permission-mode', '--permission-prompt-tool', '--tools', '--allowedTools', '--resume', '--session-id', '--model', '--effort', '--append-system-prompt', '--append-system-prompt-file', '--system-prompt-snapshot', '--no-session-persistence'];
 start();
 const argv = process.argv.slice(2);
 if (argv.includes('--version')) { console.log('2.1.332 (Claude Code)'); process.exit(0); }
@@ -23,7 +23,9 @@ note('instructions', { text: file ? readFileSync(file, 'utf8') : args.get('--app
 const session_id = args.get('--resume') ?? args.get('--session-id')!;
 if (session_id === GONE) { console.error(`No conversation found with session ID: ${session_id}`); process.exit(1); }
 
-const servers = (JSON.parse(args.get('--mcp-config')!) as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> }).mcpServers;
+/** The real one fills in names from its environment, in these places only. */
+const fill = (v: string): string => v.replace(/\$\{(\w+)\}/g, (all, name: string) => process.env[name] ?? all);
+const servers = (JSON.parse(args.get('--mcp-config') ?? '{"mcpServers":{}}', (k, v: unknown) => (k === 'headers' || k === 'env' ? Object.fromEntries(Object.entries(v as Record<string, string>).map(([n, x]) => [n, fill(x)])) : v)) as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> }).mcpServers;
 let turns = 0, first = true, command: ChildProcess | null = null, current: string[] = [], pending: ((text: string) => void) | null = null, asking: AbortController | null = null;
 const out = (m: Json): void => send({ ...m, uuid: randomUUID(), session_id });
 const usage = { input_tokens: COST.input, cache_read_input_tokens: COST.cacheRead, cache_creation_input_tokens: COST.cacheWrite, output_tokens: 1 };
@@ -121,6 +123,11 @@ async function turn(): Promise<void> {
 
 listen((m) => {
   if (m.type === 'control_request') {
+    if ((m.request as Json).subtype === 'initialize') {
+      const model = (value: string, displayName: string, description: string): Json => ({ value, displayName, description, supportsEffort: true, supportedEffortLevels: ['low', 'high'] });
+      const models = scenario === 'quiet' ? [] : [model('default', 'Default (recommended)', 'Use the default model'), model('opus', 'Opus', 'Opus 9.1 · Best for everyday work'), { value: 'claude-old-1', displayName: 'Old one', description: '' }];
+      return send({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { commands: [], models, account: { email: 'someone@example.com' } } } });
+    }
     if ((m.request as Json).subtype !== 'interrupt' || scenario === 'stuck') return;
     command?.kill();
     asking?.abort();

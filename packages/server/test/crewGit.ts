@@ -13,7 +13,7 @@ const save = (at: string, t: Tree): void => { rmSync(at, { recursive: true, forc
  * Git in memory, whole files only, for tests that are about something else. Starting git some sixty times per
  * scenario is most of what such a test would otherwise wait for. Merging, crashes and restarts are tested on real git.
  */
-export function smallGit(dir: string, files: Tree): GitService & { file(f: string): string | null; person(files: Tree): void; merges(): number } {
+export function smallGit(dir: string, files: Tree): GitService & { file(f: string): string | null; person(files: Tree): void; merges(): number; tree(sha: string): string } {
   const commits = new Map<string, { tree: Tree; parents: string[] }>(), saved = new Map<string, Tree>();
   const add = (tree: Tree, parents: string[], note: string): string => { const sha = hash(JSON.stringify(tree), ...parents, note); commits.set(sha, { tree, parents }); return sha; };
   let main = add(files, [], 'First'), n = 0;
@@ -34,6 +34,7 @@ export function smallGit(dir: string, files: Tree): GitService & { file(f: strin
     /** Somebody commits to main by hand. */
     person: (f) => { main = add({ ...at(main).tree, ...f }, [main], 'By hand'); },
     merges: () => { const seen = new Set<string>(), walk = (sha: string): void => { if (!seen.has(sha)) { seen.add(sha); at(sha).parents.forEach(walk); } }; walk(main); return [...seen].filter((sha) => at(sha).parents.length > 1).length; },
+    tree: (sha) => treeOf(at(sha).tree),
     file: (f) => at(main).tree[f]?.trim() ?? null,
     inspect: no, folders: no, pushBranch: no, sync: async () => main,
     async createWorktree(_p, { attemptId, branch, from }) { const path = join(dir, 'work', attemptId); save(path, at(from).tree); return { path, branch, baseSha: from }; },

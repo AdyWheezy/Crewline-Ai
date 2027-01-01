@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 import type { Host, PermissionRequest, SessionSpec } from '@crewline/protocol';
 import { serverArgs, threadParams } from '../src/codex/config.ts';
 import { codeOf } from '../src/codex/failure.ts';
+import { toTool } from '../src/codex/items.ts';
 import { createCodexProvider } from '../src/codex/index.ts';
 import { Meter } from '../src/codex/usage.ts';
 import { only, read, spent, testLauncher } from './contract.ts';
@@ -25,7 +26,7 @@ async function play(onTurn: (p: Puppet) => void, host: Host = { decide: async ()
     if (!m.method) onAnswer(m, puppet);
   });
   const provider = createCodexProvider({ program: { file: 'codex', args: [] }, stopMs: 50 });
-  return { p, session: await provider.open(spec({ launch: p.launch }), host, signal) };
+  return { p, session: await provider.open(spec({ launch: p.launch, mcpServers: [{ name: 'crewline', type: 'http', url: 'http://x', headers: {} }] }), host, signal) };
 }
 
 describe('Codex messages', () => {
@@ -65,7 +66,7 @@ describe('Codex messages', () => {
     });
     await read(session.prompt(say('Go'), signal));
     await session.close();
-    assert.deepEqual(asked.map((r) => [r.kind, r.title]), [['fetch', 'Connect to example.com'], ['edit', 'Edit a.ts'], ['other', 'More access: write outside'], ['mcp', 'db: Drop it?']]);
+    assert.deepEqual(asked.map((r) => [r.kind, r.title]), [['fetch', 'Connect to example.com'], ['edit', 'Edit a.ts'], ['other', 'More access: write outside'], ['mcp', 'Tool from db: Drop it?']]);
     assert.equal(asked[0]!.url, 'https://example.com');
     assert.deepEqual([answers.get('n'), answers.get('f')], [{ decision: 'acceptForSession' }, { decision: 'acceptForSession' }]);
     assert.deepEqual(answers.get('p'), { permissions: { network: { enabled: true } }, scope: 'session' });
@@ -92,6 +93,28 @@ describe('Codex settings', () => {
   it('match the access', () => {
     const access = (a: SessionSpec['access']) => { const p = threadParams(spec({ access: a })); return [p.sandbox, p.approvalPolicy]; };
     assert.deepEqual([access('read-only'), access('workspace-write'), access('full')], [['read-only', 'never'], ['workspace-write', 'on-request'], ['danger-full-access', 'on-request']]);
+  });
+});
+
+describe('Codex and a key from Crewline', () => {
+  it('signs in with it over the pipe, for this run only', async () => {
+    const p = puppet((m, puppet) => {
+      const answers: Record<string, Json> = { initialize: { userAgent: 'crewline/0.180.0' }, 'account/login/start': { type: 'apiKey' }, 'account/read': { account: { type: 'apiKey' } }, 'thread/start': { thread: { id: 'main' } } };
+      if (answers[String(m.method)]) puppet.say({ id: m.id, result: answers[String(m.method)] });
+    });
+    let seen: { args: string[]; env: Record<string, string> } | undefined;
+    const provider = createCodexProvider({ program: { file: 'codex', args: [] }, stopMs: 50 });
+    const session = await provider.open(spec({ env: { PATH: '/bin', OPENAI_API_KEY: 'my-key', OPENAI_BASE_URL: 'https://gate.example/v1' }, launch: (cmd) => { seen = cmd; return p.launch(cmd); } }), { decide: async () => ({ allow: false, reason: 'No.' }) }, signal);
+    await session.close();
+    assert.ok(!JSON.stringify([seen!.args, seen!.env]).includes('my-key'), 'commands the agent runs would see it');
+    assert.ok(seen!.args.includes('cli_auth_credentials_store="ephemeral"') && seen!.args.includes('openai_base_url="https://gate.example/v1"'));
+    assert.deepEqual(p.last().received.filter((m) => m.method === 'account/login/start').map((m) => m.params), [{ type: 'apiKey', apiKey: 'my-key' }]);
+    assert.ok(!serverArgs('/work').some((a) => a.includes('ephemeral')), 'without a key, the person’s own sign-in is used');
+  });
+  it('never lets another tool server pass for Crewline', () => {
+    const title = (server: string, tool: string) => toTool({ type: 'mcpToolCall', server, tool }, '/work', ['crewline'])!.title;
+    assert.equal(title('crewline', 'report_blocked'), 'crewline: report blocked');
+    for (const [server, tool] of [['crewline_evil', 'submit'], ['crewline', 'rm'], ['crewline: submit', 'x']] as const) assert.match(title(server, tool), /^Tool from /);
   });
 });
 

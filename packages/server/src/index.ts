@@ -1,6 +1,8 @@
+import { join } from 'node:path';
 import { DiskFiles } from './files.ts';
 import { Processes } from './launch/index.ts';
 import { LocalChecks } from './checks/index.ts';
+import { keepDatabasePrivate } from './auth/private.ts';
 import { FileVault } from './auth/vault.ts';
 import { setUpDemo } from './cli/demo.ts';
 import { addFirstCrew } from './cli/firstCrew.ts';
@@ -8,7 +10,7 @@ import { claimFolder, takeInstance } from './cli/instance.ts';
 import { databaseOf } from './cli/offline.ts';
 import { settings } from './commands/shared.ts';
 import { loadConfig, prepareDataDir } from './config.ts';
-import { createDoor, createSupervisor } from './engine/index.ts';
+import { createDoor, createSupervisor, tidyUp } from './engine/index.ts';
 import { EngineList } from './engines.ts';
 import { createGit, createPulls, githubFrom } from './git/index.ts';
 import { isLoopback } from './http/gate.ts';
@@ -31,7 +33,7 @@ export interface RunningServer {
 const KEEP_DAYS = 14, DAILY = 24 * 60 * 60_000;
 
 /** Puts all the parts together and starts them. Anything not given comes from the environment and the defaults. */
-export async function createServer(overrides: Partial<Config> = {}, options: { log?: Log } = {}): Promise<RunningServer> {
+export async function createServer(overrides: Partial<Config> = {}, options: { log?: Log; otherPort?: () => Promise<number> } = {}): Promise<RunningServer> {
   const config: Config = loadConfig({ overrides });
   prepareDataDir(config);
   const instance = takeInstance(config.dataDir), undo: (() => unknown)[] = [() => instance.release()];
@@ -43,6 +45,9 @@ export async function createServer(overrides: Partial<Config> = {}, options: { l
   let log: Log = options.log ?? createLog();
   try {
     claimFolder(config);
+    prepareDataDir(config, join(config.dataDir, 'git'));
+    // Agents with a user of their own may pass through the data folder, so what is in it has to be closed to them as well.
+    keepDatabasePrivate(databaseOf(config));
     const store = new Store(databaseOf(config));
     undo.push(() => store.close());
     const vault = new FileVault(store, config.dataDir);
@@ -75,7 +80,7 @@ export async function createServer(overrides: Partial<Config> = {}, options: { l
     if (config.demo) await setUpDemo(services, front.accounts.ensureOwner().id);
 
     undo.push(() => front.close());
-    await front.listen(services, (request) => door.handleAgentMcp(request));
+    await front.listen(services, (request) => door.handleAgentMcp(request), options.otherPort);
     instance.announce({ url: front.url, pid: process.pid });
     undo.push(() => services.supervisor.stop());
     await services.supervisor.start();
@@ -88,7 +93,10 @@ export async function createServer(overrides: Partial<Config> = {}, options: { l
       addFirstCrew(services);
       undo.push(store.onEvent((e) => { if (e.type === 'engine.checked') setImmediate(() => { if (!closing) addFirstCrew(services); }); }));
     });
-    const tidy = (): void => { for (const p of store.list('project')) void git.prune(p, KEEP_DAYS).catch((err: unknown) => log('warn', 'Old branches could not be tidied', { project: p.id, error: err })); };
+    const tidy = (): void => {
+      for (const p of store.list('project')) void git.prune(p, KEEP_DAYS).catch((err: unknown) => log('warn', 'Old branches could not be tidied', { project: p.id, error: err }));
+      void tidyUp(services, () => closing !== null).catch((err: unknown) => log('warn', 'Old records could not be tidied', { error: err }));
+    };
     const daily = setInterval(tidy, DAILY), first = setTimeout(tidy, 60_000);
     daily.unref(); first.unref();
     undo.push(() => { clearInterval(daily); clearTimeout(first); });

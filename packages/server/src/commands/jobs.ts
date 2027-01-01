@@ -1,7 +1,7 @@
 import { NO_USAGE, type Attachment, type Job, type Plan, type Task } from '@crewline/protocol';
 import type { CommandParsed } from '@crewline/protocol/commands';
 import type { Ctx } from '../engine/context.ts';
-import { isClosed, moveTask } from '../engine/rows.ts';
+import { isClosed, moveTask, once } from '../engine/rows.ts';
 import { oneLine } from '../engine/text.ts';
 import { Refused, type Caller, type Handlers, type Services } from '../ports.ts';
 import { actor } from './shared.ts';
@@ -16,7 +16,8 @@ const job = (s: Services, id: string): Job => {
 const openTask = (s: Services, id: string): Task => {
   const t = s.store.must('task', id);
   if (isClosed(t)) throw new Refused(409, t.phase === 'done' ? 'This task is already merged.' : 'This task was already left out.');
-  if (s.store.one(`select 1 from landing where taskId = ? and status = 'pushing'`, id)) throw new Refused(409, 'This is being merged right now. Look again in a moment.');
+  // One that is held isn't being merged: nobody could find out how it went, and a person may stop waiting for that.
+  if (!t.hold && s.store.one(`select 1 from landing where taskId = ? and status = 'pushing'`, id)) throw new Refused(409, 'This is being merged right now. Look again in a moment.');
   return t;
 };
 const changeJob = (s: Services, by: Caller, was: Job, type: string, text: string, patch: Partial<Job>): Job =>
@@ -79,9 +80,9 @@ export const jobs: Handlers = {
     });
   },
 
-  /** Carrying on also restarts tasks that were stopped one by one, whether or not the whole job was paused. */
+  /** Carrying on with a paused job leaves alone what somebody stopped by itself. In a job that isn't paused, those are all there is to carry on with. */
   'job.pause'(s, { id, paused }, by) {
-    const was = job(s, id), stopped = paused ? [] : s.store.list('task', 'jobId = ?', id).filter((t) => t.hold?.kind === 'paused');
+    const was = job(s, id), stopped = paused || was.paused ? [] : s.store.list('task', 'jobId = ?', id).filter((t) => t.hold?.kind === 'paused');
     if (was.paused === paused && !stopped.length) return was;
     const now = s.store.tx(() => {
       for (const t of stopped) release(s, by, t, `“${t.title}” carries on`);
@@ -121,15 +122,27 @@ export const jobs: Handlers = {
     return s.store.must('task', id);
   },
 
+  'task.resume'(s, { id }, by) {
+    const t = openTask(s, id);
+    if (t.hold?.kind !== 'paused') return t;
+    const now = release(s, by, t, `“${t.title}” carries on`);
+    s.supervisor.wake();
+    return now;
+  },
+
   'task.reassign'(s, { id, builderId }, by) {
     const t = openTask(s, id), name = s.store.must('agent', builder(s, builderId)).name;
     if (t.builderId === builderId) throw new Refused(409, `${name} already has it.`);
-    if (t.phase === 'landing') throw new Refused(409, 'It is already on its way to being merged.');
+    if (t.phase === 'landing' && !t.hold) throw new Refused(409, 'It is already on its way to being merged.');
     const change = { builderId, ...(t.reviewerId === builderId ? { reviewerId: null } : {}) }, text = `Gave “${t.title}” to ${name}`;
     // A task that waits because its agent can't go on carries on with the new one. A question still needs its answer.
     const freed = t.hold && ['stuck', 'environment', 'limit', 'paused'].includes(t.hold.kind);
-    const now = freed ? release(s, by, t, text, change)
-      : s.store.commit({ type: 'task.reassigned', text, actor: actor(by), projectId: t.projectId, jobId: t.jobId, taskId: id }, (w) => w.set('task', t, change));
+    const now = s.store.tx(() => {
+      // Whoever a person chose stays on it, also when an attempt fails.
+      once(rows(s), `chosen:${id}`);
+      return freed ? release(s, by, t, text, change)
+        : s.store.commit({ type: 'task.reassigned', text, actor: actor(by), projectId: t.projectId, jobId: t.jobId, taskId: id }, (w) => w.set('task', t, change));
+    });
     // The supervisor stops whoever had it, and the new one carries on in the same folder.
     s.supervisor.wake();
     return now;

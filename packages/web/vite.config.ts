@@ -6,9 +6,18 @@ import { defineConfig } from 'vite';
 /** Where `npm run dev` finds the server. The browser only ever talks to Vite, so cookies and the origin stay the same. */
 const server = process.env.CREWLINE_SERVER ?? 'http://127.0.0.1:4700';
 
+const changes = (file: string): string => fileURLToPath(new URL(`src/features/job/changes/${file}`, import.meta.url));
+
 export default defineConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
   plugins: [react(), tailwindcss()],
+  resolve: {
+    // The diff library brings hundreds of languages and themes, and a second highlighter. Only what Crewline uses goes in the package.
+    alias: [
+      { find: /^shiki\/langs$/, replacement: changes('languages.ts') },
+      { find: /^(shiki\/(wasm|engine\/oniguruma)|@pierre\/(theming\/themes|highlights\/themes\/loader)|\.\/backends\/highlights\.js)$/, replacement: changes('unused.ts') },
+    ],
+  },
   worker: { format: 'es' },
   build: { target: 'es2023', manifest: true, sourcemap: false, assetsInlineLimit: 0 },
   server: {

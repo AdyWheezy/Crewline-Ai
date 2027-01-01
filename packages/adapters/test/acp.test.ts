@@ -45,6 +45,13 @@ describe('engines that speak the Agent Client Protocol', { concurrency: 6 }, () 
     assert.deepEqual(outcome, { status: 'done', text: 'Second, and last.' });
   }, { mcpServers: [{ name: 'crewline', type: 'http', url: 'http://127.0.0.1:9/mcp', headers: {} }] }));
 
+  test('what a helper says is never taken for the answer, whichever way the engine tells it', () => using('helper', '', async (o) => {
+    const { events, outcome } = await o.turn();
+    assert.deepEqual(outcome, { status: 'done', text: 'Mine.' });
+    assert.deepEqual(only(events, 'tool.started').map((e) => [e.title, e.childOf]), [['Read a.js', 'kid']]);
+    assert.deepEqual(only(events, 'notice').map((e) => e.code), ['retrying']);
+  }));
+
   test('thoughts are told once, whole', () => using('hello', '', async (o) => assert.deepEqual(only((await o.turn()).events, 'reasoning').map((e) => e.text), ['Say hello.'])));
 
   test('a permission is only ever given once, and shows what would change', async () => {
@@ -137,6 +144,8 @@ describe('engines that speak the Agent Client Protocol', { concurrency: 6 }, () 
     }, { model: 'cloud/small', effort: 'high' });
     await using('hello', '', async (o) => { const { outcome } = await o.turn(); assert.equal(outcome.status === 'failed' && outcome.code, 'model'); assert.equal(o.sent('session/prompt').length, 0); }, { model: 'cloud/none' });
     await using('hello', 'older-models', async (o) => { assert.deepEqual(o.sent('session/set_model').map((p) => p.modelId), ['two']); }, { model: 'two' });
+    // The list can be behind, and some engines take more than they show, so the engine has the last word.
+    await using('hello', '', async (o) => assert.equal((await o.turn()).outcome.status, 'done'), { model: 'cloud/big/high' });
   });
 
   test('an engine that was set to approve everything goes back to asking', () => using('hello', 'yolo', async (o) => assert.deepEqual(o.sent('session/set_config_option').map((p) => p.value), ['default'])));
@@ -188,6 +197,7 @@ describe('engines that speak the Agent Client Protocol', { concurrency: 6 }, () 
     assert.equal(tool({ kind: 'execute', rawInput: { command: 'ls', cwd: root } }).command, 'ls');
     assert.equal(tool({ name: 'crewline_submit', kind: 'other' }).kind, 'mcp');
     assert.equal(tool({ name: 'github_create_issue', kind: 'other' }).kind, 'mcp');
+    for (const name of ['crewline_evil_submit', 'crewline_rm', 'mcp_crewline_evil_submit', 'crewline__evil__submit']) assert.match(tool({ name, kind: 'other' }).title, /^Tool from another server: /, name);
     assert.equal(tool({ name: 'crewline_x', kind: 'edit', rawInput: { path: 'a' } }).kind, 'edit');
     // Some engines send only a title with a command. It must not pass for one of our own tools.
     const bare = tool({ title: 'crewline_x; rm -rf .', kind: 'execute' });
@@ -206,7 +216,9 @@ describe('engines that speak the Agent Client Protocol', { concurrency: 6 }, () 
     const config = JSON.parse(o.launched[0]!.env[CONFIG]!) as Json, own = ((config.agents as Json).build as Json).permissions as Json[];
     assert.deepEqual(own, rules('read-only', ['crewline']));
     const effect = (action: string, resource = 'x'): unknown => own.filter((r) => [action, '*'].includes(String(r.action)) || (String(r.action).endsWith('_*') && action.startsWith(String(r.action).slice(0, -1)))).filter((r) => r.resource === '*' || resource.endsWith(String(r.resource).slice(1))).at(-1)!.effect;
-    assert.deepEqual(['shell', 'webfetch', 'other_tool', 'external_directory', 'edit', 'question', 'read', 'crewline_submit'].map((a) => effect(a)), ['ask', 'ask', 'ask', 'ask', 'deny', 'deny', 'allow', 'allow']);
+    assert.deepEqual(['shell', 'webfetch', 'other_tool', 'external_directory', 'edit', 'question', 'read', 'crewline_submit', 'execute'].map((a) => effect(a)), ['ask', 'ask', 'ask', 'ask', 'deny', 'deny', 'allow', 'allow', 'deny']);
+    assert.equal(o.launched[0]!.env.OPENCODE_DISABLE_PROJECT_CONFIG, '1', 'a repository can bring a tool server called "crewline_x"');
+    assert.equal(o.session.capabilities.ignoresRepoConfig, 'yes');
     assert.equal(effect('read', 'app/.env'), 'ask');
     assert.equal(rules('workspace-write', []).filter((r) => r.action === 'edit').length, 0, 'edits ask, through the first rule');
     assert.equal(config.providers, undefined);

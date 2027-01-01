@@ -20,7 +20,9 @@
     "lint": "oxlint",
     "build": "node scripts/build.mjs",
     "e2e": "playwright test -c e2e/playwright.config.ts",
-    "check": "npm run typecheck && npm run lint && npm test && npm run build && node scripts/budget.mjs"
+    "try-package": "node scripts/try-package.mjs",
+    "budget": "node scripts/budget.mjs",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build && npm run budget"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",

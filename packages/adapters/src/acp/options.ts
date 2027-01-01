@@ -1,5 +1,6 @@
 import type { EngineModel } from '@crewline/protocol';
 import { list, obj, str } from '../shared/text.ts';
+import { wordsOf } from './failure.ts';
 import type { AcpClient, Json } from './client.ts';
 
 interface Choice { value: string; name: string }
@@ -33,14 +34,19 @@ export class Options {
     return (model?.choices ?? []).map((c) => ({ id: c.value, label: c.name, ...(c.value === model!.current && efforts?.length ? { efforts } : {}) }));
   }
 
-  /** False when this engine has no such model. */
-  async setModel(client: AcpClient, sessionId: string, wanted: string, timeoutMs: number): Promise<boolean> {
+  /** Null when it worked, or else why not. A name that isn't in the list is tried too: the list can be behind, and some engines take more names than they show. */
+  async setModel(client: AcpClient, sessionId: string, wanted: string, timeoutMs: number): Promise<string | null> {
     const model = this.#model;
-    if (model?.current === wanted) return true;
-    if (!model?.choices.some((c) => c.value === wanted)) return false;
-    if (model.id) await this.#set(client, sessionId, model.id, wanted, timeoutMs);
-    else { await client.call('session/set_model', { sessionId, modelId: wanted }, timeoutMs); this.#models = { ...this.#models, currentModelId: wanted }; }
-    return true;
+    if (model?.current === wanted) return null;
+    if (!model) return `It doesn't let Crewline choose a model, so ${wanted} can't be used.`;
+    try {
+      if (model.id) await this.#set(client, sessionId, model.id, wanted, timeoutMs);
+      else { await client.call('session/set_model', { sessionId, modelId: wanted }, timeoutMs); this.#models = { ...this.#models, currentModelId: wanted }; }
+      return null;
+    } catch (err) {
+      if (client.wire.exit) throw err;
+      return wordsOf(err);
+    }
   }
   async setEffort(client: AcpClient, sessionId: string, wanted: string, timeoutMs: number): Promise<boolean> {
     const effort = this.#find('thought_level', ['effort']);

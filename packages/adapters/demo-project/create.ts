@@ -29,7 +29,8 @@ export function createDemoProject(folder: string, from = import.meta.dirname, no
     for (const file of files) {
       const old = join(from, 'earlier', String(i + 1), file);
       mkdirSync(dirname(join(dir, file)), { recursive: true });
-      cpSync(existsSync(old) ? old : join(from, 'app', file), join(dir, file));
+      // npm leaves .gitignore out of a package, so there it is called gitignore.
+      cpSync([old, join(from, 'app', file)].find((f) => existsSync(f)) ?? join(from, 'app', file.replace(/^\./, '')), join(dir, file));
     }
     const date = new Date(now - daysAgo * DAY).toISOString();
     git(['add', '--', ...files]);

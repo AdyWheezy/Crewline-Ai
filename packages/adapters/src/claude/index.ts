@@ -2,13 +2,15 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AgentProvider, AgentSession, Capabilities, EngineModel, Host, Launcher, Probe, SessionSpec } from '@crewline/protocol';
+import type { AgentProvider, AgentSession, Capabilities, Host, Launcher, Probe, SessionSpec } from '@crewline/protocol';
+import { notInstalled, versionProblem } from '../shared/failure.ts';
 import { runBriefly } from '../shared/process.ts';
-import { findProgram, parseVersion, versionIn, type Program } from '../shared/program.ts';
+import { findProgram, parseVersion, type Program } from '../shared/program.ts';
 import { obj } from '../shared/text.ts';
 import { EngineError } from '../shared/wire.ts';
 import { openApprovals, type Approvals } from './approvals.ts';
 import { buildArgs } from './args.ts';
+import { ALIASES, readModels } from './models.ts';
 import { ClaudeSession } from './session.ts';
 
 const LABEL = 'Claude';
@@ -21,11 +23,6 @@ const CAPABILITIES: Capabilities = {
   resume: 'yes', approvals: 'interactive', systemPrompt: 'append', mcp: { stdio: true, http: true }, models: 'free-text', steer: true,
   usage: 'per-model', cost: 'estimated', readOnly: 'enforced', ignoresRepoConfig: 'yes',
 };
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-/** Names that always mean the newest of their kind. Any full model name works too. */
-const MODELS: EngineModel[] = [
-  { id: 'fable', label: 'Fable', efforts: EFFORTS }, { id: 'opus', label: 'Opus', efforts: EFFORTS }, { id: 'sonnet', label: 'Sonnet', efforts: EFFORTS }, { id: 'haiku', label: 'Haiku' },
-];
 
 export interface ClaudeOptions {
   /** Runs this instead of looking for the installed program. For tests. */
@@ -46,25 +43,25 @@ export function createClaudeProvider(options: ClaudeOptions = {}): AgentProvider
     setup: { install, signIn: 'claude auth login', docs: 'https://code.claude.com/docs/en/setup', terms: 'https://code.claude.com/docs/en/legal-and-compliance' },
 
     async probe(env: Record<string, string>, launch: Launcher): Promise<Probe> {
-      const base = { capabilities: CAPABILITIES, models: MODELS };
+      const base = { capabilities: CAPABILITIES, models: ALIASES };
       const missing: Probe = { ...base, installed: false, auth: 'unknown', problems: [{ code: 'not-installed', message: "Claude isn't installed, or Crewline can't find it.", fix: install }] };
       const program = find(env);
       if (!program) return missing;
       const run = (...args: string[]) => runBriefly(launch, { file: program.file, args: [...program.args, ...args], cwd: tmpdir(), env });
       const said = await run('--version');
       const version = parseVersion(said?.stdout ?? '');
-      if (!said || !version) return { ...missing, problems: [{ code: 'not-working', message: "Claude is installed, but it didn't start.", fix: 'claude doctor' }] };
-      const versionOk = versionIn(version, TESTED.from, TESTED.before);
-      const problems: Probe['problems'] = versionOk ? [] : [{ code: 'version', message: `Crewline was made for Claude ${TESTED.from} and later 2.1 versions. You have ${version}.`, fix: 'claude update' }];
-      const auth = readAuth(env, (await run('auth', 'status'))?.stdout ?? '');
-      if (auth === 'signed-out') problems.push({ code: 'signed-out', message: 'Claude is signed out.', fix: 'claude auth login' });
-      return { ...base, installed: true, version, versionOk, auth, problems };
+      if (!said || !version) return { ...missing, problems: [{ code: 'not-working', message: "Claude is installed, but it didn't start. This command looks for the reason.", fix: 'claude doctor' }] };
+      const problems = versionProblem(LABEL, version, TESTED, 'claude update'), versionOk = !problems.length;
+      const [status, models] = await Promise.all([run('auth', 'status'), readModels(launch, program, tmpdir(), env).catch(() => ALIASES)]);
+      const auth = readAuth(env, status?.stdout ?? '');
+      if (auth === 'signed-out') problems.push({ code: 'signed-out', message: 'Claude is signed out. Sign in with this command on the computer where Crewline runs, or save a key under Settings.', fix: 'claude auth login' });
+      return { ...base, models, installed: true, version, versionOk, auth, problems };
     },
 
     async open(spec: SessionSpec, host: Host, signal: AbortSignal): Promise<AgentSession> {
       signal.throwIfAborted();
       const program = find(spec.env);
-      if (!program) throw new EngineError('unknown', "Claude isn't installed, or Crewline can't find it.");
+      if (!program) throw new EngineError('unknown', notInstalled(LABEL, install));
       if (spec.resume && spec.resume.engine !== 'claude') throw new EngineError('protocol', "Claude can't carry on a conversation that another engine started.");
       const ref = { engine: 'claude' as const, nativeId: spec.resume?.nativeId ?? randomUUID(), cwd: spec.cwd };
       let session: ClaudeSession | null = null, approvals: Approvals | null = null, dir: string | null = null;
@@ -83,8 +80,8 @@ export function createClaudeProvider(options: ClaudeOptions = {}): AgentProvider
           await writeFile(instructions.file, spec.instructions, { mode: 0o644 });
         }
         signal.throwIfAborted();
-        const args = [...program.args, ...buildArgs(spec, { id: ref.nativeId, resume: !!spec.resume }, approvals, instructions)];
-        const proc = spec.launch({ file: program.file, args, cwd: spec.cwd, env: spec.env, signal });
+        const built = buildArgs(spec, { id: ref.nativeId, resume: !!spec.resume }, approvals, instructions);
+        const proc = spec.launch({ file: program.file, args: [...program.args, ...built.args], cwd: spec.cwd, env: { ...spec.env, ...built.env }, signal });
         session = new ClaudeSession({ proc, ref, host, capabilities: CAPABILITIES, label: LABEL, servers: spec.mcpServers.map((s) => s.name), cleanUp, stopMs: options.stopMs });
         return session;
       } catch (err) { await cleanUp(); throw err; }

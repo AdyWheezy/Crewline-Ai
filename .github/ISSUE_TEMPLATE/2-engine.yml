@@ -1,0 +1,47 @@
+name: Engine report
+description: How Crewline worked with a live engine. Good news is just as useful.
+labels: [engine]
+body:
+  - type: input
+    id: engine
+    attributes:
+      label: Engine and version
+      placeholder: Codex 0.180.0
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: And where it runs, if it is on your own computer.
+  - type: dropdown
+    id: signin
+    attributes:
+      label: How you signed in
+      options: [With the program itself, With an API key, A local model that needs neither]
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Where Crewline runs
+      options: [Windows, macOS, Linux, In a container]
+    validations:
+      required: true
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked
+      options:
+        - label: Crewline found it and said it was ready
+        - label: It built something and handed it in
+        - label: It asked for permission, and my answer was followed
+        - label: It carried on in the same conversation after changes were asked for
+        - label: Stopping it worked
+        - label: It reviewed another agent's work
+        - label: Tokens or cost were shown
+  - type: textarea
+    id: notes
+    attributes:
+      label: What went wrong, or was odd
+      description: Take out keys and private names.

@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+    # A few days' wait, so a bad release is usually found by somebody else first. Security fixes don't wait.
+    cooldown: { default-days: 5 }
+    groups:
+      minor-and-patch: { update-types: [minor, patch] }
+      major: { update-types: [major] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 5 }
+    groups: { actions: { patterns: ["*"] } }
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }
+    groups: { image: { patterns: ["*"] } }

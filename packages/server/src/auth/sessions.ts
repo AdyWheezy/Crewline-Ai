@@ -15,8 +15,8 @@ export class Sessions {
   #listeners = new Set<(e: Ended) => void>();
   constructor(store: Store) { this.#store = store; }
 
-  create(memberId: string): string {
-    const secret = newSecret(), now = this.#store.now(), at = now.toISOString();
+  create(memberId: string, start = ''): string {
+    const secret = start + newSecret(), now = this.#store.now(), at = now.toISOString();
     this.#store.tx(() => {
       this.#store.run('delete from session where expiresAt <= ?', at);
       this.#store.run('insert into session (hash, memberId, createdAt, expiresAt, lastSeenAt) values (?, ?, ?, ?, ?)', digest(secret), memberId, at, new Date(now.getTime() + LASTS).toISOString(), at);

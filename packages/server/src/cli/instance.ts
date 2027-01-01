@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { keepPrivate } from '../auth/private.ts';
 import { ConfigError } from '../config.ts';
 import type { Config } from '../ports.ts';
 
@@ -16,6 +17,8 @@ export interface Instance { announce(running: Running): void; release(): void }
 
 /** The lock is an open transaction, so the system lets go of it even when Crewline is killed. A file with a process number in it would need guessing. */
 export function takeInstance(dataDir: string): Instance {
+  // Somebody who can open the lock can hold it, and then Crewline would never start.
+  keepPrivate(join(dataDir, LOCK));
   const db = new DatabaseSync(join(dataDir, LOCK), { timeout: 0 });
   try { db.exec('begin exclusive'); } catch { db.close(); throw new AlreadyRunning(findRunning(dataDir)); }
   const note = join(dataDir, RUNNING);

@@ -1,6 +1,6 @@
 import { ZERO, newId } from '@crewline/protocol';
 import { failedText } from './checking.ts';
-import { launch, opKey, tooSoon, type Ctx } from './context.ts';
+import { gaveUp, launch, opKey, tooSoon, type Ctx } from './context.ts';
 import { OPT, actorOf } from './decisions.ts';
 import { moveTask, once, personActor, raise, talk, wasDone, CREWLINE } from './rows.ts';
 import { list, oneLine } from './text.ts';
@@ -12,12 +12,14 @@ export function freeze(ctx: Ctx, project: Project, branch: string, failed: Check
   const now = ctx.store.must('project', project.id);
   if (now.frozenReason) return;
   const reason = `${list(failed.map((f) => f.name))} fails on ${branch}, so nothing is merged until that is sorted out.`;
-  ctx.store.commit({ type: 'project.frozen', text: reason, projectId: project.id }, (w) => { w.set('project', now, { frozenReason: reason }); raise(w, { projectId: project.id }, ask(ctx, now, branch, reason, failed.map(failedText).join('\n\n'))); });
+  ctx.store.commit({ type: 'project.frozen', text: reason, projectId: project.id }, (w) => { w.set('project', now, { frozenReason: reason }); raise(w, { projectId: project.id }, ask(ctx, now, branch, `${reason}\n\n${failed.map(failedText).join('\n\n')}`)); });
 }
-const lastLanding = (ctx: Ctx, projectId: string): Landing | undefined => ctx.store.list('landing', `projectId = ? and status = 'landed' order by id desc`, projectId).find((l) => !l.revertedBy && l.combinedSha);
-const ask = (ctx: Ctx, project: Project, branch: string, reason: string, detail: string) => ({
-  kind: 'frozen' as const, title: `${branch} is broken in ${project.name}`, detail: `${reason}\n\n${detail}`.trim(),
-  options: [OPT.fixJob, ...(lastLanding(ctx, project.id) ? [OPT.revert] : []), OPT.unfreeze], suggested: 'fix',
+/** Undoing it was asked for, and that job wasn't stopped before it got there. */
+const undone = (ctx: Ctx, l: Landing): boolean => l.revertedBy !== null && ctx.store.get('job', l.revertedBy)?.state !== 'dropped';
+const lastLanding = (ctx: Ctx, projectId: string, branch: string): Landing | undefined => ctx.store.list('landing', `projectId = ? and status = 'landed' order by id desc limit 50`, projectId).filter((l) => l.target === branch && !undone(ctx, l) && l.combinedSha).sort((a, b) => ((a.landedAt ?? '') < (b.landedAt ?? '') ? 1 : -1))[0];
+const ask = (ctx: Ctx, project: Project, branch: string, detail: string) => ({
+  kind: 'frozen' as const, title: `${branch} is broken in ${project.name}`, detail, payload: { branch },
+  options: [OPT.fixJob, ...(lastLanding(ctx, project.id, branch) ? [OPT.revert] : []), OPT.unfreeze], suggested: 'fix',
 });
 
 const frozenDecision = (ctx: Ctx, projectId: string): Decision | undefined => ctx.store.list('decision', `json_extract(doc, '$.projectId') = ? and json_extract(doc, '$.kind') = 'frozen' order by id desc limit 1`, projectId)[0];
@@ -26,19 +28,28 @@ const frozenDecision = (ctx: Ctx, projectId: string): Decision | undefined => ct
 export function stepFrozen(ctx: Ctx, project: Project): void {
   const d = frozenDecision(ctx, project.id);
   if (!project.frozenReason) { if (d?.status === 'open') ctx.store.commit({ type: 'decision.expired', text: 'The project is merging again', projectId: project.id }, (w) => w.set('decision', d, { status: 'expired' })); return; }
-  if (!d || d.status === 'expired') { ctx.store.commit({ type: 'decision.requested', text: project.frozenReason, projectId: project.id }, (w) => raise(w, { projectId: project.id }, ask(ctx, project, project.defaultBranch, project.frozenReason!, ''))); return; }
+  const branch = d?.payload?.branch ?? project.defaultBranch, again = (why: string): void => { ctx.store.commit({ type: 'decision.requested', text: `${branch} is still broken`, projectId: project.id }, (w) => raise(w, { projectId: project.id }, ask(ctx, project, branch, [why, project.frozenReason].filter(Boolean).join('\n\n')))); };
+  if (!d || d.status === 'expired') return again('');
+  if (d.status !== 'answered') return;
   const key = `frozen:${d.id}`;
-  if (d.status !== 'answered' || wasDone(ctx, key) || tooSoon(ctx, opKey('mend', project.id))) return;
+  if (wasDone(ctx, key)) {
+    // What was meant to mend it has ended, and it still isn't mended. Nobody may be left waiting for nothing.
+    const mending = ctx.store.one<{ result: string | null }>('select result from effect where key = ?', key)?.result, job = mending && ctx.store.get('job', JSON.parse(mending) as string);
+    if (!job || job.state === 'done' || job.state === 'dropped') again(job ? `“${job.title}” ended without getting it to work.` : '');
+    return;
+  }
+  const trouble = gaveUp(ctx, opKey('mend', project.id));
+  if (trouble) { once(ctx, key); return again(`That didn't work: ${trouble}`); }
+  if (tooSoon(ctx, opKey('mend', project.id))) return;
+  /** Its work may be merged while everything else waits. */
+  const mends = (job: Job): void => { once(ctx, key); ctx.store.finishEffect(key, job.id); once(ctx, `mends:${job.id}`); };
   const member = ctx.store.get('member', d.answer!.by), by = { id: d.answer!.by, name: member?.name ?? 'Someone' };
   if (d.answer!.option === 'unfreeze') { once(ctx, key); unfreeze(ctx, project.id, 'Merging starts again', by.id); return; }
-  const last = lastLanding(ctx, project.id);
-  if (d.answer!.option === 'revert' && last) { launch(ctx, 'mend', project.id, async () => { await undo(ctx, last.id, by, (job) => { once(ctx, key); once(ctx, `mends:${job.id}`); }); }); return; }
+  const last = lastLanding(ctx, project.id, branch);
+  if (d.answer!.option === 'revert' && last) { launch(ctx, 'mend', project.id, async () => { await undo(ctx, last.id, by, mends); }); return; }
   ctx.store.tx(() => {
-    once(ctx, key);
-    ctx.store.commit({ type: 'job.created', text: 'A fix for the broken branch starts', actor: actorOf(ctx, by.id), projectId: project.id }, (w) => {
-      const job = newJob(ctx, w, project, by.id, `Get ${project.defaultBranch} working again`, [`${d.detail}`, d.answer!.text ?? ''].filter(Boolean).join('\n\n'));
-      once(ctx, `mends:${job.id}`);
-    });
+    mends(ctx.store.commit({ type: 'job.created', text: 'A fix for the broken branch starts', actor: actorOf(ctx, by.id), projectId: project.id }, (w) =>
+      newJob(ctx, w, project, by.id, `Get ${branch} working again`, [`${d.detail}`, d.answer!.text ?? ''].filter(Boolean).join('\n\n'), { baseBranch: branch })));
   });
   ctx.wake();
 }
@@ -62,15 +73,15 @@ function newJob(ctx: Ctx, w: W, project: Project, ownerId: string, title: string
 export async function undo(ctx: Ctx, landingId: string, by: Pick<Member, 'id' | 'name'>, also?: (job: Job) => void): Promise<Job> {
   const { store, s: { git } } = ctx, l = store.must('landing', landingId), project = store.must('project', l.projectId), was = store.must('task', l.taskId), title = `Undo “${oneLine(was.title, 100)}”`;
   if (l.status !== 'landed' || !l.combinedSha) throw new Refused(409, 'Only something that was merged can be undone.');
-  if (l.revertedBy) throw new Refused(409, 'That was undone already.');
+  if (undone(ctx, l)) throw new Refused(409, 'That was undone already.');
   const builder = store.get('agent', was.builderId) ?? store.list('agent').find((a) => a.role === 'builder');
-  const made = await git.revertCommit(project, l.combinedSha, `${title}\n\nThis reverses ${l.combinedSha}.`), files = made.ok ? (await git.diff(project, made.base, made.sha)).files : [];
+  const made = await git.revertCommit(project, l.combinedSha, `${title}\n\nThis reverses ${l.combinedSha}.`, l.target), files = made.ok ? (await git.diff(project, made.base, made.sha)).files : [];
   return store.tx(() => {
-    if (store.must('landing', l.id).revertedBy) throw new Refused(409, 'That was undone already.');
+    if (undone(ctx, store.must('landing', l.id))) throw new Refused(409, 'That was undone already.');
     let taskId: string | null = null, attemptId = '', candidateId = '';
     const job = store.commit({ type: 'job.created', text: `${by.name} asked to undo “${was.title}”`, actor: personActor(by), projectId: project.id, jobId: was.jobId, taskId: was.id }, (w) => {
       const goal = `Take “${was.title}” back out of ${l.target}, and keep everything that was merged after it.`;
-      const row = newJob(ctx, w, project, by.id, title, made.ok ? goal : `${goal}\n\nIt can't be reversed automatically, because later work changed the same places: ${made.conflict.join(', ')}. The merge to reverse is ${l.combinedSha}.`, made.ok ? { state: 'active', baseBranch: l.target } : { baseBranch: l.target, planMode: 'never' });
+      const row = newJob(ctx, w, project, by.id, title, made.ok ? goal : `${goal}\n\nIt can't be reversed automatically, because later work changed the same places: ${made.conflict.join(', ')}. The merge to reverse is ${l.combinedSha}.`, made.ok && builder ? { state: 'active', baseBranch: l.target } : { baseBranch: l.target, planMode: 'never' });
       w.set('landing', store.must('landing', l.id), { revertedBy: row.id });
       if (!made.ok || !builder) return row;
       const acceptance = [{ id: 'A1', text: goal, proof: 'person' as const }], contract = { goal, acceptance, outOfScope: [], expectedPaths: [], provides: [], consumes: [], risk: 'normal' as const };
@@ -78,17 +89,20 @@ export async function undo(ctx: Ctx, landingId: string, by: Pick<Member, 'id' | 
       const task = w.add('task', { projectId: project.id, jobId: row.id, num: 1, title, contract, contractVersion: 1, phase: 'draft', hold: null, counters: { ...ZERO }, dependsOn: [], builderId: builder.id, reviewerId: null, attemptId, candidateId: null,
         branch: `crewline/${project.key}-${row.num}-1`.toLowerCase(), checklist: [], activity: null, activityAt: null, feedback: [], doneAt: null, landedSha: null });
       taskId = task.id;
-      w.add('attempt', { id: attemptId, taskId, n: 1, branch: task.branch!, worktree: '', builderId: builder.id, engine: builder.engine, baseSha: made.sha, status: 'submitted', epoch: 1, session: null, handoff: null, snapshots: 0 });
+      w.add('attempt', { id: attemptId, taskId, n: 1, branch: task.branch!, worktree: '', builderId: builder.id, engine: builder.engine, baseSha: made.base, status: 'submitted', epoch: 1, session: null, handoff: null, snapshots: 0 });
       w.add('candidate', { id: candidateId, taskId, jobId: row.id, attemptId, n: 1, baseSha: made.base, headSha: made.sha, treeSha: made.treeSha, contractVersion: 1, summary: `Reverses “${was.title}”. Everything merged after it stays.`,
         files: files.map((f) => ({ path: f.path, change: f.change, added: f.added, removed: f.removed })), added: files.reduce((n, f) => n + f.added, 0), removed: files.reduce((n, f) => n + f.removed, 0), commits: 1, flags: [], claims: [], startHere: [], voided: false });
       return row;
     });
     if (taskId) {
-      once(ctx, `undo:${taskId}`);
+      // A yes to exactly this reversal. If an agent has to change it, somebody looks at it first.
+      once(ctx, `undo:${candidateId}`);
       // No agent is needed for this, so it goes through the first steps at once and starts at the checks.
       for (const e of [{ type: 'approved' }, { type: 'slot.granted' }, { type: 'candidate.submitted', candidateId }] as const) moveTask(ctx, taskId, e, { type: `task.${e.type}`, text: 'The merge is being reversed' });
     }
     talk(ctx, { id: was.jobId, projectId: project.id }, was.id, CREWLINE, `${by.name} asked to undo this. It is being taken back out in a job of its own.`);
+    // While the branch is broken, taking something back out is a way to mend it.
+    if (store.must('project', project.id).frozenReason) once(ctx, `mends:${job.id}`);
     also?.(job);
     ctx.wake();
     return job;

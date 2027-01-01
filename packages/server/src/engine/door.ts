@@ -23,7 +23,7 @@ export function createDoor(services: Pick<Services, 'store' | 'engines' | 'super
   const keys = new Map<string, Key>();
   return {
     issue(run) {
-      const token = randomBytes(32).toString('base64url'), id = hash(token), url = o.url();
+      const token = `crewrun_${randomBytes(32).toString('base64url')}`, id = hash(token), url = o.url();
       keys.set(id, { runId: run.id, epoch: run.epoch, kind: run.kind });
       const can = engineRow(services.store, run.engine)?.probe?.capabilities.mcp;
       const mcp: McpServerSpec = can && !can.http && can.stdio
@@ -42,6 +42,7 @@ export function createDoor(services: Pick<Services, 'store' | 'engines' | 'super
       let said: unknown;
       try { said = JSON.parse(body); } catch { return fail(null, -32700, 'That is not valid JSON.', 400); }
       const calls = (Array.isArray(said) ? said : [said]) as Call[];
+      if (calls.length > 50) return fail(null, -32600, 'That is too many calls at once.', 413);
       const answers = (await Promise.all(calls.map((c) => answer(services, key, c)))).filter((a) => a !== null);
       return answers.length ? Response.json(Array.isArray(said) ? answers : answers[0]) : new Response(null, { status: 202 });
     },
@@ -64,7 +65,7 @@ async function answer(services: Pick<Services, 'supervisor' | 'config'>, key: Ke
       const name = String(c.params?.name ?? '');
       if (!toolsFor(key.kind).some((t) => t.name === name)) return no(-32602, `There is no tool called ${name.slice(0, 60)}.`);
       const r = await services.supervisor.agentCall(key.runId, key.epoch, name, c.params?.arguments ?? {});
-      return ok({ content: [{ type: 'text', text: r.text }], ...(r.isError ? { isError: true } : {}) });
+      return ok({ content: [{ type: 'text', text: r.text }, ...(r.images ?? []).map((i) => ({ type: 'image', data: i.data, mimeType: i.mime }))], ...(r.isError ? { isError: true } : {}) });
     }
     default: return no(-32601, `Crewline doesn't know ${c.method.slice(0, 60)}.`);
   }

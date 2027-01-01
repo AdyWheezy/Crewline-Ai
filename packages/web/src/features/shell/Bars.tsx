@@ -124,10 +124,10 @@ export function LinkLine() {
 export function DemoBanner() {
   const demo = useApp((s) => s.demo);
   if (!demo) return null;
-  return <p className="shrink-0 bg-act px-4 py-1.5 text-center text-small text-act-ink">This is a demo. The agents are simulated, and nothing here touches your code.</p>;
+  return <p className="shrink-0 bg-act px-4 py-1.5 text-center text-small text-act-ink">This is a demo. The agents are simulated<span className="max-sm:hidden">, and nothing here touches your code</span>.</p>;
 }
 /** Above a job on narrow screens, where the job covers the list. */
 export function BackRow() {
   const [, go] = useLocation(), list = usePrefs((p) => p.list);
-  return <div className="flex shrink-0 border-b bg-sheet px-3 lg:hidden"><button type="button" onClick={() => go(list === 'jobs' ? to.jobs() : to.now())} className="flex h-10 items-center gap-1.5 rounded-control px-2 text-ink-2 hover:text-ink pointer-coarse:h-11"><IconArrowBackUp size={16} />{list === 'jobs' ? 'Jobs' : 'Now'}</button></div>;
+  return <div className="flex shrink-0 border-b bg-sheet px-3 max-sm:border-b-0 max-sm:px-2 max-sm:pt-1 lg:hidden"><button type="button" onClick={() => go(list === 'jobs' ? to.jobs() : to.now())} className="flex h-10 items-center gap-1.5 rounded-control px-2 text-ink-2 hover:text-ink pointer-coarse:h-11"><IconArrowBackUp size={16} />{list === 'jobs' ? 'Jobs' : 'Now'}</button></div>;
 }

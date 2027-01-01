@@ -25,13 +25,13 @@ export async function agentCall(ctx: Ctx, runId: string, epoch: number, tool: st
   const reply = await handle(ctx, live, tool as AgentToolName, parsed.data);
   if (reply.endTurn) live.finishSoon();
   // Any answer is a chance to pass on what a person said while the agent was busy.
-  else if (live.notes.length) reply.text += `\n\n${takeNotes(ctx, live)}`;
+  else if (live.notes.length) { const said = takeNotes(ctx, live); reply.text += `\n\n${said.text}`; reply.images = [...(reply.images ?? []), ...said.images]; }
   return reply;
 }
 
 async function handle(ctx: Ctx, live: LiveRun, tool: AgentToolName, data: unknown): Promise<Reply> {
   switch (tool) {
-    case 'get_brief': return { text: JSON.stringify(briefFor(ctx, live), null, 1) };
+    case 'get_brief': { const brief = briefFor(ctx, live); for (const f of brief.feedback) live.told.add(f.text); return { text: JSON.stringify(brief, null, 1) }; }
     case 'set_checklist': return checklist(ctx, live, (data as z.output<typeof AGENT_TOOLS.set_checklist.input>).items);
     case 'ask': return ask(ctx, live, data as z.output<typeof AGENT_TOOLS.ask.input>);
     case 'report_blocked': return blocked(ctx, live, data as z.output<typeof AGENT_TOOLS.report_blocked.input>);

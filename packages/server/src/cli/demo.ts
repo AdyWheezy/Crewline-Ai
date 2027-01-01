@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createDemoProject } from '@crewline/adapters/demo';
 import { CHECK_ID, newId, type AgentRole } from '@crewline/protocol';
@@ -11,7 +11,9 @@ const CREW: { name: string; role: AgentRole }[] = [{ name: 'Ada', role: 'builder
 export async function setUpDemo({ store, git, config }: Services, ownerId: string): Promise<void> {
   if (store.one('select 1 from project')) return;
   const folder = join(config.dataDir, 'demo-project');
-  if (!existsSync(folder)) createDemoProject(folder);
+  // One that is there already was left half made, when Crewline stopped during its first start.
+  rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  createDemoProject(folder);
   const at = store.now().toISOString(), by = { approvedBy: ownerId };
   const project = {
     id: newId('project'), name: 'Todo app', key: 'TODO', source: { kind: 'local' as const, path: folder }, defaultBranch: 'main', landing: 'merge' as const,

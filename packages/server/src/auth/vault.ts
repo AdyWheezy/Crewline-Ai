@@ -47,7 +47,8 @@ export class FileVault implements Vault {
   }
 }
 
-function loadKey(file: string): Buffer {
+/** The one secret everything else is made from. Made the first time. */
+export function loadKey(file: string): Buffer {
   mkdirSync(dirname(file), { recursive: true });
   try { writeFileSync(file, `${randomBytes(32).toString('base64')}\n`, { flag: 'wx', mode: 0o600, flush: true }); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; }
   // Not every disk supports this, and on Windows the person's own folder already keeps others out.

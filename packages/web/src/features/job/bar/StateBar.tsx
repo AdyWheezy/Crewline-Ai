@@ -10,6 +10,7 @@ import { toast } from '../../../state/toast.ts';
 import { Button } from '../../../ui/Button.tsx';
 import { confirm } from '../../../ui/confirm.ts';
 import { RelativeTime } from '../../../ui/RelativeTime.tsx';
+import { useNowLists } from '../../now/lists.ts';
 import { useView } from '../view.ts';
 import { mergeState, standsInTheWay } from '../words.ts';
 import { Frame } from './Frame.tsx';
@@ -19,6 +20,12 @@ import { Others } from './Others.tsx';
 function Elsewhere() {
   const { focus, turnTo, can } = useView(), next = focus.others[0], line = useApp((s) => (next ? decisionLine(s.data, next) : ''));
   return next && can ? <Frame you label="Decide" title={next.taskId ? `“${focus.tasks.find((t) => t.id === next.taskId)?.title ?? 'Another task'}” needs you` : 'This job needs you'} about={line} actions={<Button look="main" onClick={() => turnTo(next.id)}>Show it</Button>} /> : null;
+}
+
+/** What waits for you in another job, once nothing does in this one. A link and not a button, so it is never where Merge just was. */
+function NextJob() {
+  const { job, can } = useView(), mine = useNowLists().mine, id = useApp((s) => mine.map((d) => s.data.decision[d]?.jobId).find((j) => j && j !== job.id)), title = useApp((s) => (id ? s.data.job[id]?.title : undefined));
+  return can && id && title ? <span className="block"><Link href={to.job(id)} className="text-link underline underline-offset-2 pointer-coarse:py-2">Next: “{title}” needs you</Link></span> : null;
 }
 
 /** When nothing waits for you: how far the merge is, what it still waits for, and how to undo it. */
@@ -41,11 +48,11 @@ export function StateBar() {
       setBusy(false);
       if (r.ok) toast('Undoing it is a job of its own', { action: { label: 'Open it', run: () => visit(to.job(r.value.id)) } });
     };
+    const undoable = task.phase === 'done' && landing && !landing.revertedBy && can;
     return (
-      <Frame label="Merge" title={<>{title}{landing?.landedAt && <RelativeTime at={landing.landedAt} as="ago" className="ml-1.5 font-normal text-ink-3" />}</>} about={<>{about}{can && <Others />}</>}
+      <Frame label="Merge" title={<>{title}{landing?.landedAt && <RelativeTime at={landing.landedAt} as="ago" className="ml-1.5 font-normal text-ink-3" />}</>} about={<>{about}{undoable && <> <button type="button" disabled={busy} onClick={() => void undo()} className="text-link underline underline-offset-2 pointer-coarse:py-2">Undo it</button></>}{can && focus.others.length ? <span className="block"><Others /></span> : <NextJob />}</>}
         actions={pr ? <a href={pr} target="_blank" rel="noreferrer noopener" className="inline-flex h-9 items-center rounded-control border border-line-strong px-3.5 font-mid hover:bg-hover pointer-coarse:min-h-11">Open the pull request</a>
-          : landing?.revertedBy ? <Link href={to.job(landing.revertedBy)} className="text-link underline underline-offset-2">See the job that undid it</Link>
-            : task.phase === 'done' && landing && can ? <Button busy={busy} onClick={() => void undo()}>Undo</Button> : null} />
+          : landing?.revertedBy ? <Link href={to.job(landing.revertedBy)} className="text-link underline underline-offset-2">See the job that undid it</Link> : null} />
     );
   }
   // Between the last review and the question there is a moment in which nothing stands in the way.

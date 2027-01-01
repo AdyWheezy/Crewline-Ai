@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 import type { Script } from '@crewline/adapters/demo';
 import type { TokenUsage } from '@crewline/protocol';
 import { Meter } from '../src/engine/budget.ts';
-import { makes, withCrew } from './crewKit.ts';
+import { makes, planning, waitUntil, withCrew } from './crewKit.ts';
 
 const used = (usd: number, more: Partial<TokenUsage> = {}): TokenUsage => ({ scope: 'turn', input: 100, cacheRead: 1000, cacheWrite: 0, output: 50, model: 'm1', cost: { usd, basis: 'client-estimate' }, ...more });
 const spends = (usd: number, then: Script): Script => async (agent) => { agent.emit({ type: 'usage', usage: used(usd) }); await agent.read('a.txt'); await agent.pause(0); return then(agent); };
@@ -72,4 +72,68 @@ describe('budgets', { concurrency: 6 }, () => {
     await c.until('both wait', () => c.tasks().length === 2 && c.tasks().every((t) => t.hold?.kind === 'budget'));
     assert.equal(c.store.list('run').length, 1);
   }));
+});
+
+const eats = (usd: number, tokens = 0, then?: Script): Script => async (agent) => { agent.emit({ type: 'usage', usage: used(usd, { input: tokens }) }); await agent.read('a.txt'); await agent.pause(0); return (then ?? makes({ [`${agent.cwd.slice(-6)}.txt`]: 'x\n' }))(agent); };
+describe('budgets with several agents', { concurrency: 6 }, () => {
+  test('agents that are let go in the same moment can not go past the limit together', async () => {
+    let now = 0, most = 0;
+    await withCrew({ crew: ['planner'], scripts: { plan: planning(['a', 'b', 'c', 'd'].map((key) => ({ key, risk: 'low' }))), build: async (agent) => { most = Math.max(most, ++now); try { await new Promise((done) => setTimeout(done, 30)); return await eats(0.25)(agent); } finally { now--; } } } }, async (c) => {
+      // Nothing is known yet about what a run takes here, so each counts as a quarter.
+      c.ask('Four', { budgetUsd: 0.6 });
+      await c.answer('plan', 'start');
+      await c.decision('budget');
+      assert.ok(most <= 2, `${most} at once`);
+    })();
+  });
+
+  test('a review waits for what others hold back, and is not a question to the person', async () => {
+    let done = false;
+    await withCrew({ crew: ['planner', 'reviewer'], scripts: { plan: planning([{ key: 'a' }, { key: 'b' }]), build: async (agent) => { if (agent.prompt.includes('“b”') || agent.prompt.includes('Do b')) await waitUntil(agent, () => done); return eats(0.1)(agent); } } }, async (c) => {
+      const job = c.ask('Two', { budgetUsd: 0.4 });
+      await c.answer('plan', 'start');
+      await c.until('the review waits', () => c.tasks().find((t) => t.phase === 'reviewing' && /spoken for/.test(t.activity ?? '')));
+      assert.equal(c.open('budget').length, 0);
+      done = true;
+      await c.until('both are ready', () => c.tasks().every((t) => t.phase === 'approving'));
+      assert.equal(c.store.must('job', job.id).budgetUsd, 0.4);
+    })();
+  });
+
+  test('“as much again” raises only what was used up, and counts what was written to a cache', async () => {
+    let runs = 0;
+    await withCrew({ scripts: { build: async (agent) => { if (++runs > 1) return makes({ 'b.txt': 'x\n' })(agent); agent.emit({ type: 'usage', usage: used(0.01, { cacheWrite: 5000 }) }); await agent.hang(); } } }, async (c) => {
+      const job = c.ask('x', { planMode: 'never', budgetUsd: 3, budgetTokens: 1000 });
+      await c.answer('budget', 'more');
+      await c.decision('land');
+      const now = c.store.must('job', job.id);
+      assert.equal(now.budgetUsd, 3);
+      assert.ok(now.budgetTokens! >= 6000, `${now.budgetTokens}`);
+      assert.equal(c.store.list('decision').filter((d) => d.kind === 'budget').length, 1);
+    })();
+  });
+
+  test('more for today is as much again, not everything', async () => {
+    let runs = 0;
+    await withCrew({ scripts: { build: async (agent) => (++runs === 3 ? makes({ 'b.txt': 'x\n' })(agent) : eats(1.2, 0, async (a) => { await a.hang(); })(agent)) } }, async (c) => {
+      const s = c.store.list('settings')[0]!;
+      c.store.commit({ type: 'test', text: '' }, (w) => w.set('settings', s, { dailyBudgetUsd: 1 }));
+      c.ask('x', { planMode: 'never', budgetUsd: 50 });
+      const first = await c.answer('budget', 'more');
+      const second = await c.until('asked again', () => c.open('budget').find((d) => d.id !== first.id));
+      assert.match(second.detail, /Today's limit of \$2\.20/);
+      assert.equal(c.store.list('job')[0]!.budgetUsd, 50);
+    })();
+  });
+
+  test('a plan that has no budget left is given more by a person, and goes on', async () => {
+    let plans = 0;
+    await withCrew({ crew: ['planner'], scripts: { plan: async (agent) => { if (++plans === 1) { agent.emit({ type: 'usage', usage: used(2) }); await agent.hang(); } return planning([{ key: 'a' }])(agent); } } }, async (c) => {
+      const job = c.ask('x', { budgetUsd: 1 }), d = await c.decision('budget');
+      assert.ok(d.options.some((o) => o.id === 'more'), 'trying again without more would only ask again');
+      await c.answer('budget', 'more');
+      await c.decision('land');
+      assert.equal(c.store.must('job', job.id).budgetUsd, 3);
+    })();
+  });
 });

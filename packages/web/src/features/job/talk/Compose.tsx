@@ -52,7 +52,7 @@ export function Compose({ about }: { about: Task | null }) {
           <input ref={picker} type="file" multiple hidden onChange={(e) => { void add(e.target.files ?? []); e.target.value = ''; }} />
         </div>
       </div>
-      <p role="status" className="mt-1 text-small text-ink-3">{hint}</p>
+      <p role="status" aria-live={last ? 'polite' : 'off'} className={cx('mt-1 text-small text-ink-3', !run && !last && 'max-sm:hidden')}>{hint}</p>
     </form>
   );
 }

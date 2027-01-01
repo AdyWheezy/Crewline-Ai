@@ -18,6 +18,7 @@ export class CodexSession extends WireSession {
   protected readonly wire: Wire;
   readonly #rpc: Rpc;
   readonly #spec: SessionSpec;
+  readonly #servers: string[];
   readonly #meter = new Meter();
   readonly #version: string | undefined;
   /** Set when nothing can run: every prompt then ends with this. */
@@ -37,6 +38,7 @@ export class CodexSession extends WireSession {
     this.#rpc = opts.rpc;
     this.wire = opts.rpc.wire;
     this.#spec = opts.spec;
+    this.#servers = opts.spec.mcpServers.map((s) => s.name);
     this.ref = opts.ref;
     this.capabilities = opts.capabilities;
     this.#version = opts.version;
@@ -106,9 +108,9 @@ export class CodexSession extends WireSession {
       }
       case 'mcpServer/elicitation/request': {
         // A plain yes or no is a permission. A form needs answers nobody here can give.
-        const needs = obj(p.requestedSchema).required;
+        const needs = obj(p.requestedSchema).required, server = str(p.serverName);
         if (p.mode !== 'form' || (Array.isArray(needs) && needs.length)) return Promise.resolve({ action: 'decline' });
-        const ask: PermissionRequest = { ...base, kind: 'mcp', title: oneLine(`${str(p.serverName) ?? 'A tool'}: ${str(p.message) ?? 'Go ahead?'}`), input: p._meta };
+        const ask: PermissionRequest = { ...base, kind: 'mcp', title: oneLine(`${server && this.#servers.includes(server) ? server : `Tool from ${server ?? 'an unknown server'}`}: ${str(p.message) ?? 'Go ahead?'}`), input: p._meta };
         return this.#ask(id, ask).then((a) => (a.allow ? { action: 'accept', content: {} } : { action: 'decline' }));
       }
       // Agents ask people through Crewline's own tool, so this gets no answers and the agent carries on.
@@ -165,7 +167,7 @@ export class CodexSession extends WireSession {
   }
 
   #started(item: Json, childOf?: string): void {
-    const id = str(item.id), tool = toTool(item, this.ref.cwd);
+    const id = str(item.id), tool = toTool(item, this.ref.cwd, this.#servers);
     if (!id) return;
     this.#items.set(id, item);
     if (item.type === 'collabAgentToolCall') this.#adopt(item, id);

@@ -9,6 +9,7 @@ import { EmptyLine } from '../../ui/Quiet.tsx';
 import { AskBox } from '../ask/AskBox.tsx';
 import { DecisionRow } from './DecisionRow.tsx';
 import { JobRow } from './JobRow.tsx';
+import { NoEngine } from './NoEngine.tsx';
 import { Welcome } from './Welcome.tsx';
 import { useHeldStill, useNowLists } from './lists.ts';
 import { useSlide } from './useSlide.ts';
@@ -29,8 +30,9 @@ function Lists({ selected }: { selected: string | null }) {
   const needs = shown.mine.length + shown.anyone.length;
   return (
     <div className="pb-12">
-      <h1 className="sr-only">Now</h1>
+      {selected ? <h2 className="sr-only">Now</h2> : <h1 className="sr-only">Now</h1>}
       {can && <div className="px-5 pt-2 max-sm:px-4"><AskBox /></div>}
+      <NoEngine className="px-5 pt-4 max-sm:px-4" />
       <div ref={list}>
         {/* Its place is kept, so its coming and going moves nothing. */}
         <div className="sticky top-0 z-20 flex h-0 justify-center" role="status">

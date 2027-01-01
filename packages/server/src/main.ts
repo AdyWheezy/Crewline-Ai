@@ -67,7 +67,7 @@ async function start(config: LoadedConfig, { open, reset }: { open: boolean; res
   }
   // Loaded only now, so that help, version and mistakes answer at once.
   const { createServer } = await import('./index.ts');
-  const server = await createServer({ ...config, port: await freePort(config) });
+  const server = await createServer({ ...config, port: await freePort(config) }, config.portChosen ? {} : { otherPort: () => freePort(config) });
   const away = !isLoopback(config.host);
 
   say(config.demo ? `Crewline demo ${config.version}. The agents are scripted: no AI is used, and nothing leaves this computer.` : `Crewline ${config.version}`);

@@ -53,13 +53,14 @@ export function loadConfig({ argv = [], env = process.env, overrides = {} }: Con
   };
 }
 
-/** Makes the data folder, closed to other people on this computer. In 'user' mode agents may pass through it to their own folder, but not list it. */
-export function prepareDataDir(config: Pick<Config, 'dataDir' | 'isolation'>): void {
+/** Makes the data folder, closed to other people on this computer. In 'user' mode agents may pass through it to their own folder, but not list it. The same goes for the folder inside it that holds everybody's work. */
+export function prepareDataDir(config: Pick<Config, 'dataDir' | 'isolation'>, dir = config.dataDir): void {
   try {
-    mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
-    if (process.platform !== 'win32') chmodSync(config.dataDir, config.isolation === 'user' ? 0o711 : 0o700);
+    const mode = config.isolation === 'user' ? 0o711 : 0o700;
+    mkdirSync(dir, { recursive: true, mode });
+    if (process.platform !== 'win32') chmodSync(dir, mode);
   } catch (err) {
-    throw new ConfigError(`Crewline can't write to its data folder, ${config.dataDir} (${(err as NodeJS.ErrnoException).code ?? 'unknown problem'}). Choose another with --data.`);
+    throw new ConfigError(`Crewline can't write to its data folder, ${dir} (${(err as NodeJS.ErrnoException).code ?? 'unknown problem'}). Choose another with --data.`);
   }
 }
 

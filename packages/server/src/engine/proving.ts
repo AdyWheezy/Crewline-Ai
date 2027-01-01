@@ -1,11 +1,17 @@
 import { checksState, evidence, mayLandAlone, type EvidenceRow } from '@crewline/protocol';
-import { baseOf, check, failedText, required } from './checking.ts';
+import { baseOf, check, checksKey, failedText, required } from './checking.ts';
 import type { Ctx } from './context.ts';
 import { OPT } from './decisions.ts';
-import { moveTask, setActivity, wasDone } from './rows.ts';
+import { isUndo, moveTask, setActivity, wasDone } from './rows.ts';
 import { reviewers } from './reviewing.ts';
 import { list, oneLine } from './text.ts';
 import type { Candidate, CheckResult, Project, Task } from './types.ts';
+
+/** The task can be dropped, stopped or sent back at any moment while its checks run. */
+function stillProving(ctx: Ctx, candidate: Candidate): boolean {
+  const t = ctx.store.must('task', candidate.taskId);
+  return t.phase === 'proving' && !t.hold && t.candidateId === candidate.id;
+}
 
 /** Runs every required check on exactly what was handed in, then decides where the work goes. */
 export async function prove(ctx: Ctx, taskId: string, signal: AbortSignal): Promise<void> {
@@ -16,6 +22,9 @@ export async function prove(ctx: Ctx, taskId: string, signal: AbortSignal): Prom
     results.push(await check(ctx, project, task, def, { on: 'candidate', sha: candidate.headSha, tree: candidate.treeSha }, signal));
     if (signal.aborted) return;
   }
+  if (!stillProving(ctx, candidate)) return;
+  // Somebody changed the checks meanwhile. The next look runs the ones that are new.
+  if (checksKey(store.must('project', project.id)) !== checksKey(project)) return;
   const { state, failed } = checksState(candidate, project.checks, results);
   if (state === 'pending') throw new Error('The checks ended without a result.');
   if (state === 'unrunnable') {
@@ -28,7 +37,7 @@ export async function prove(ctx: Ctx, taskId: string, signal: AbortSignal): Prom
 
   const rows = evidenceFor(ctx, project, task, candidate);
   // Reversing a merge is exactly what a person asked for, so passing the checks is all it needs.
-  const undo = wasDone(ctx, `undo:${taskId}`), alone = undo ? { ok: true } : mayLandAlone(project, task, candidate, rows);
+  const undo = isUndo(ctx, candidate.id), alone = undo ? { ok: true } : mayLandAlone(project, task, candidate, rows);
   // A small change that is shown to work doesn't need a second opinion. Neither does one that nobody is there to give.
   const plain = task.contract.risk === 'low' && !candidate.flags.length && rows.every((r) => r.state === 'shown');
   const review = !undo && !plain && reviewers(ctx, project, task).length > 0;
@@ -48,7 +57,7 @@ async function failedChecks(ctx: Ctx, project: Project, task: Task, candidate: C
   const already: CheckResult[] = [];
   for (const f of failed) {
     const base = await check(ctx, project, task, project.checks.find((c) => c.id === f.checkId)!, baseOf(candidate.baseSha), signal);
-    if (signal.aborted) return;
+    if (signal.aborted || !stillProving(ctx, candidate)) return;
     if (base.status === 'fail' || base.status === 'timeout') already.push(f);
   }
   const mends = wasDone(ctx, `mends:${task.jobId}`), toFix = (id: string): boolean => mends || task.contract.acceptance.some((c) => c.proof === `check:${id}`), notTheirs = already.filter((f) => !toFix(f.checkId)), theirs = failed.filter((f) => !notTheirs.includes(f));

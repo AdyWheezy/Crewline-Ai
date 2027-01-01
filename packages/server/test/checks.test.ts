@@ -29,7 +29,7 @@ const git = { async checkout() {
   return { path, dispose: async () => { rmSync(path, { recursive: true, force: true, maxRetries: 5 }); } };
 } };
 const checks = new LocalChecks({ config: { dataDir }, git, processes, redact: redactor(['very-secret-value']), atOnce: 4 });
-after(async () => { await checks.close(); await processes.stopAll(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
+after(async () => { await checks.close(); await processes.stopAll(); rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
 
 let n = 0;
 const project = (setup: Project['setup'] = null) => ({ setup }) as Project;

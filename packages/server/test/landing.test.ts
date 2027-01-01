@@ -89,6 +89,39 @@ describe('landing', { concurrency: 6 }, () => {
     assert.equal(c.store.list('run').length, 1, 'no agent was needed');
   }));
 
+  test('words said while a pull request is open go to the agent, and the same branch gets the new work', async () => {
+    const pushed: string[] = [];
+    let merged = false;
+    await withCrew({ project: { landing: 'pull_request' }, scripts: { build: makes((said) => ({ 'b.txt': said.includes('call it c') ? 'c' : 'b' })) }, git: (g) => ({ ...g, pushBranch: async (_p, sha, branch) => { pushed.push(`${branch} ${sha}`); return { ok: true }; } }),
+      pulls: { available: async () => true, open: async () => ({ url: 'https://example.com/pr/1', number: 1 }), state: async () => (merged ? { state: 'merged', sha: null } : { state: 'open', sha: null }) } }, async (c) => {
+      const job = c.ask('x', { planMode: 'never' });
+      await c.answer('land', 'merge');
+      await c.until('it is open', () => c.store.list('landing')[0]?.prUrl);
+      await c.say(job.id, 'Please call it c');
+      await c.answer('land', 'merge');
+      await c.until('it is pushed again', () => pushed.length === 2 && c.store.list('landing').some((l) => l.status === 'pr_open'));
+      assert.equal(new Set(pushed).size, 2);
+      assert.equal(new Set(pushed.map((p) => p.split(' ')[0])).size, 1);
+      merged = true;
+      await c.phase('done');
+      assert.equal(c.store.list('landing').filter((l) => l.status === 'landed').length, 1);
+    })();
+  });
+
+  test('a host that no longer answers about a pull request becomes a question, and the pull request is not opened twice', async () => {
+    let away = true, opened = 0;
+    await withCrew({ mayFail: true, timing: { backoffMs: 1 }, project: { landing: 'pull_request' }, git: (g) => ({ ...g, pushBranch: async () => ({ ok: true }) }),
+      pulls: { available: async () => true, open: async () => { opened++; return { url: 'https://example.com/pr/1', number: 1 }; }, state: async () => { if (away) throw new Error('The token has expired'); return { state: 'merged', sha: null }; } } }, async (c) => {
+      c.ask('x', { planMode: 'never' });
+      await c.answer('land', 'merge');
+      assert.match((await c.decision('environment')).detail, /The token has expired/);
+      away = false;
+      await c.answer('environment', 'retry');
+      await c.phase('done');
+      assert.equal(opened, 1);
+    })();
+  });
+
   test('with pull requests, the host merges and Crewline waits', async () => {
     const opened: string[] = [];
     let state: { state: 'open' | 'merged' | 'closed'; sha: string | null } = { state: 'open', sha: null };

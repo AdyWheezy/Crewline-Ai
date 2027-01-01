@@ -5,7 +5,7 @@ import { SESSION_GONE, WireSession } from '../shared/session.ts';
 import { clip, list, obj, str } from '../shared/text.ts';
 import { count, tokens } from '../shared/usage.ts';
 import type { Wire } from '../shared/wire.ts';
-import { STEER } from './client.ts';
+import { CHILD_SESSION, RETRY, STEER } from './client.ts';
 import type { AcpClient, Json } from './client.ts';
 import { outcomeOf } from './failure.ts';
 import type { Options } from './options.ts';
@@ -142,6 +142,8 @@ export class AcpSession extends WireSession {
 
   update(sessionId: unknown, u: Json, childOf?: string): void {
     if (u.sessionUpdate === 'config_option_update') return this.#o.options.read(u);
+    const helper = obj(obj(u._meta)[CHILD_SESSION]).id;
+    if (!childOf && str(helper)) return this.child({ rootSessionId: sessionId, childSessionId: helper, update: u });
     // Loading a saved conversation repeats all of it. Only what is said during a turn is new.
     if (!this.active || (!childOf && sessionId !== this.ref.nativeId)) return;
     switch (u.sessionUpdate) {
@@ -149,6 +151,7 @@ export class AcpSession extends WireSession {
       case 'agent_thought_chunk': return this.#text('thought', u);
       case 'tool_call': case 'tool_call_update': return this.#tool(u, childOf);
       case 'plan': return this.emit({ type: 'plan.updated', steps: list(u.entries).map((e) => ({ text: String(e.content ?? ''), status: e.status === 'completed' ? 'done' : e.status === 'in_progress' ? 'active' : 'pending' })) });
+      case 'session_info_update': if (obj(u._meta)[RETRY]) this.emit({ type: 'notice', level: 'info', code: 'retrying', message: `${this.label} is busy. Trying again.` }); return;
       case 'usage_update': {
         const size = count(u.size), cost = obj(u.cost);
         if (count(u.used)) this.emit({ type: 'context', usedTokens: count(u.used), ...(size ? { windowTokens: size } : {}) });

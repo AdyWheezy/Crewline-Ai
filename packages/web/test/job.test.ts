@@ -2,7 +2,9 @@ import type { Decision, FileDiff, Plan, State, Step } from '@crewline/protocol';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { firstTab, focusOf, tabsOf } from '../src/features/job/focus.ts';
+import { wasMeantForTheLast } from '../src/features/job/bar/answer.ts';
 import { groupFiles } from '../src/features/job/changes/groups.ts';
+import { bundledLanguages } from '../src/features/job/changes/languages.ts';
 import { addNote, draftOf, dropNote, noteLooked, saveDraft } from '../src/features/job/changes/notes.ts';
 import { markOf, parsePatch, shorten } from '../src/features/job/changes/patch.ts';
 import { addTask, draftFrom, editTask, mayWaitFor, problemOf, removeTask, same, toCommand } from '../src/features/job/plan/draft.ts';
@@ -101,4 +103,28 @@ test('what a person is told before and after a merge', () => {
   assert.equal(mergeState(s, { ...t, phase: 'landing' }, NOW, 'mem_robin')!.about, 'Waiting for its turn. One thing merges at a time.');
   const d: Decision = { ...s.decision.dec_tax!, status: 'answered', answer: { option: 'merge', text: null, by: 'mem_robin', at: '' } };
   assert.equal(decidedLine(s, d, 'mem_robin'), 'You approved merging “Round tax once, on the total”');
+});
+
+test('the summary leaves out an agent talking to Crewline, unless it went wrong', () => {
+  const step = (n: number, more: Partial<Step>): Step => ({ runId: 'run_1', n, at: new Date(NOW).toISOString(), kind: 'tool', tool: 'mcp', name: null, title: '', body: null, status: 'ok', exitCode: null, ms: null, ...more });
+  const steps = [step(1, { name: 'get_brief', title: 'Read the brief' }), step(2, { tool: 'read', title: 'a.ts' }), step(3, { title: 'crewline: submit' }), step(4, { tool: 'read', title: 'b.ts' })];
+  const said = linesOf(steps, 'summary', new Set());
+  assert.deepEqual(said.map((l) => l.roll && rollText(l.roll)), ['Read 2 files']);
+  assert.equal(linesOf(steps, 'steps', new Set()).length, 4, 'nothing is hidden from who wants to see the steps');
+  assert.equal(linesOf([step(1, { title: 'crewline: submit', status: 'failed' })], 'summary', new Set()).length, 1);
+});
+
+test('every language on the list is there, under the name the viewer asks for', async () => {
+  for (const [name, load] of Object.entries(bundledLanguages)) {
+    const all = (await load()).default as { name: string; aliases?: string[] }[];
+    assert.ok(all.some((g) => g.name === name || g.aliases?.includes(name) || name.startsWith('tf')), name);
+  }
+});
+
+test('a double click never decides twice, and a quick first click is never lost', () => {
+  const late = (e: { detail: number; pointerType?: string }, ms: number): boolean => wasMeantForTheLast(e, 1000, 1000 + ms);
+  assert.equal(late({ detail: 1, pointerType: 'mouse' }, 5), false);
+  assert.equal(late({ detail: 2, pointerType: 'mouse' }, 5000), true);
+  assert.deepEqual([100, 400].map((ms) => late({ detail: 1, pointerType: 'touch' }, ms)), [true, false]);
+  assert.deepEqual([400, 800].map((ms) => late({ detail: 0 }, ms)), [true, false], 'a key that is held down');
 });

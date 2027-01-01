@@ -1,12 +1,12 @@
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentProvider, AgentSession, Capabilities, EngineModel, Host, Launcher, Probe, SessionRef, SessionSpec } from '@crewline/protocol';
-import { crashed, failed } from '../shared/failure.ts';
+import { crashed, failed, notInstalled, versionProblem } from '../shared/failure.ts';
 import { runBriefly } from '../shared/process.ts';
-import { findProgram, parseVersion, versionIn, type Program } from '../shared/program.ts';
+import { findProgram, parseVersion, type Program } from '../shared/program.ts';
 import { list, obj, str } from '../shared/text.ts';
 import { EngineError } from '../shared/wire.ts';
-import { serverArgs, threadParams } from './config.ts';
+import { serverArgs, takeKey, threadParams, type Key } from './config.ts';
 import { codeOf } from './failure.ts';
 import { Rpc, RpcError } from './rpc.ts';
 import { CodexSession } from './session.ts';
@@ -17,7 +17,7 @@ const TESTED = { from: '0.170.0', before: '1.0.0' };
 const CLIENT = { clientInfo: { name: 'crewline', title: 'Crewline', version: '2.0.0' } };
 
 const CAPABILITIES: Capabilities = {
-  resume: 'yes', approvals: 'interactive', systemPrompt: 'append', mcp: { stdio: true, http: true }, models: 'listed', steer: true,
+  resume: 'yes', approvals: 'interactive', systemPrompt: 'append', mcp: { stdio: true, http: true }, models: 'free-text', steer: true,
   usage: 'per-turn', cost: 'none', readOnly: 'enforced',
   // Settings, hooks and MCP servers are kept out. A repository's AGENTS.md and skills are still read.
   ignoresRepoConfig: 'partly',
@@ -35,7 +35,8 @@ export function createCodexProvider(options: CodexOptions = {}): AgentProvider {
     id: 'codex', label: LABEL, tier: 'supported',
     setup: { install, signIn: 'codex login', docs: 'https://developers.openai.com/codex/cli', terms: 'https://openai.com/policies/' },
 
-    async probe(env: Record<string, string>, launch: Launcher): Promise<Probe> {
+    async probe(given: Record<string, string>, launch: Launcher): Promise<Probe> {
+      const { env, access } = takeKey(given);
       const base = { capabilities: CAPABILITIES, models: [] as EngineModel[] };
       const missing: Probe = { ...base, installed: false, auth: 'unknown', problems: [{ code: 'not-installed', message: "Codex isn't installed, or Crewline can't find it.", fix: install }] };
       const program = find(env);
@@ -43,35 +44,37 @@ export function createCodexProvider(options: CodexOptions = {}): AgentProvider {
       const cwd = tmpdir();
       const said = await runBriefly(launch, { file: program.file, args: [...program.args, '--version'], cwd, env });
       const version = parseVersion(said?.stdout ?? '');
-      if (!said || !version) return { ...missing, problems: [{ code: 'not-working', message: "Codex is installed, but it didn't start.", fix: install }] };
-      const versionOk = versionIn(version, TESTED.from, TESTED.before);
-      const problems: Probe['problems'] = versionOk ? [] : [{ code: 'version', message: `Crewline was made for Codex ${TESTED.from} and later. You have ${version}.`, fix: install }];
+      if (!said || !version) return { ...missing, problems: [{ code: 'not-working', message: "Codex is installed, but it didn't start. Installing it again often helps.", fix: install }] };
+      const problems = versionProblem(LABEL, version, TESTED, install), versionOk = !problems.length;
 
-      const rpc = new Rpc(launch({ file: program.file, args: [...program.args, ...serverArgs(cwd)], cwd, env }), { notice() {}, request: () => undefined, bad() {} });
+      const rpc = new Rpc(launch({ file: program.file, args: [...program.args, ...serverArgs(cwd, access)], cwd, env }), { notice() {}, request: () => undefined, bad() {} });
       let auth: Probe['auth'] = 'unknown', models: EngineModel[] = [];
       try {
         await hello(rpc, 20_000);
+        await signIn(rpc, access, 20_000);
         auth = readAuth(await rpc.call('account/read', {}, 20_000));
         models = await readModels(rpc);
       } catch (err) {
-        problems.push({ code: 'not-working', message: `Codex is installed, but it didn't answer. ${err instanceof Error ? err.message : ''}`.trim() });
+        problems.push({ code: 'not-working', message: `Codex is installed, but it didn't answer. ${err instanceof Error ? err.message : ''} Update it, then check again.`, fix: install });
       } finally { await rpc.wire.close(500); }
-      if (auth === 'signed-out') problems.push({ code: 'signed-out', message: 'Codex is signed out.', fix: 'codex login' });
+      if (auth === 'signed-out') problems.push({ code: 'signed-out', message: 'Codex is signed out. Sign in with this command on the computer where Crewline runs, or save a key under Settings.', fix: 'codex login' });
       return { ...base, installed: true, version, versionOk, auth, models, problems };
     },
 
     async open(spec: SessionSpec, host: Host, signal: AbortSignal): Promise<AgentSession> {
       signal.throwIfAborted();
       const program = find(spec.env);
-      if (!program) throw new EngineError('unknown', "Codex isn't installed, or Crewline can't find it.");
+      if (!program) throw new EngineError('unknown', notInstalled(LABEL, install));
       if (spec.resume && spec.resume.engine !== 'codex') throw new EngineError('protocol', "Codex can't carry on a conversation that another engine started.");
+      const { env, access } = takeKey(spec.env);
       let session: CodexSession | null = null;
-      const proc = spec.launch({ file: program.file, args: [...program.args, ...serverArgs(spec.cwd)], cwd: spec.cwd, env: spec.env, signal });
+      const proc = spec.launch({ file: program.file, args: [...program.args, ...serverArgs(spec.cwd, access)], cwd: spec.cwd, env, signal });
       const rpc = new Rpc(proc, { notice: (m, p) => session?.notice(m, p), request: (m, p, id) => session?.request(m, p, id), bad: (why) => session?.bad(why) });
       const ref: SessionRef = { engine: 'codex', nativeId: spec.resume?.nativeId ?? '', cwd: spec.cwd };
       try {
         const version = parseVersion(str((await hello(rpc)).userAgent) ?? '');
         session = new CodexSession({ rpc, spec, ref, host, capabilities: CAPABILITIES, label: LABEL, version, stopMs: options.stopMs });
+        await signIn(rpc, access);
         if (readAuth(await rpc.call('account/read', {})) === 'signed-out') session.blocked = { outcome: failed('auth', LABEL) };
         if (spec.resume) await resume(rpc, spec, session);
         else {
@@ -98,6 +101,10 @@ async function hello(rpc: Rpc, timeoutMs?: number): Promise<Record<string, unkno
   const answer = await rpc.call('initialize', CLIENT, timeoutMs);
   rpc.notify('initialized');
   return answer;
+}
+
+async function signIn(rpc: Rpc, { key }: Key, timeoutMs?: number): Promise<void> {
+  if (key) await rpc.call('account/login/start', { type: 'apiKey', apiKey: key }, timeoutMs);
 }
 
 /** A thread that is gone is not a reason to fail here: the first prompt says so, as it does for every engine. */

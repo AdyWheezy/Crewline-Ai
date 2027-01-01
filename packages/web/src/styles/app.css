@@ -129,6 +129,10 @@
   &[data-ending-style] { opacity: 0; transition-duration: 80ms; }
 }
 
+/* Something came that needs you, while you may be reading above it. It shows once and is gone. */
+@utility arrive { animation: arrive 1200ms var(--ease-line); }
+@keyframes arrive { from { background: var(--you-wash); } }
+
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { transition-duration: 0s !important; animation-duration: 0s !important; scroll-behavior: auto !important; }
 }

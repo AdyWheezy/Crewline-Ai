@@ -48,7 +48,7 @@ export function createGit(o: GitServiceOptions): LocalGit {
     push: (project, sha, branch, expectedBase) => push(m, project, sha, branch, expectedBase),
     pushBranch: (project, sha, branch) => pushBranch(m, project, sha, branch),
     async contains(project, branch, sha) { await m.refresh(project); return m.isAncestor(project, sha, await m.needTip(project, branch)); },
-    revertCommit: (project, landedSha, message) => revertCommit(m, project, landedSha, message),
+    revertCommit: (project, landedSha, message, onto) => revertCommit(m, project, landedSha, message, onto),
     removeWorktree: (project, path) => w.alone(path, () => w.remove(project, path)),
     async prune(project, days) {
       const { bare, base } = m.paths(project.id), marker = join(base, 'tidied');

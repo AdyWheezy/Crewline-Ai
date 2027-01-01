@@ -10,7 +10,7 @@ import type { Services } from '../src/ports.ts';
 
 /** A real server on a port of its own, as engines meet it. */
 const calls: unknown[][] = [], mcp = { http: true, stdio: true };
-const services = { config: { version: '1' }, store: { list: () => [{ engine: 'claude', probe: { capabilities: { mcp } } }] }, supervisor: { agentCall: async (...a: unknown[]) => { calls.push(a); return { text: 'Handed in.', isError: a[2] === 'ask' }; } } } as unknown as Services;
+const services = { config: { version: '1' }, store: { list: () => [{ engine: 'claude', probe: { capabilities: { mcp } } }] }, supervisor: { agentCall: async (...a: unknown[]) => { calls.push(a); return { text: 'Handed in.', isError: a[2] === 'ask', ...(a[2] === 'set_checklist' ? { images: [{ mime: 'image/png', data: 'AAAA' }] } : {}) }; } } } as unknown as Services;
 let url = '';
 const door = createDoor(services, { url: () => url });
 const server = createServer((req, res) => {
@@ -40,6 +40,8 @@ test('an agent can shake hands, see its own tools and use them', async () => {
   assert.equal(done.result.content[0]!.text, 'Handed in.');
   assert.deepEqual(calls.at(-1), ['run_1', 3, 'submit', { summary: 'x' }], 'who it is comes from the token, not from what it says');
   assert.equal((await result(await post(spec!, rpc('tools/call', { name: 'ask' })))).result.isError, true);
+  // What a person attached to their words comes along as a picture.
+  assert.deepEqual((await result(await post(spec!, rpc('tools/call', { name: 'set_checklist', arguments: { items: [] } })))).result.content, [{ type: 'text', text: 'Handed in.' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }]);
   revoke();
   assert.equal((await post(spec!, rpc('tools/list'))).status, 401, 'after the run the token is worth nothing');
 });

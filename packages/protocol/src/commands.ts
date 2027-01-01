@@ -46,6 +46,7 @@ export const COMMANDS = {
   'job.drop': def<Job>()('do', 'member', 'Stop a job for good. Branches are kept for 14 days', z.object({ id })),
   'job.budget': def<Job>()('do', 'member', 'Set how much a job may use', z.object({ id, usd: z.number().positive().max(10_000).nullable(), tokens: z.number().int().positive().nullable() })),
   'task.stop': def<Task>()('do', 'member', 'Stop the agent now. Its work is kept', z.object({ id })),
+  'task.resume': def<Task>()('do', 'member', 'Start a task again that somebody stopped', z.object({ id })),
   'task.reassign': def<Task>()('do', 'member', 'Give a task to another agent. It carries on from the same work', z.object({ id, builderId: id })),
   'task.drop': def<Task>()('do', 'member', 'Leave a task out', z.object({ id })),
   'task.checkout': def<{ commands: string[]; path: string | null }>()('ask', 'member', 'How to open the work on your own computer', z.object({ id })),
@@ -76,7 +77,7 @@ export const COMMANDS = {
   'connection.save': def<Connection>()('do', 'owner', 'Store a key. It is encrypted, and never shown again', z.object({ kind: z.enum(['github', 'anthropic', 'openai', 'google', 'openai-compatible']), label: line(60).optional(), secret: z.string().trim().min(1).max(4000), baseUrl: z.url().max(300).optional() })),
   'connection.test': def<Connection>()('do', 'owner', 'Check that a key works, without running a model', z.object({ id })),
   'connection.remove': def<null>()('do', 'owner', 'Forget a key', z.object({ id })),
-  'settings.save': def<Settings>()('do', 'admin', 'Change settings', z.object({ maxRunning: z.number().int().min(1).max(32), maxPerProject: z.number().int().min(1).max(16), quietMinutes: z.number().int().min(2).max(240), dailyBudgetUsd: z.number().positive().nullable(), instructions: text(8000) }).partial()),
+  'settings.save': def<Settings>()('do', 'admin', 'Change settings', z.object({ maxRunning: z.number().int().min(1).max(32), maxPerProject: z.number().int().min(1).max(16), quietMinutes: z.number().int().min(2).max(240), dailyBudgetUsd: z.number().positive().nullable(), instructions: text(8000), keepStepsDays: z.number().int().min(1).max(3650) }).partial()),
   'system.doctor': def<Doctor>()('ask', 'admin', 'Is everything this needs in place', none),
 
   // people

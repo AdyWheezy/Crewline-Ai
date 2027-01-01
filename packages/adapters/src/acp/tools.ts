@@ -1,6 +1,7 @@
 import type { FileChange, PermissionRequest, ToolKind } from '@crewline/protocol';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { clip, list, obj, oneLine, shortPath, str } from '../shared/text.ts';
+import { isOurs } from '../shared/tools.ts';
 import type { Json } from './client.ts';
 
 export interface At { cwd: string; /** The names of the tool servers we gave it. */ servers: string[] }
@@ -27,16 +28,27 @@ export function toTool(raw: Json, at: At): Tool {
   const paths = [...new Set([...list(raw.locations).map((l) => str(l.path)), ...diffs.map((d) => d.path), ...['path', 'file_path', 'filePath', 'filepath', 'absolute_path'].map((k) => str(input[k]))].filter((p) => p !== undefined))];
   const kind = kindOf(raw, command, at.servers), short = paths.map((p) => shortPath(at.cwd, p));
   const own = name ?? String(raw.toolCallId).replace(/[-_:]+\d+$/, '');
+  // A name that is not ours never stands alone: it could be one that was made to look like it.
+  const called = kind === 'mcp' && !ownTool(own, at.servers) ? `Tool from another server: ${own}` : own;
   const title = kind === 'execute' ? command ?? said
     : kind === 'edit' && short.length ? `${raw.kind === 'delete' ? 'Delete' : 'Edit'} ${short.join(', ')}`
     : kind === 'read' && short.length ? `Read ${short.join(', ')}`
     : kind === 'search' && str(input.pattern ?? input.query) ? `Search for ${String(input.pattern ?? input.query)}`
     : kind === 'fetch' && str(input.url) ? `Open ${String(input.url)}`
-    : kind === 'mcp' ? own : said;
+    : kind === 'mcp' ? called : said;
   return {
     id: String(raw.toolCallId), kind, name: name ?? (kind === 'mcp' ? own : str(raw.kind)) ?? 'tool', title: oneLine(title || name || 'Use a tool'), input: raw.rawInput,
     ...(command ? { command } : {}), paths, diffs, ...outputOf(raw),
   };
+}
+
+/** Engines write "server_tool" in several ways, some with "mcp" in front. A number at the end is part of the call, not the name. */
+function ownTool(name: string, servers: string[]): boolean {
+  const bare = name.replace(/^mcp_+/i, '');
+  return servers.some((s) => {
+    const key = s.replace(/[^\w-]/g, '_');
+    return bare.toLowerCase().startsWith(key.toLowerCase()) && /^(?:_+|\/|:|\.)/.test(bare.slice(key.length)) && isOurs(s, bare.slice(key.length).replace(/^(?:_+|\/|:|\.)/, '').replace(/[-:]\d+$/, ''), servers);
+  });
 }
 
 /**
@@ -50,7 +62,7 @@ function kindOf(raw: Json, command: string | undefined, servers: string[]): Tool
   if (kind === 'edit' || kind === 'delete' || kind === 'move') return 'edit';
   // Engines that send no name often start the id with it.
   const own = name ?? (kind === 'other' ? str(raw.toolCallId) ?? '' : '');
-  if (servers.some((s) => new RegExp(`^(mcp_+)?${s.replace(/[^\w-]/g, '\\$&')}(_|/|:|\\.)`, 'i').test(own))) return 'mcp';
+  if (ownTool(own, servers)) return 'mcp';
   if (/^(task|subagent)$/i.test(name ?? '')) return 'subagent';
   // Tools from other tool servers are named after them. Crewline treats those with more care than an engine's own.
   if (/^mcp_/i.test(own) || (kind === 'other' && name && /^[\w-]+_[\w-]+$/.test(name) && !/^(external|todo|plan|enter|exit)_/i.test(name))) return 'mcp';

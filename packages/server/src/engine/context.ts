@@ -1,4 +1,4 @@
-import type { Access, Agent, AgentSession, Run, RunOutcome, SubmitPlan, SubmitReview } from './types.ts';
+import type { Access, Agent, AgentSession, PromptPart, Run, RunOutcome, SubmitPlan, SubmitReview } from './types.ts';
 import type { Services } from '../ports.ts';
 import type { Store } from '../store/store.ts';
 import { problem } from './text.ts';
@@ -31,7 +31,9 @@ export const TIMING: Timing = { tickMs: 15_000, backoffMs: 5000, snapshotMs: 30_
 
 export type OpKind = 'plan' | 'build' | 'prove' | 'review' | 'land' | 'pull' | 'chat' | 'mend';
 /** One piece of work in progress. There is never more than one for the same subject. */
-export interface Op { kind: OpKind; subject: string; abort: AbortController; done: Promise<void> }
+export interface Op { kind: OpKind; subject: string; /** Which one, when the subject is a queue. */ about: string | null; abort: AbortController; done: Promise<void> }
+/** Words from a person that an agent has not seen yet, with what was attached to them. */
+export interface Note { messageId: string | null; text: string; more?: PromptPart[] }
 
 /** What the supervisor keeps in memory about a run. Everything that matters after a restart is in the database. */
 export interface LiveRun {
@@ -40,10 +42,9 @@ export interface LiveRun {
   handedIn: boolean;
   plan: SubmitPlan | null; planTries: number;
   review: SubmitReview | null;
-  /** Words from a person that the agent has not seen yet. */
-  notes: { messageId: string | null; text: string }[];
-  /** When it last read everything there was to read. */
-  toldAt: string;
+  notes: Note[];
+  /** What it was told, word for word. Anything else its task has to say is still news to it. */
+  told: Set<string>;
   /** How many permission requests it is waiting for. That time is not silence. */
   waiting: number;
   answers: Map<string, (option: string, text: string | null) => void>;
@@ -59,7 +60,7 @@ export interface Ctx {
   /** Not before this time, by task id. */
   notBefore: Map<string, number>;
   /** Unexpected errors in a row, by operation. */
-  errors: Map<string, { n: number; last: string }>;
+  errors: Map<string, { n: number; last: string; about: string | null }>;
   /** Open tasks without a reason to be where they are, and since when. */
   orphans: Map<string, number>;
   stopping: boolean;
@@ -67,10 +68,23 @@ export interface Ctx {
   now(): number;
 }
 
+/** A wait after an error grows to this many times the first one, and no further. */
+const LONGEST = 64;
+/** The same step failed this often for a reason nobody planned for. A person should know. */
+export const SHAKY = 3;
+/** The last problem of something that keeps failing, once. After that it may try again from the start. */
+export function gaveUp(ctx: Ctx, key: string, after = SHAKY, about?: string): string | null {
+  const bad = ctx.errors.get(key);
+  if (!bad || bad.n < after || ctx.ops.has(key) || (about !== undefined && bad.about !== about)) return null;
+  ctx.errors.delete(key);
+  ctx.notBefore.delete(key);
+  return bad.last;
+}
+
 export const opKey = (kind: OpKind, subject: string): string => `${kind}:${subject}`;
 
 /** Starts work on a subject unless it is already being worked on. Never throws, and always wakes the scheduler at the end. */
-export function launch(ctx: Ctx, kind: OpKind, subject: string, work: (signal: AbortSignal) => Promise<void>): boolean {
+export function launch(ctx: Ctx, kind: OpKind, subject: string, work: (signal: AbortSignal) => Promise<void>, about: string | null = null): boolean {
   const key = opKey(kind, subject);
   if (ctx.stopping || ctx.ops.has(key)) return false;
   const abort = new AbortController();
@@ -78,13 +92,13 @@ export function launch(ctx: Ctx, kind: OpKind, subject: string, work: (signal: A
     () => { ctx.errors.delete(key); },
     (err: unknown) => {
       if (abort.signal.aborted || ctx.stopping) return;
-      const n = (ctx.errors.get(key)?.n ?? 0) + 1;
-      ctx.errors.set(key, { n, last: problem(err) });
-      ctx.notBefore.set(key, ctx.now() + ctx.time.backoffMs * 2 ** (n - 1));
+      const had = ctx.errors.get(key), n = had && had.about === about ? had.n + 1 : 1;
+      ctx.errors.set(key, { n, last: problem(err), about });
+      ctx.notBefore.set(key, ctx.now() + ctx.time.backoffMs * Math.min(2 ** (n - 1), LONGEST));
       ctx.s.log('error', `${kind} failed`, { subject, n, error: err instanceof Error ? err.stack : String(err) });
     },
   ).finally(() => { ctx.ops.delete(key); ctx.wake(); });
-  ctx.ops.set(key, { kind, subject, abort, done });
+  ctx.ops.set(key, { kind, subject, about, abort, done });
   return true;
 }
 export const busy = (ctx: Ctx, kind: OpKind, subject: string): boolean => ctx.ops.has(opKey(kind, subject));

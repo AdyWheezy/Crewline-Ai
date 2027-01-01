@@ -23,12 +23,13 @@ export function Button({ look = 'plain', size = 'md', busy, why, icon, className
   const off = busy || !!why;
   const button = (
     <button
-      type={type} aria-disabled={off || undefined} aria-busy={busy || undefined} onClick={off ? (e) => e.preventDefault() : onClick}
+      type={type} data-look={look} aria-disabled={off || undefined} aria-busy={busy || undefined} onClick={off ? (e) => e.preventDefault() : onClick}
       className={cx('inline-flex shrink-0 items-center justify-center gap-1.5 rounded-control border font-mid whitespace-nowrap select-none transition-[background-color,opacity] active:opacity-70',
         'disabled:pointer-events-none disabled:opacity-45 aria-disabled:cursor-default aria-disabled:opacity-45 pointer-coarse:min-h-11',
         size === 'sm' ? 'h-7 px-2.5 text-small' : 'h-9 px-3.5 text-ui', LOOK[look], className)}
       {...rest}
     >{icon}{children}</button>
   );
-  return why ? <Tooltip text={why}>{button}</Tooltip> : button;
+  // Always wrapped, so a button that becomes usable stays the same element and keeps the focus.
+  return <Tooltip text={why ?? null} say>{button}</Tooltip>;
 }

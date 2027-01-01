@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import type { Doctor } from '@crewline/protocol';
 import { Accounts } from '../auth/accounts.ts';
+import { keepPrivate } from '../auth/private.ts';
 import { FileVault } from '../auth/vault.ts';
 import { examine } from '../commands/system.ts';
 import { ConfigError } from '../config.ts';
@@ -22,7 +23,7 @@ export async function saveBackup(config: Pick<Config, 'dataDir'>, to: string): P
   if (!existsSync(from)) throw new ConfigError(`There's nothing to back up in ${config.dataDir} yet.`);
   if (existsSync(file)) throw new ConfigError(`${file} already exists. Choose another name.`);
   const db = new DatabaseSync(from, { readOnly: true, timeout: 5000 });
-  try { await backup(db, file); } catch (err) { throw new ConfigError(`Crewline couldn't write ${file}: ${err instanceof Error ? err.message : String(err)}`); } finally { db.close(); }
+  try { keepPrivate(file); await backup(db, file); } catch (err) { throw new ConfigError(`Crewline couldn't write ${file}: ${err instanceof Error ? err.message : String(err)}`); } finally { db.close(); }
   return file;
 }
 

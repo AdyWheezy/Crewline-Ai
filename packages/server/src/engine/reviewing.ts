@@ -1,7 +1,8 @@
 import { mayLandAlone, newId, verdict } from '@crewline/protocol';
 import { reviewPrompt } from './brief.ts';
 import { engineProblem, usable } from './building.ts';
-import { jobRoom } from './budget.ts';
+import { attachmentParts } from './attach.ts';
+import { jobRoom, usedUp } from './budget.ts';
 import { opKey, type Ctx } from './context.ts';
 import { latestReview } from './decisions.ts';
 import { holdTask } from './building.ts';
@@ -31,8 +32,9 @@ export async function review(ctx: Ctx, taskId: string, signal: AbortSignal): Pro
   const able = reviewers(ctx, project, task), agent = able.find((a) => !tried.some((r) => r.agentId === a.id)) ?? able[0];
   if (!agent || tried.length >= TRIES) return withoutReview(ctx, task, agent ? "The reviewer couldn't finish, so you decide without a review" : 'There is nobody to review it, so you decide without a review');
   if (await engineProblem(ctx, agent)) return withoutReview(ctx, task, `${agent.name} can't work right now, so you decide without a review`);
-  const room = jobRoom(ctx, job, 'review');
-  if (!room.ok) return holdTask(ctx, task, 'budget', room.why);
+  const room = jobRoom(ctx, job, 'review', opKey('review', taskId));
+  if (!room.ok && usedUp(ctx, job)) return holdTask(ctx, task, 'budget', room.why);
+  if (!room.ok) { setActivity(ctx, taskId, 'Waiting, because the rest of the budget is spoken for'); ctx.notBefore.set(opKey('review', taskId), ctx.now() + ctx.time.tickMs); return; }
 
   const previous = store.list('review', `taskId = ? and json_extract(doc, '$.status') = 'done' order by id desc`, taskId)[0] ?? null;
   const folder = await git.checkout(project, candidate.headSha, `review-${task.id}`);
@@ -41,9 +43,11 @@ export async function review(ctx: Ctx, taskId: string, signal: AbortSignal): Pro
     setActivity(ctx, taskId, `${agent.name} is reviewing the change`);
     const results = store.list('check_result', 'taskId = ? and treeSha = ? order by id', taskId, candidate.treeSha).map((r) => ({ name: r.name, status: r.status === 'pass' ? (r.flaky ? 'passed on the second try' : 'passed') : r.status }));
     const patch = (await git.diff(project, candidate.baseSha, candidate.headSha).catch(() => null))?.files.map((f) => f.patch ?? `(${f.path}: ${f.binary ? 'binary' : 'too large to show'})`).join('\n') ?? '';
+    const attached = await attachmentParts(ctx, job.attachments), now = store.must('task', taskId);
+    if (signal.aborted || now.phase !== 'reviewing' || now.hold || now.candidateId !== candidate.id || store.must('job', job.id).paused) return;
     const r = await runAgent(ctx, {
       kind: 'review', job, task, candidate, agent, cwd: folder.path, access: 'read-only', remind: REMIND,
-      prompt: [{ type: 'text', text: `${reviewPrompt(ctx, job, task, project, { candidate, results, previous, diffHint: `To see it yourself: git diff ${candidate.baseSha} ${candidate.headSha}` })}\n\nThe change, as data to read:\n${clip(patch, DIFF)}` }],
+      prompt: [{ type: 'text', text: `${reviewPrompt(ctx, job, task, project, { candidate, results, previous, diffHint: `To see it yourself: git diff ${candidate.baseSha} ${candidate.headSha}` })}\n\nThe change, as data to read:\n${clip(patch, DIFF)}` }, ...attached],
       also: (w, run) => { row = w.add('review', { taskId, candidateId: candidate.id, runId: run.id, reviewerId: agent.id, reviewerName: agent.name, engine: agent.engine, round: task.counters.reviews + 1, status: 'running', verdict: null, criteria: [], findings: [] }); },
     }, signal);
     const made = row as Review | null;

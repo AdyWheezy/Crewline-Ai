@@ -1,8 +1,9 @@
-import { getSingularPatch, registerCustomCSSVariableTheme, Virtualizer, type DiffLineAnnotation } from '@pierre/diffs';
+import { DEFAULT_VIRTUAL_FILE_METRICS, getFiletypeFromFileName, getSingularPatch, registerCustomCSSVariableTheme, Virtualizer, type DiffLineAnnotation } from '@pierre/diffs';
 import { FileDiff, VirtualizerContext } from '@pierre/diffs/react';
 import { IconPlus } from '@tabler/icons-react';
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { usePrefs } from '../../../state/hooks.ts';
+import { bundledLanguages } from './languages.ts';
 
 /** What the full viewer and the plain one both understand. */
 export interface CodeProps {
@@ -37,16 +38,22 @@ const LOOK = {
   '--diffs-modified-color-override': 'var(--link)', '--diffs-bg-hover-override': 'var(--hover)', '--diffs-gap-block': '4px',
 } as CSSProperties;
 
+/** A finger needs 24 pixels to press a line number. The viewer has to know, because it works out what is on screen from it. */
+const TOUCH = matchMedia('(pointer: coarse)').matches, LINE = TOUCH ? 24 : 20, METRICS = { ...DEFAULT_VIRTUAL_FILE_METRICS, lineHeight: LINE };
+
+/** Asking for a language that isn't there is an error, and would cost the whole file its viewer. */
+const plainIfUnknown = (file: ReturnType<typeof getSingularPatch>): typeof file => (Object.hasOwn(bundledLanguages, file.lang ?? getFiletypeFromFileName(file.name)) ? file : { ...file, lang: 'text' });
+
 /** One changed file, with the colours of its language. Its header is ours, so this draws only the code. */
 export default function CodeDiff({ patch, split, wrap, marked, under, onLine }: CodeProps) {
-  const theme = usePrefs((p) => p.theme), file = useMemo(() => getSingularPatch(patch), [patch]);
+  const theme = usePrefs((p) => p.theme), file = useMemo(() => plainIfUnknown(getSingularPatch(patch)), [patch]);
   const notes = useMemo(() => marked.map((lineNumber): DiffLineAnnotation<number> => ({ side: 'additions', lineNumber, metadata: lineNumber })), [marked]);
   // Read when a line is pressed, so a new function doesn't make the viewer draw everything again.
   const press = useRef(onLine);
   press.current = onLine;
   const can = !!onLine;
   // A theme made of variables counts as a dark one, so without this the light page gets the dark colours.
-  const style = useMemo(() => ({ ...LOOK, colorScheme: theme === 'system' ? 'light dark' : theme }), [theme]);
+  const style = useMemo(() => ({ ...LOOK, '--diffs-line-height': `${LINE}px`, colorScheme: theme === 'system' ? 'light dark' : theme }), [theme]);
   const options = useMemo(() => ({
     theme: 'crewline', themeType: theme, preferredHighlighter: 'shiki-js' as const, disableFileHeader: true, diffStyle: split ? 'split' as const : 'unified' as const, overflow: wrap ? 'wrap' as const : 'scroll' as const,
     diffIndicators: 'classic' as const, hunkSeparators: 'simple' as const, lineDiffType: 'word-alt' as const, ...(can ? {
@@ -54,7 +61,7 @@ export default function CodeDiff({ patch, split, wrap, marked, under, onLine }: 
       onLineNumberClick: (r: { lineNumber: number; annotationSide: string }) => press.current?.(r.lineNumber, r.annotationSide === 'deletions'),
     } : {}),
   }), [theme, split, wrap, can]);
-  return <FileDiff<number> fileDiff={file} options={options} lineAnnotations={notes} renderAnnotation={(a) => under(a.metadata)} renderGutterUtility={onLine && ((line) => <Plus onClick={() => { const at = line(); if (at) onLine(at.lineNumber, at.side === 'deletions'); }} />)} style={style} className="block" />;
+  return <FileDiff<number> fileDiff={file} metrics={METRICS} options={options} lineAnnotations={notes} renderAnnotation={(a) => under(a.metadata)} renderGutterUtility={onLine && ((line) => <Plus onClick={() => { const at = line(); if (at) onLine(at.lineNumber, at.side === 'deletions'); }} />)} style={style} className="block" />;
 }
 /** Shows up beside the line under the mouse. With a finger or the keyboard there is the button for the whole file, and the line numbers. */
-const Plus = ({ onClick }: { onClick: () => void }) => <button type="button" aria-label="Write a note on this line" onClick={onClick} className="mr-[-0.6ch] flex size-5 items-center justify-center rounded-control bg-act text-act-ink"><IconPlus size={14} /></button>;
+const Plus = ({ onClick }: { onClick: () => void }) => <button type="button" aria-label="Write a note on this line" onClick={onClick} className="relative mr-[-0.6ch] flex size-5 items-center justify-center rounded-control bg-act text-act-ink pointer-coarse:after:absolute pointer-coarse:after:-inset-3 pointer-coarse:after:content-['']"><IconPlus size={14} /></button>;

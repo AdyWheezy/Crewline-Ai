@@ -46,7 +46,10 @@ Run the tests with `node --test "packages/adapters/test/*.test.ts"`. None of the
   person can read.
 - **A lost conversation** gives a notice with the code `session-gone`, then a failed turn, so the server can start a new one.
 - **Stopping works.** Ask politely, wait a little, then end the program and everything it started.
-- **The environment is exactly `spec.env`.** Nothing of the server's own is added.
+- **The environment is `spec.env`**, plus settings the engine reads from there. Nothing of the server's own is added.
+- **No secrets on a command line.** Every user of the computer can read those. Use the engine's pipe, or its environment.
+- **Only Crewline's own tools look like Crewline's.** Name tool servers with `mcpTitle`. The name decides what runs without asking, and a
+  repository can bring a server called `crewline_x`.
 - **No shell.** `findProgram` finds the program, npm's Windows wrappers included, and arguments stay a list.
 - **Messages hold no secrets.** `failed` shortens the engine's own error text but does not clean it, so never add tokens or environment values
   to it yourself.
@@ -67,9 +70,15 @@ which it is: `'inside'` or `'apart'`. Choose the `scope` with care:
 ## Good to know
 
 **Claude** asks for permission through a small MCP server that Crewline opens on this computer, protected by a token for each session. This is
-the documented way (`--permission-prompt-tool`). The settings for the MCP servers, tokens included, are on the program's command line, so on a
-shared computer other people who can list processes could see them while it runs. Its settings files are not loaded, and neither is a
-repository's `CLAUDE.md`: the server passes on what matters as instructions.
+the documented way (`--permission-prompt-tool`). The settings for the MCP servers are on the program's command line, but the tokens in them are
+only named there (`${CREWLINE_MCP_1}`), and Claude Code fills them in from its environment. The agent's instructions are still visible to
+anybody who can list processes. Its settings files are not loaded, and neither is a repository's `CLAUDE.md`: the server passes on what matters
+as instructions. The list of models comes from the program, through the request its SDK starts with. If that fails, the names that always mean
+the newest model are used.
 
 **Codex** is told that the folder is not trusted, so a repository's `.codex` folder is ignored. Its `AGENTS.md` and skills are still read. When
-something is refused, Codex only takes a no, so the reason follows as a message.
+something is refused, Codex only takes a no, so the reason follows as a message. A key from Crewline is handed over when it signs in, and kept
+in memory, so it neither replaces the person's own sign-in nor shows up in the environment of the commands the agent runs.
+
+**OpenCode** gets `OPENCODE_DISABLE_PROJECT_CONFIG`, so nothing a repository brings along is loaded, its `AGENTS.md` included. The brief tells
+agents to read that. Other engines of the Agent Client Protocol have no such switch that Crewline knows of.

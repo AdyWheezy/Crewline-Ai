@@ -71,7 +71,7 @@ function MergedRow({ landing: l, named }: { landing: Landing; named: boolean }) 
   return (
     <li className="flex items-start gap-4 border-t py-3">
       <div className="min-w-0 flex-1">
-        <Link href={to.job(job.id, 'changes', { task: task.id })} className="font-mid hover:underline">{task.title}</Link>
+        <Link href={to.job(job.id, 'changes', { task: task.id })} className="font-mid hover:underline pointer-coarse:py-1">{task.title}</Link>
         <p className="text-small text-ink-3"><span className="sm:hidden">{clock(l.landedAt ?? l.updatedAt)}, </span>{[named && data.project[l.projectId]?.name, jobKey(data, job), builder && `built by ${builder}`].filter(Boolean).join(', ')}{size && <span className="ml-2"><span className="text-pass">+{size.added}</span> <span className="text-fail">−{size.removed}</span></span>}</p>
         <p className="text-small text-ink-2">{l.status === 'pr_open' ? 'Waiting for you to merge it on GitHub' : allowed(data, l, me)}{l.prUrl && <>. <Out href={l.prUrl}>Open the pull request</Out></>}</p>
         {l.revertedBy && <p className="text-small text-ink-2">{back?.state === 'done' ? 'Undone' : back?.state === 'dropped' ? 'Undoing it was stopped' : 'Being undone'}{back && <> in <Link href={to.job(back.id)} className="underline underline-offset-2">{jobKey(data, back)}</Link></>}</p>}

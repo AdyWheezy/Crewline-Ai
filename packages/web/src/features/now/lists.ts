@@ -51,7 +51,7 @@ export function useHeldStill(next: NowLists, list: RefObject<HTMLElement | null>
   }, [list, catchUp]);
   useEffect(() => { if (!held.current) setShown(next); }, [next]);
   useKeepFocus(list, shown);
-  return { shown, waiting: shown === next ? 0 : changesBetween(shown, next), catchUp };
+  return { shown, waiting: shown === next || !held.current ? 0 : changesBetween(shown, next), catchUp };
 }
 
 /** When the row that had the focus goes away, the one that took its place gets it. */

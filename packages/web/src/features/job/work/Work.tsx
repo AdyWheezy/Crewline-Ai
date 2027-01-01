@@ -1,4 +1,4 @@
-import type { Run } from '@crewline/protocol';
+import { face, type Run } from '@crewline/protocol';
 import { useMemo, useState } from 'react';
 import { useSearch } from 'wouter';
 import { useApp, useAppList, useTold } from '../../../state/hooks.ts';
@@ -68,11 +68,13 @@ function Steer({ run }: { run: Run }) {
   const go = async (send: () => Promise<{ ok: boolean }>, said: string): Promise<void> => { setBusy(true); const r = await send(); setBusy(false); if (r.ok) toast(said); };
   const pause = (): Promise<void> => go(() => act('job.pause', { id: job.id, paused: true }), 'Paused. The work so far is kept');
   const over = job.state === 'done' || job.state === 'dropped';
+  // With nothing running there is nothing to pause: the job waits for you, or is about to start.
+  const moving = focus.tasks.some((t) => face(t) === 'working' || t.phase === 'ready') || (!task && live);
   if (over) return null;
   return (
     <>
       {running && <Button size="sm" busy={busy} onClick={() => void go(() => act('task.stop', { id: task.id }), 'Stopped. The work so far is kept')}>Stop</Button>}
-      {!job.paused && held !== 'paused' && (several || !task) && <Button size="sm" busy={busy} onClick={() => void pause()} className={several ? 'max-sm:hidden' : undefined}>{several ? 'Pause all' : 'Pause'}</Button>}
+      {moving && !job.paused && held !== 'paused' && (several || !task) && <Button size="sm" busy={busy} onClick={() => void pause()} className={several ? 'max-sm:hidden' : undefined}>{several ? 'Pause all' : 'Pause'}</Button>}
       {canMove && others.length > 0 && (
         <Menu align="end" trigger={<Button size="sm" busy={busy}>Give to another agent</Button>}>
           {others.map((a) => <MenuItem key={a.id} hint={[engineName(engines, a.engine), a.model].filter(Boolean).join(', ')} onClick={() => void go(() => act('task.reassign', { id: task.id, builderId: a.id }), `${a.name} carries on from the same work`)}>{a.name}</MenuItem>)}

@@ -1,8 +1,9 @@
 import { FLAG_TEXT, LIMITS, isBlocking, verdict, type HoldKind } from '@crewline/protocol';
-import { jobRoom } from './budget.ts';
-import { type Ctx } from './context.ts';
+import { allowMore, jobRoom } from './budget.ts';
+import { liveFor, type Ctx } from './context.ts';
 import { decisionsFor, moveTask, once, personActor, raise, setStandardDecision, wasDone, where, type NewDecision, engineRow } from './rows.ts';
 import { clip, oneLine } from './text.ts';
+import type { LiveRun } from './context.ts';
 import type { Candidate, Decision, DecisionKind, Feedback, Review, Task } from './types.ts';
 
 /** The words on the buttons. Every decision a person sees is made from these. */
@@ -72,7 +73,7 @@ export function settleHold(ctx: Ctx, task: Task): void {
   const asked = decisionsFor(ctx, task.id, kind).find((d) => d.createdAt >= hold.since);
   if (asked?.status === 'answered') return apply(ctx, task, asked);
   if (hold.kind === 'budget' && jobRoom(ctx, ctx.store.must('job', task.jobId)).ok) return release(ctx, task, 'same', 'There is budget again, so it carries on');
-  if (hold.kind === 'environment' && engineIsBack(ctx, task)) return release(ctx, task, 'same', 'The engine is ready again, so it carries on');
+  if (hold.kind === 'environment' && asked?.payload?.engine && engineIsBack(ctx, task)) return release(ctx, task, 'same', 'The engine is ready again, so it carries on');
   if (hold.kind === 'dispute' && latestReview(ctx, task) && verdict(latestReview(ctx, task)!.findings) === 'clear') return release(ctx, task, 'same', 'The findings were let go, so it carries on');
   if (asked?.status === 'open') return;
   ctx.store.commit({ type: 'decision.requested', text: `Asked again: ${hold.reason}`, ...where(task) }, (w) => { const d = standard(ctx, task); if (d) raise(w, where(task), { candidateId: task.candidateId, ...d }); });
@@ -86,7 +87,7 @@ export const actorOf = (ctx: Ctx, memberId: string) => personActor({ id: memberI
 function engineIsBack(ctx: Ctx, task: Task): boolean {
   if (task.phase !== 'building' && task.phase !== 'ready') return false;
   const engine = engineRow(ctx.store, ctx.store.get('agent', task.builderId)?.engine ?? '');
-  return Boolean(engine?.enabled && engine.probe?.installed && engine.probe.auth !== 'signed-out' && engine.probedAt && engine.probedAt > task.hold!.since
+  return Boolean(engine?.enabled && engine.probe?.installed && engine.probe.auth !== 'signed-out' && engine.probedAt && engine.probedAt >= task.hold!.since
     && !engine.limits.some((l) => l.status === 'reached' && l.resetsAt && Date.parse(l.resetsAt) > ctx.now()));
 }
 
@@ -105,28 +106,29 @@ function apply(ctx: Ctx, task: Task, d: Decision): void {
       live?.answers.get(d.id)!(option, text);
       return;
     }
-    case 'budget': {
-      const job = ctx.store.must('job', task.jobId), used = job.usage;
-      ctx.store.commit({ type: 'job.budget', text: 'The budget was raised', actor: actorOf(ctx, by!.by), projectId: job.projectId, jobId: job.id }, (w) => w.set('job', job, {
-        budgetUsd: job.budgetUsd === null ? null : Math.max(job.budgetUsd, used.costUsd ?? 0) + job.budgetUsd,
-        budgetTokens: job.budgetTokens === null ? null : Math.max(job.budgetTokens, used.input + used.output) + job.budgetTokens,
-      }));
-      once(ctx, `daily:${job.id}:${ctx.store.now().toISOString().slice(0, 10)}`);
+    case 'budget':
+      allowMore(ctx, task.jobId, actorOf(ctx, by!.by));
       return release(ctx, task, 'same', 'It may use more, so it carries on', by, {}, words);
-    }
     case 'dispute': {
       const review = latestReview(ctx, task);
       if (option === 'builder' && review) {
         ctx.store.commit({ type: 'finding.waived', text: 'The findings were let go', actor: actorOf(ctx, by!.by), ...where(task) }, (w) => w.set('review', review, { findings: review.findings.map((f) => (isBlocking(f) ? { ...f, waivedBy: by!.by } : f)) }));
-        return release(ctx, task, 'same', 'The builder’s way was chosen', by);
+        return release(ctx, task, 'same', 'The builder’s way was chosen', by, {}, words);
       }
       return release(ctx, task, 'building', 'It goes back to the builder', by, {}, [...(option === 'reviewer' ? [{ from: 'person' as const, text: 'The person agrees with the reviewer. Fix every blocking finding.' }] : []), ...words]);
     }
     case 'environment': {
-      if (option !== 'fix') return release(ctx, task, 'same', 'Trying again', by, {}, words);
-      const ids = (d.payload?.checkId ?? '').split(',').filter(Boolean), project = ctx.store.must('project', task.projectId);
+      const ids = (d.payload?.checkId ?? '').split(',').filter(Boolean);
+      if (option !== 'fix') {
+        // Whoever tries again has changed something, so what failed without the change is looked at afresh too.
+        const base = ids.length && task.candidateId ? ctx.store.must('candidate', task.candidateId).baseSha : null;
+        for (const r of base ? ctx.store.list('check_result', 'treeSha = ?', base) : []) if (ids.includes(r.checkId) && (r.status === 'fail' || r.status === 'timeout')) ctx.store.commit({ type: 'check.forgotten', text: '', ...where(task) }, (w) => w.set('check_result', r, { status: 'error' }));
+        return release(ctx, task, 'same', 'Trying again', by, {}, words);
+      }
+      const project = ctx.store.must('project', task.projectId);
+      const had = Math.max(0, ...task.contract.acceptance.map((c) => Number(/^F(\d+)$/.exec(c.id)?.[1] ?? 0)));
       const added = ids.filter((id) => !task.contract.acceptance.some((c) => c.proof === `check:${id}`))
-        .map((id, i) => ({ id: `F${i + 1}`, text: `${project.checks.find((c) => c.id === id)?.name ?? 'The check'} passes again`, proof: `check:${id}` as const }));
+        .map((id, i) => ({ id: `F${had + i + 1}`, text: `${project.checks.find((c) => c.id === id)?.name ?? 'The check'} passes again`, proof: `check:${id}` as const }));
       return release(ctx, task, 'building', 'The agent will fix the failing check too', by,
         { contract: { ...task.contract, acceptance: [...task.contract.acceptance, ...added] }, contractVersion: task.contractVersion + 1 }, [{ from: 'person', text: 'The check already failed before this change. Fix that too, as part of this task.' }, ...words]);
     }
@@ -139,15 +141,21 @@ function apply(ctx: Ctx, task: Task, d: Decision): void {
   }
 }
 
-/** Answers to questions that didn't stop the work, passed on once. */
-export function passOnLateAnswers(ctx: Ctx, task: Task): void {
+/** Answers to questions that didn't stop the work, passed on once. True when there was one that the builder has to hear. */
+export function passOnLateAnswers(ctx: Ctx, task: Task, pass: (live: LiveRun, text: string) => void): boolean {
+  let any = false;
   for (const d of decisionsFor(ctx, task.id, 'question')) {
-    if (d.status !== 'answered' || d.createdAt >= (task.hold?.kind === 'question' ? task.hold.since : '9')) continue;
-    if (wasDone(ctx, `told:${d.id}`)) continue;
+    if (d.status !== 'answered' || wasDone(ctx, `told:${d.id}`)) continue;
+    // The work was made with this answer in mind, so there is nothing to change.
+    const assumed = task.phase !== 'building' && d.answer!.option === d.suggested && !d.answer!.text, text = `You asked: ${d.title}\nThe answer: ${answerText(d)}`;
     ctx.store.tx(() => {
-      if (!once(ctx, `told:${d.id}`)) return;
+      if (!once(ctx, `told:${d.id}`) || assumed) return;
       const now = ctx.store.must('task', task.id);
-      ctx.store.commit({ type: 'question.answered', text: `Answered: ${oneLine(d.title)}`, actor: actorOf(ctx, d.answer!.by), ...where(now) }, (w) => w.set('task', now, { feedback: [...now.feedback, { from: 'person', at: d.answer!.at, text: `You asked: ${d.title}\nThe answer: ${answerText(d)}` }] }));
+      ctx.store.commit({ type: 'question.answered', text: `Answered: ${oneLine(d.title)}`, actor: actorOf(ctx, d.answer!.by), ...where(now) }, (w) => w.set('task', now, { feedback: [...now.feedback, { from: 'person', at: ctx.store.now().toISOString(), text }] }));
+      any = true;
     });
+    const live = assumed ? undefined : liveFor(ctx, task.id);
+    if (live && !live.stopping && !live.handedIn) pass(live, text);
   }
+  return any;
 }

@@ -2,9 +2,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentProvider, AgentSession, Capabilities, EngineModel, Host, Launcher, McpServerSpec, Probe, SessionRef, SessionSpec } from '@crewline/protocol';
-import { crashed, failed } from '../shared/failure.ts';
+import { crashed, failed, notInstalled, versionProblem } from '../shared/failure.ts';
 import { runBriefly } from '../shared/process.ts';
-import { findProgram, parseVersion, versionIn } from '../shared/program.ts';
+import { findProgram, parseVersion } from '../shared/program.ts';
 import type { Program } from '../shared/program.ts';
 import { str } from '../shared/text.ts';
 import { EngineError } from '../shared/wire.ts';
@@ -24,13 +24,12 @@ export function createAcpProvider(engine: AcpEngine, { stopMs }: { stopMs?: numb
   const { label } = engine, costs = new Map<string, number>();
   const home = homedir(), dirs = [join(home, '.local', 'bin'), join(home, '.opencode', 'bin'), ...(process.env.APPDATA ? [join(process.env.APPDATA, 'npm')] : ['/usr/local/bin', '/opt/homebrew/bin'])];
   const find = (env: Record<string, string>): Program | null => engine.program ?? engine.programs.map((p) => findProgram(p, env, dirs)).find((p) => p !== null) ?? null;
-  const missing = `${label} isn't installed, or Crewline can't find it.`;
   const capabilities = (said?: Hello, listed = true): Capabilities => ({
     resume: !said || said.resume ? 'yes' : said.load ? 'replays-history' : 'no', approvals: 'interactive', systemPrompt: said?.systemPrompt ? 'append' : 'prompt-only',
-    mcp: { stdio: true, http: said ? said.http : true }, models: listed ? 'listed' : 'fixed', steer: said ? said.steering : engine.steers ?? false,
+    mcp: { stdio: true, http: said ? said.http : true }, models: listed ? 'free-text' : 'fixed', steer: said ? said.steering : engine.steers ?? false,
     usage: engine.usage ?? 'context-only', cost: engine.cost ?? 'none',
     // Edits are refused, but a command can still change files, and these engines have no wall around those.
-    readOnly: 'requested', ignoresRepoConfig: 'no',
+    readOnly: 'requested', ignoresRepoConfig: engine.ignoresRepoConfig ?? 'no',
   });
 
   return {
@@ -39,7 +38,7 @@ export function createAcpProvider(engine: AcpEngine, { stopMs }: { stopMs?: numb
     async probe(env: Record<string, string>, launch: Launcher): Promise<Probe> {
       const none = { capabilities: capabilities(), models: [] as EngineModel[] }, fix = engine.setup.install ? { fix: engine.setup.install } : {};
       const program = find(env);
-      if (!program) return { ...none, installed: false, auth: 'unknown', problems: [{ code: 'not-installed', message: missing, ...fix }] };
+      if (!program) return { ...none, installed: false, auth: 'unknown', problems: [{ code: 'not-installed', message: notInstalled(label), ...fix }] };
       // An empty folder, so that nothing lying around is read as if it were a project.
       const cwd = await mkdtemp(join(tmpdir(), 'crewline-look-'));
       const problems: Probe['problems'] = [];
@@ -67,9 +66,9 @@ export function createAcpProvider(engine: AcpEngine, { stopMs }: { stopMs?: numb
         await client?.wire.close(500);
         await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
       }
-      const versionOk = version && engine.tested ? versionIn(version, engine.tested.from, engine.tested.before) : undefined;
-      if (versionOk === false) problems.push({ code: 'version', message: `Crewline was made for ${label} ${engine.tested!.from} and later. You have ${version}.`, ...fix });
-      if (auth === 'signed-out') problems.push({ code: 'signed-out', message: `${label} is signed out.`, ...(engine.setup.signIn ? { fix: engine.setup.signIn } : {}) });
+      const odd = version && engine.tested ? versionProblem(label, version, engine.tested, engine.setup.install) : undefined, versionOk = odd && !odd.length;
+      problems.push(...odd ?? []);
+      if (auth === 'signed-out') problems.push({ code: 'signed-out', message: `${label} is signed out. Sign in ${engine.setup.signIn ? 'with this command ' : ''}on the computer where Crewline runs, then check again.`, ...(engine.setup.signIn ? { fix: engine.setup.signIn } : {}) });
       const known = new Map(prepared.models?.map((m) => [m.id, m]));
       const all = [...models.map((m) => ({ ...m, ...known.get(m.id), label: m.label })), ...[...known.values()].filter((m) => !models.some((x) => x.id === m.id))];
       return { installed: true, ...(version ? { version } : {}), ...(versionOk === undefined ? {} : { versionOk }), auth: auth === 'unknown' ? prepared.auth ?? auth : auth, capabilities: capabilities(hello, all.length > 0), models: all, problems: [...problems, ...(prepared.problems ?? [])] };
@@ -78,7 +77,7 @@ export function createAcpProvider(engine: AcpEngine, { stopMs }: { stopMs?: numb
     async open(spec: SessionSpec, host: Host, signal: AbortSignal): Promise<AgentSession> {
       signal.throwIfAborted();
       const program = find(spec.env);
-      if (!program) throw new EngineError('unknown', missing);
+      if (!program) throw new EngineError('unknown', notInstalled(label, engine.setup.install));
       if (spec.resume && spec.resume.engine !== engine.id) throw new EngineError('protocol', `${label} can't carry on a conversation that another engine started.`);
       const servers = [...new Set(spec.mcpServers.map((s) => s.name))];
       const { env } = await engine.prepare?.({ env: spec.env, access: spec.access, servers, model: spec.model }) ?? { env: {} };
@@ -131,9 +130,10 @@ async function carryOn(client: AcpClient, hello: Hello, session: AcpSession, opt
 async function choose(client: AcpClient, session: AcpSession, options: Options, spec: SessionSpec, label: string): Promise<void> {
   const id = session.ref.nativeId;
   await options.askFirst(client, id, START_MS);
-  if (spec.model && !(await options.setModel(client, id, spec.model, START_MS))) {
+  const refused = spec.model ? await options.setModel(client, id, spec.model, START_MS) : null;
+  if (refused !== null) {
     // Doing the work with another model than the one that was picked could cost a lot more, so it stops here.
-    session.blocked = { outcome: failed('model', label, `${spec.model} isn't one of its models.`) };
+    session.blocked = { outcome: failed('model', label, refused) };
     return;
   }
   if (spec.effort && !(await options.setEffort(client, id, spec.effort, START_MS))) session.notice('no-effort', `This model has no effort level "${spec.effort}", so it uses its own.`);

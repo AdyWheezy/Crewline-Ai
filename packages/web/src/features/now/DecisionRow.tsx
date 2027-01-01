@@ -1,5 +1,5 @@
 import { memo, useState } from 'react';
-import { useLocation } from 'wouter';
+import { useLocation, useSearch } from 'wouter';
 import { cx } from '../../lib/cx.ts';
 import { to } from '../../routes.ts';
 import { act } from '../../state/act.ts';
@@ -27,11 +27,14 @@ export const DecisionRow = memo(function DecisionRow({ id, selected, named, asid
   const line = useApp((s) => (d ? decisionLine(s.data, d) : ''));
   const project = useApp((s) => (named && d ? s.data.project[d.projectId]?.name : undefined));
   const [open, setOpen] = useState(false), [, go] = useLocation(), can = useCan('member');
+  const search = useSearch();
   if (!d) return null;
   const strokes = job ? strokesOf(job, tasks, asking) : [], simple = isSimple(d), settled = d.status !== 'open';
-  const href = jobId ? to.job(jobId) : undefined;
+  const several = tasks.filter((t) => t.phase !== 'dropped').length > 1, href = jobId ? to.job(jobId, null, several && d.taskId ? { task: d.taskId } : {}) : undefined;
+  // Two rows of one job can both wait. Only the one that is being read is marked.
+  const asked = new URLSearchParams(search).get('task'), here = !!jobId && selected === jobId && (!asked || !d.taskId || asked === d.taskId);
   return (
-    <Row id={id} href={href} onOpen={href ? undefined : () => setOpen(!open)} selected={!!jobId && selected === jobId} title={<>{job?.title ?? line}<Where name={project} /></>}
+    <Row id={id} href={href} onOpen={href ? undefined : () => setOpen(!open)} selected={here} title={<>{job?.title ?? line}<Where name={project} /></>}
       line={settled ? answered(d.answer?.option, d.options) : job ? line : d.detail}
       lead={<RowStrand strokes={strokes} />} foot={strokes.length ? <RowStrand strokes={strokes} fill /> : undefined}
       aside={settled ? null : <>

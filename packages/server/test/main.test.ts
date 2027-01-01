@@ -67,7 +67,7 @@ test('one server for each folder, and the demo never touches real work', () => {
 });
 
 test('the demo starts, lets one person in per link, and survives being killed', async () => {
-  const data = folder(), args = ['demo', '--no-open', '--speed', '1000', '--data', data];
+  const data = folder(), args = ['demo', '--no-open', '--port', '0', '--speed', '1000', '--data', data];
   const { out, child } = await crewline(args, /Ctrl\+C/);
   const { url, status, me, cookie } = await enter(out);
   assert.equal(status, 200);
@@ -96,6 +96,11 @@ test('the demo starts, lets one person in per link, and survives being killed', 
   const back = await crewline(args, /Ctrl\+C/);
   const second = await enter(back.out);
   assert.equal((await fetch(`${second.url}/api/me`, { headers: { cookie } })).status, 200, 'people stay signed in over a restart');
+});
+
+test('several that start at the same moment each find a port', async () => {
+  const all = await Promise.all([1, 2, 3].map(() => crewline(['demo', '--no-open', '--data', folder()], /Ctrl\+C/)));
+  assert.deepEqual(all.map((c) => /Running at \S+:(\d+)/.exec(c.out)?.[1] !== undefined), [true, true, true], all.map((c) => c.out).join('\n'));
 });
 
 test('it starts and stops cleanly, and tells open tabs', async () => {

@@ -1,9 +1,10 @@
 import type { Candidate } from '@crewline/protocol';
 import { useMemo } from 'react';
 import { count } from '../../../lib/time.ts';
-import { useAsk } from '../../../state/hooks.ts';
+import { useApp, useAsk } from '../../../state/hooks.ts';
 import { Section } from '../../../ui/Page.tsx';
 import { Problem, Skeleton } from '../../../ui/Quiet.tsx';
+import { sentence } from '../changes/FilePane.tsx';
 import { parsePatch, shorten } from '../changes/patch.ts';
 import { Size } from '../changes/Size.tsx';
 import { PlainDiff } from '../changes/PlainDiff.tsx';
@@ -26,11 +27,11 @@ export function StartHere({ candidate: c }: { candidate: Candidate }) {
   );
 }
 function Pick({ path, why, patch, waiting }: { path: string; why: string; patch: string | null | undefined; waiting: boolean }) {
-  const { go } = useView(), part = useMemo(() => (patch ? shorten(parsePatch(patch), LINES) : null), [patch]);
+  const { go, focus } = useView(), by = useApp((s) => s.data.agent[focus.task?.builderId ?? '']?.name), part = useMemo(() => (patch ? shorten(parsePatch(patch), LINES) : null), [patch]);
   return (
     <figure className="overflow-hidden rounded-control border">
       <figcaption className="flex flex-wrap items-baseline gap-x-3 border-b bg-sunk px-3 py-1.5">
-        <button type="button" onClick={() => go('changes', { file: path })} className="text-left font-mono text-code hover:underline pointer-coarse:py-1.5">{path}</button><span className="text-small text-ink-3">{why}</span>
+        <button type="button" onClick={() => go('changes', { file: path })} className="text-left font-mono text-code hover:underline pointer-coarse:py-1.5">{path}</button>{why && <span className="text-small text-ink-2"><span className="font-mid text-ink">{by ?? 'The agent'}</span> says: {sentence(why)}</span>}
       </figcaption>
       {part ? <PlainDiff parts={part.parts} /> : waiting ? <div className="px-3"><Skeleton lines={3} label="Loading the change" /></div> : <p className="px-3 py-2 text-small text-ink-3">This one is too large, or isn't text.</p>}
       {part && part.more > 0 && <button type="button" onClick={() => go('changes', { file: path })} className="block w-full border-t px-3 py-1.5 text-left text-small text-ink-2 hover:bg-sunk hover:text-ink pointer-coarse:min-h-11">{count(part.more, 'more line')}</button>}

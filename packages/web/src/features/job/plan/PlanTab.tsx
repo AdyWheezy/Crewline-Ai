@@ -1,6 +1,6 @@
-import { face, type Criterion, type Project, type Risk } from '@crewline/protocol';
+import { face, type Criterion, type Project, type Risk, type Task as RealTask } from '@crewline/protocol';
 import { IconPlus, IconX } from '@tabler/icons-react';
-import { useApp } from '../../../state/hooks.ts';
+import { useApp, useTold } from '../../../state/hooks.ts';
 import { Button } from '../../../ui/Button.tsx';
 import { IconButton } from '../../../ui/IconButton.tsx';
 import { Menu, MenuItem } from '../../../ui/Menu.tsx';
@@ -12,6 +12,7 @@ import { cx } from '../../../lib/cx.ts';
 import { list } from '../../../lib/format.ts';
 import { Grow } from '../../../ui/TextField.tsx';
 import { MARK } from '../TaskLine.tsx';
+import { useEvidence } from '../review/evidence.ts';
 import { useView } from '../view.ts';
 import { taskState } from '../words.ts';
 import { addTask, editTask, mayWaitFor, newLine, removeTask, setPlanDraft, usePlanDraft, type DraftTask, type PlanDraft } from './draft.ts';
@@ -50,6 +51,9 @@ const Words = ({ title, items }: { title: string; items: string[] }) => items.le
 
 function Task({ t, i, draft, set, several, project }: { t: DraftTask; i: number; draft: PlanDraft; set: ((d: PlanDraft) => void) | null; several: boolean; project: Project | undefined }) {
   const edit = (patch: Partial<DraftTask>): void => set?.(editTask(draft, t.key, patch)), name = (key: string): string => { const n = draft.tasks.findIndex((x) => x.key === key); return draft.tasks[n]?.title || `task ${n + 1}`; };
+  const { focus } = useView(), real = set ? undefined : focus.tasks.find((x) => x.title === t.title) ?? focus.tasks[i];
+  // Only what is settled is ticked. While a task is still being worked on, its results belong to work that may be replaced.
+  const work = useApp((s) => (real && ['approving', 'landing', 'done'].includes(real.phase) && real.candidateId ? s.data.candidate[real.candidateId] ?? null : null)), rows = useEvidence(work);
   const free = mayWaitFor(draft, t.key).filter((x) => !t.dependsOn.includes(x.key));
   return (
     <li className={cx('group/task flex gap-3', several && 'border-t py-3')}>
@@ -61,10 +65,10 @@ function Task({ t, i, draft, set, several, project }: { t: DraftTask; i: number;
             {set && <IconButton size="sm" label={`Take out task ${i + 1}`} onClick={() => set(removeTask(draft, t.key))} className={cx('mt-0.5', ONDEMAND)}><IconX size={14} /></IconButton>}
           </div>
         )}
-        {!set && <Going title={t.title} i={i} />}
+        {real && focus.tasks.length > 1 && <Going task={real} />}
         {(several || t.goal !== draft.goal) && (set ? <Grow aria-label={`What task ${i + 1} is about`} placeholder="What it is about" value={t.goal} maxLength={4000} maxRows={14} onChange={(e) => edit({ goal: e.target.value })} className={cx(WORDS, 'w-[calc(100%+--spacing(4))]! text-ink-2')} /> : t.goal !== t.title && <p className="max-w-[72ch] whitespace-pre-line text-ink-2">{t.goal}</p>)}
         <ul aria-label="How we will know it works" className={several ? 'mt-1.5' : undefined}>
-          {t.acceptance.map((c) => <Line key={c.id} c={c} project={project} onChange={set && ((next) => edit({ acceptance: t.acceptance.map((x) => (x.id === c.id ? next : x)) }))} onDrop={set && t.acceptance.length > 1 ? () => edit({ acceptance: t.acceptance.filter((x) => x.id !== c.id) }) : null} />)}
+          {t.acceptance.map((c) => <Line key={c.id} c={c} shown={rows.find((r) => r.criterion.id === c.id || r.criterion.text === c.text)?.state === 'shown'} project={project} onChange={set && ((next) => edit({ acceptance: t.acceptance.map((x) => (x.id === c.id ? next : x)) }))} onDrop={set && t.acceptance.length > 1 ? () => edit({ acceptance: t.acceptance.filter((x) => x.id !== c.id) }) : null} />)}
         </ul>
         <div className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-1 text-small text-ink-3">
           {several && (set ? <>
@@ -82,11 +86,11 @@ function Task({ t, i, draft, set, several, project }: { t: DraftTask; i: number;
 
 const proofs = (project: Project | undefined): { value: Criterion['proof']; label: string }[] => [{ value: 'test', label: 'A test shows it' }, ...(project?.checks ?? []).filter((c) => c.approvedBy).map((c) => ({ value: `check:${c.id}` as const, label: `“${c.name}” shows it` })), { value: 'person', label: 'You look at it' }];
 /** One thing that has to be true at the end, and what will show it. */
-function Line({ c, project, onChange, onDrop }: { c: Criterion; project: Project | undefined; onChange: ((c: Criterion) => void) | null; onDrop: (() => void) | null }) {
+function Line({ c, shown, project, onChange, onDrop }: { c: Criterion; shown: boolean; project: Project | undefined; onChange: ((c: Criterion) => void) | null; onDrop: (() => void) | null }) {
   const ways = proofs(project), way = ways.find((w) => w.value === c.proof);
   return (
     <li className="flex items-start gap-x-2 @max-[560px]:flex-wrap">
-      <span aria-hidden className={cx('mt-3 h-px w-2.5 shrink-0 bg-line-strong')} />
+      <span className="flex h-6 w-3 shrink-0 items-center">{shown ? <><StateMark mark="pass" /><span className="sr-only">Shown to work: </span></> : <span aria-hidden className="h-px w-2.5 bg-line-strong" />}</span>
       {onChange ? <Grow aria-label="It works when" placeholder="It works when…" value={c.text} maxLength={500} onChange={(e) => onChange({ ...c, text: e.target.value.replace(/\n/g, ' ') })} className={cx(WORDS, 'mx-0! min-w-0 flex-1 py-0.5! px-1.5! @max-[560px]:basis-[calc(100%-2rem)]')} /> : <span className="min-w-0 flex-1 py-0.5">{c.text}</span>}
       {onChange ? <span className="flex shrink-0 items-center @max-[560px]:ml-3">
         <Select small quiet label="What shows it" value={c.proof} onChange={(proof) => onChange({ ...c, proof })} choices={way ? ways : [...ways, { value: c.proof, label: 'A check that is gone' }]} className="text-ink-3" />
@@ -97,8 +101,7 @@ function Line({ c, project, onChange, onDrop }: { c: Criterion; project: Project
 }
 
 /** How a task of the plan is doing, once it exists. */
-function Going({ title, i }: { title: string; i: number }) {
-  const { focus, go } = useView(), task = focus.tasks.find((t) => t.title === title) ?? focus.tasks[i], line = useApp((s) => (task && s.data.task[task.id] ? taskState(s.data.task[task.id]!, Date.now()) : ''));
-  if (!task || focus.tasks.length < 2) return null;
-  return <button type="button" onClick={() => go(task.candidateId ? 'review' : 'work', { task: task.id })} className="mb-0.5 flex items-center gap-1.5 text-left text-small text-ink-2 hover:text-ink hover:underline pointer-coarse:min-h-11"><StateMark mark={MARK[face(task)]} />{line}</button>;
+function Going({ task }: { task: RealTask }) {
+  const { go } = useView(), line = useTold((_, now) => taskState(task, now)), you = face(task) === 'needs_you';
+  return <button type="button" onClick={() => go(task.candidateId ? 'review' : 'work', { task: task.id })} className="group/go mb-0.5 flex items-center gap-1.5 text-left text-small text-ink-2 hover:text-ink pointer-coarse:min-h-11"><StateMark mark={MARK[face(task)]} /><span className={you ? 'font-mid text-ink' : undefined}>{line}</span><span aria-hidden={!you} className={cx('text-link underline underline-offset-2', !you && 'pointer-fine:not-group-hover/go:not-group-focus-visible/go:invisible')}>{you ? 'Look at it' : task.candidateId ? 'See the review' : 'See the work'}</span></button>;
 }

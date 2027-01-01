@@ -44,7 +44,7 @@ export interface GitService {
    * Call it again for the same attempt to keep the work and hand the agent a newer version of the project's branch (`from`), under that
    * branch's own name, so it can merge or rebase onto it. `submit` then compares with the newest version the work contains.
    */
-  createWorktree(project: Project, opts: { attemptId: string; branch: string; from: string }): Promise<Worktree>;
+  createWorktree(project: Project, opts: { attemptId: string; branch: string; from: string; /** What the work is compared with, when that isn't where it starts. */ base?: string }): Promise<Worktree>;
   /** A throwaway checkout of one exact commit, with no link back. For checks and reviews. */
   checkout(project: Project, sha: string, label: string): Promise<{ path: string; dispose(): Promise<void> }>;
   /** Saves the working folder, untracked files included, without touching the agent's own index or branch. Null when nothing changed. */
@@ -60,7 +60,7 @@ export interface GitService {
   /** Pushes a task branch for a pull request. Never the default branch. */
   pushBranch(project: Project, sha: string, branch: string): Promise<Pushed>;
   contains(project: Project, branch: string, sha: string): Promise<boolean>;
-  revertCommit(project: Project, landedSha: string, message: string): Promise<Combined>;
+  revertCommit(project: Project, landedSha: string, message: string, onto?: string): Promise<Combined>;
   removeWorktree(project: Project, path: string): Promise<void>;
   /** Deletes branches and worktrees that ended more than `days` ago. */
   prune(project: Project, days: number): Promise<number>;
@@ -122,7 +122,7 @@ export interface Supervisor {
   /** Passes a person's words to whoever is working on it. */
   say(jobId: string, taskId: string | null, messageId: string): Promise<void>;
   /** Handles one call from an agent, through the run's own token. */
-  agentCall(runId: string, epoch: number, tool: string, input: unknown): Promise<{ text: string; isError?: boolean; endTurn?: boolean }>;
+  agentCall(runId: string, epoch: number, tool: string, input: unknown): Promise<{ text: string; isError?: boolean; endTurn?: boolean; images?: { mime: string; data: string }[] }>;
 }
 
 /** Hands out and checks the per-run tokens for the agent tools, and says how to reach them. */

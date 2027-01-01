@@ -42,9 +42,11 @@ export function decisionLine(s: State, d: Decision): string {
   const task = d.taskId ? s.task[d.taskId] : undefined, single = !d.jobId || tasksOf(s, d.jobId).filter((t) => t.phase !== 'dropped').length < 2;
   if (d.kind === 'land') {
     const flag = d.candidateId ? s.candidate[d.candidateId]?.flags[0] : undefined;
-    return `${single ? 'Ready to merge' : 'One task is ready to merge'}${flag ? `. ${FLAG_TEXT[flag]}` : ''}`;
+    return `${single || !task ? 'Ready to merge' : `“${firstLine(task.title, 80)}” is ready to merge`}${flag ? `. ${FLAG_TEXT[flag]}` : ''}`;
   }
-  if (['stuck', 'environment', 'budget'].includes(d.kind) && task?.hold) return `${single ? '' : 'One task needs help. '}${firstLine(task.hold.reason, 160).replace(/\.$/, '')}`;
+  if (['stuck', 'environment', 'budget'].includes(d.kind) && task?.hold) return `${single || !task ? '' : `“${firstLine(task.title, 60)}” needs help. `}${firstLine(task.hold.reason, 160).replace(/\.$/, '')}`;
+  // The job's own name is already in the row, so the plan says what is in it.
+  if (d.kind === 'plan') { const n = d.jobId ? s.job[d.jobId]?.plan?.tasks.length ?? 0 : 0; return `The plan is ready${n > 1 ? `: ${count(n, 'task')}` : ''}`; }
   return d.title || firstLine(d.detail, 140);
 }
 

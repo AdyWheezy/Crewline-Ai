@@ -70,7 +70,7 @@ test('each job has one plain sentence in every state of the samples', () => {
   assert.equal(say('job_carts').text, 'Quill is reviewing the saved cart table. 3 of 4 tasks started');
   assert.match(say('job_sdk').text, /You approved it$/);
   assert.match(say('job_docs').text, /Merged on its own: small, low risk/);
-  assert.equal(decisionLine(state, state.decision.dec_tax!), 'One task is ready to merge. Touches a protected path');
+  assert.equal(decisionLine(state, state.decision.dec_tax!), '“Round tax once, on the total” is ready to merge. Touches a protected path');
 });
 
 test('a plan or a merge is never answered from a list', () => {
@@ -93,4 +93,12 @@ test('counting updates while the list is held still', () => {
   assert.equal(changesBetween(a, a), 0);
   assert.equal(changesBetween(a, b), 2);
   assert.ok(sameLists(a, { ...a }));
+});
+
+test('two things that wait in one job can be told apart', () => {
+  const s: State = structuredClone(sample('busy', NOW).state), d = s.decision.dec_tax!, other = Object.values(s.task).find((t) => t.jobId === d.jobId && t.id !== d.taskId)!;
+  s.decision.dec_two = { ...d, id: 'dec_two', taskId: other.id };
+  assert.notEqual(decisionLine(s, d), decisionLine(s, s.decision.dec_two));
+  const plan = Object.values(s.decision).find((x) => x.kind === 'plan')!;
+  assert.match(decisionLine(s, plan), /^The plan is ready: \d tasks$/);
 });

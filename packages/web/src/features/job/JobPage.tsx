@@ -8,6 +8,7 @@ import { app } from '../../state/store.ts';
 import { useCan, useKeys, useTitle } from '../../state/ui.ts';
 import { EmptyLine, Problem, Skeleton } from '../../ui/Quiet.tsx';
 import { TabPanel, Tabs } from '../../ui/Tabs.tsx';
+import { keepFocus } from './bar/answer.ts';
 import { Bar } from './bar/Bar.tsx';
 import { Changes } from './changes/Changes.tsx';
 import { firstTab, focusOf, tabsOf } from './focus.ts';
@@ -26,7 +27,7 @@ export default function JobPage({ id, tab: asked }: JobPageProps) {
   const rows = useJobRows(id), job = useApp((s) => s.data.job[id]);
   useTitle(job?.title ?? '');
   if (!job) {
-    return <div className="px-8 py-4 max-sm:px-4">{rows.loading ? <Skeleton lines={4} label="Opening the job" /> : rows.error && rows.error.code !== 'not-found' ? <Problem onRetry={rows.again}>{rows.error.message}</Problem> : <EmptyLine>This job no longer exists.</EmptyLine>}</div>;
+    return <div className="px-8 py-4 max-sm:px-4">{rows.loading ? <Skeleton lines={4} label="Opening the job" /> : rows.error && rows.error.code !== 'not-found' && rows.error.code !== 'invalid' ? <Problem onRetry={rows.again}>{rows.error.message}</Problem> : <EmptyLine>There is no job at this address. It may have been removed.</EmptyLine>}</div>;
   }
   return <Open id={id} asked={asked} loading={rows.loading} problem={rows.error?.message ?? null} again={rows.again} />;
 }
@@ -57,9 +58,11 @@ function Open({ id, asked, loading, problem, again }: { id: string; asked?: stri
     setPicked(decisionId);
     const next = focusOf(s, id, d.taskId, Date.now());
     go(firstTab(tabsOf(s, s.job[id]!, next.tasks), s.job[id]!, { ...next, decision: d }), { task: d.taskId });
+    setTimeout(() => keepFocus(), 0);
   }, [id, go]);
-  // Whoever is reading about one task stays with it, also when it is decided and another one asks.
-  useEffect(() => setReading(tab === 'review' || tab === 'changes' ? focus.task?.id ?? null : null), [tab, focus.task?.id]);
+  // Whoever is reading about one task stays with it, also when it is decided and another one asks. There is no more work to watch on one that merged.
+  const settled = focus.task?.phase === 'done' || focus.task?.phase === 'dropped';
+  useEffect(() => setReading(tab === 'review' || tab === 'changes' || (tab === 'work' && !settled) ? focus.task?.id ?? null : null), [tab, focus.task?.id, settled]);
   // Another tab starts at its top. Work and Talk go to their end by themselves.
   useEffect(() => { if (tab !== 'work' && tab !== 'talk') scroller.current?.scrollTo(0, 0); }, [tab, focus.task?.id]);
   useKeys(Object.fromEntries(JOB_TABS.map((t, i) => [`${i + 1}`, () => (tabs.includes(t) ? go(t) : false)])));
@@ -72,6 +75,13 @@ function Open({ id, asked, loading, problem, again }: { id: string; asked?: stri
   const asksForWords = !!focus.decision?.allowText && asks !== 'land' && asks !== 'plan';
   const view = useMemo<View>(() => ({ job, project, focus, shown, tab, tabs, loading, can, scroller, go, turnTo }), [job, project, focus, shown.candidate, shown.newer, tab, tabs, loading, can, go, turnTo]);
   const items = tabs.map((t) => ({ value: t, label: LABEL[t], count: t === 'changes' ? shown.candidate?.files.length : t === 'talk' ? talked : undefined, you: (t === 'plan' && asks === 'plan') || (t === 'review' && (asks === 'land' || asks === 'dispute')) }));
+  // Messages stay above what you write and decide with, however tall that is.
+  const foot = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const root = document.documentElement.style, seen = new ResizeObserver(() => root.setProperty('--foot', `${el.offsetHeight}px`));
+    seen.observe(el);
+    return () => { seen.disconnect(); root.removeProperty('--foot'); };
+  }, []);
   // With room for it, the log scrolls by itself and everything around it stays in place.
   const framed = tab === 'work' && !phone;
 
@@ -88,8 +98,10 @@ function Open({ id, asked, loading, problem, again }: { id: string; asked?: stri
           </Tabs>
         </div>
       </div>
-      {(tab === 'talk' || (tab === 'work' && !asksForWords)) && can && <Compose key={tab === 'work' ? focus.task?.id : id} about={tab === 'work' ? focus.task : null} />}
-      <Bar />
+      <div ref={foot} className="shrink-0">
+        {(tab === 'talk' || (tab === 'work' && !asksForWords)) && can && <Compose key={tab === 'work' ? focus.task?.id : id} about={tab === 'work' ? focus.task : null} />}
+        <Bar />
+      </div>
     </ViewContext>
   );
 }

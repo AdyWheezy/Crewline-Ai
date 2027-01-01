@@ -6,6 +6,8 @@ import type { ModelServer } from './model-server.ts';
 /** The name OpenCode knows the person's own model server by. Its models are then called "local/<name>". */
 const LOCAL = 'local';
 export const ADDRESS = 'OPENAI_COMPATIBLE_BASE_URL', KEY = 'OPENAI_COMPATIBLE_API_KEY', CONFIG = 'OPENCODE_CONFIG_CONTENT';
+/** Leaves out all a repository brings with it: settings, plugins, tool servers and skills. Its AGENTS.md too, which the brief tells agents to read. */
+const ALONE = { OPENCODE_DISABLE_PROJECT_CONFIG: '1' };
 type Rule = { action: string; resource: string; effect: 'allow' | 'ask' | 'deny' };
 
 /**
@@ -22,6 +24,8 @@ export function rules(access: Access, servers: string[]): Rule[] {
     ...(access === 'read-only' ? [rule('deny', 'edit')] : []),
     // Agents ask people through Crewline's own tool, where the question also reaches somebody who isn't looking.
     rule('deny', 'question'),
+    // Tools from tool servers are otherwise called from inside a script, where nobody sees them one by one.
+    rule('deny', 'execute'),
     ...servers.map((s) => rule('allow', `${s.replace(/[^\w-]/g, '_')}_*`)),
   ];
 }
@@ -46,11 +50,11 @@ export const opencode: AcpEngine = {
   id: 'opencode', label: 'OpenCode', tier: 'supported', programs: ['opencode'], args: ['acp'],
   setup: { install: 'npm install -g @opencode/cli', signIn: 'opencode auth login', docs: 'https://opencode.ai/docs/acp' },
   /** Written against 2.7. Version 2 changed how permissions are written, so an older one would not ask first. */
-  tested: { from: '2.0.0', before: '3.0.0' }, steers: true, usage: 'per-turn', cost: 'estimated',
+  tested: { from: '2.0.0', before: '3.0.0' }, steers: true, usage: 'per-turn', cost: 'estimated', ignoresRepoConfig: 'yes',
   async prepare({ env, access, servers, model }): Promise<Prepared> {
     const address = env[ADDRESS], server = address ? await readModelServer(address, env[KEY]) : null;
     return {
-      env: { [CONFIG]: JSON.stringify(configFor({ access, servers, model, server, hasKey: Boolean(env[KEY]) })) },
+      env: { ...ALONE, [CONFIG]: JSON.stringify(configFor({ access, servers, model, server, hasKey: Boolean(env[KEY]) })) },
       ...(server ? { auth: 'local' as const, problems: server.problems, models: server.models.map((m) => ({ id: `${LOCAL}/${m.id}`, label: `${server.name}: ${m.label}`, ...(m.contextTokens ? { contextTokens: m.contextTokens } : {}) })) } : {}),
     };
   },
