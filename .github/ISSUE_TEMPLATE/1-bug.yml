@@ -1,0 +1,52 @@
+name: Something is wrong
+description: Crewline does something it shouldn't, or doesn't do something it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Found a weakness in security? Please don't describe it here. Use "Report a vulnerability" under the Security tab instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what did you expect? A picture often helps.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. Start the demo
+        2. Ask for...
+    validations:
+      required: true
+  - type: dropdown
+    id: demo
+    attributes:
+      label: Does it also happen in the demo
+      options: ["Yes", "No", "I haven't tried"]
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Where Crewline runs
+      options: [Windows, macOS, Linux, In a container]
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: What the doctor says
+      description: What `crewline doctor` prints, or `npm start -- doctor` in Crewline's folder. It can name folders on your computer, so look through it first.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What the terminal showed
+      description: Only the part around the problem. Take out keys, sign-in links and private names.
+      render: text

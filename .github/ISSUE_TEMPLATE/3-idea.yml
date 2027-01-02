@@ -1,0 +1,20 @@
+name: Idea
+description: Something Crewline should do, or do better.
+labels: [idea]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What gets in your way today
+      description: What were you trying to do? An example says more than a feature.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+  - type: dropdown
+    id: help
+    attributes:
+      label: Would you work on it
+      options: ["Yes", "With some help", "No"]

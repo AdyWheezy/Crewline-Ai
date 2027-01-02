@@ -1,0 +1,50 @@
+# sh deploy.sh does all of this for you, and asks what it needs to know. See docs/deploy.md.
+# By hand: docker compose up -d --build, then docker compose logs crewline for the link that makes you the owner.
+# Settings belong in a file called .env beside this one, so that updates never meet changes of yours.
+services:
+  crewline:
+    build:
+      context: .
+      args:
+        # The agent programs to put in, with a space between: claude codex opencode
+        ENGINES: ${ENGINES:-}
+        # Which version this is, so that it can say when there is a newer one.
+        BUILT_COMMIT: ${BUILT_COMMIT:-}
+        BUILT_BRANCH: ${BUILT_BRANCH:-}
+        BUILT_FROM: ${BUILT_FROM:-}
+    image: crewline
+    restart: unless-stopped
+    ports:
+      # Only this computer. Others come in through the https service below, or a proxy of your own.
+      - "127.0.0.1:${CREWLINE_PORT:-4747}:4747"
+    environment:
+      # The address people open, such as https://crewline.example.com
+      CREWLINE_ORIGINS: ${CREWLINE_ORIGINS:-}
+      # solo, or team for several people
+      CREWLINE_EDITION: ${CREWLINE_EDITION:-solo}
+      # true when everybody comes through a proxy
+      CREWLINE_TRUST_PROXY: ${CREWLINE_TRUST_PROXY:-false}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - data:/data
+    stop_grace_period: 30s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Never mount the Docker socket here: an agent could use it to take over the whole computer.
+
+  # Gets a certificate for CREWLINE_DOMAIN by itself and renews it. Only runs with COMPOSE_PROFILES=https.
+  https:
+    profiles: [https]
+    image: caddy:2
+    restart: unless-stopped
+    command: ["caddy", "reverse-proxy", "--from", "${CREWLINE_DOMAIN:-localhost}", "--to", "crewline:4747"]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - certificates:/data
+    depends_on: [crewline]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+
+volumes:
+  data:
+  certificates:

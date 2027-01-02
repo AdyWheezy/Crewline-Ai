@@ -1,0 +1,11 @@
+{
+  "name": "todo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A small todo list with no dependencies",
+  "scripts": {
+    "start": "node serve.js",
+    "test": "node --test"
+  }
+}

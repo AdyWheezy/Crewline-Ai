@@ -1,7 +1,19 @@
-node_modules
-data
-.git
-.env
-.claude
-test
-*.md
+# Only what the build reads. Everything else stays out, secrets first.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!README.md
+!LICENSE
+!scripts
+!packages
+**/node_modules
+**/dist
+**/test
+packages/crewline/README.md
+packages/crewline/LICENSE
+packages/crewline/THIRD-PARTY.md
+!packages/adapters/demo-project/**/test
+**/.env*
+**/*.log
+**/*.tgz

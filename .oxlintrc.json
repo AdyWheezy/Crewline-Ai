@@ -1,0 +1,43 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["**/dist/**", "packages/crewline/.dist-*/**", "playwright-report/**", "test-results/**", "data/**"],
+  "categories": { "correctness": "error" },
+  "rules": {
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_", "destructuredArrayIgnorePattern": "^_", "caughtErrors": "none" }]
+  },
+  "overrides": [
+    {
+      "files": ["packages/protocol/src/**"],
+      "rules": { "no-restricted-imports": ["error", { "patterns": [{ "group": ["node:*", "@crewline/*"], "message": "The protocol has no input or output, and depends on no other package." }] }] }
+    },
+    {
+      "files": ["packages/adapters/src/**", "packages/adapters/demo-project/*.ts"],
+      "rules": { "no-restricted-imports": ["error", { "patterns": [{ "group": ["@crewline/server*", "@crewline/web*"], "message": "Adapters only know the protocol." }] }] }
+    },
+    {
+      "files": ["packages/server/src/**"],
+      "rules": { "no-restricted-imports": ["error", { "patterns": [{ "group": ["@crewline/web*"], "message": "The server never needs the interface." }] }] }
+    },
+    {
+      "files": ["packages/web/src/**/*.tsx", "packages/web/src/state/**"],
+      "plugins": ["react"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "off", "react/immutability": "off", "react/incompatible-library": "off", "react/preserve-manual-memoization": "off",
+        "react/purity": "off", "react/refs": "off", "react/set-state-in-effect": "off"
+      }
+    },
+    {
+      "files": ["packages/web/src/**"],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "paths": [
+            { "name": "@crewline/protocol/commands", "allowTypeImports": true, "message": "Only its types: the values bring the validation library into the browser." },
+            { "name": "@crewline/protocol/agent-tools", "allowTypeImports": true, "message": "Only its types: the values bring the validation library into the browser." }
+          ],
+          "patterns": [{ "group": ["node:*", "@crewline/server*", "@crewline/adapters*"], "message": "This runs in a browser." }]
+        }]
+      }
+    }
+  ]
+}

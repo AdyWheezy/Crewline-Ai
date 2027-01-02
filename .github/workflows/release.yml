@@ -1,0 +1,109 @@
+# Publishes to npm and to the GitHub container registry when a version tag is pushed. It does nothing until the owner has set it up:
+#   1. On npmjs.com, under the package's settings, name this repository, release.yml and the environment "release" as its trusted publisher.
+#      No npm token is kept anywhere. npm only offers this once a package exists, so the very first version is published by hand.
+#   2. Under Settings, Environments, make "release" and add yourself as a required reviewer. Every release then waits for your approval.
+#   3. Under Settings, Variables, add RELEASES with the value on.
+# Then: node scripts/version.mjs 2.0.1, commit, and push the tag v2.0.1.
+name: Release
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: vars.RELEASES == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      channel: ${{ steps.version.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      # No cache here: what gets published should not depend on what an earlier run left behind.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "26", package-manager-cache: false }
+      - id: version
+        name: The tag and the version have to agree
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "The tag is $GITHUB_REF_NAME, but package.json says $version."; exit 1; }
+          case "$version" in *-*) channel=next ;; *) channel=latest ;; esac
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - run: test -f README.md
+      - run: npm ci
+      - run: npm run check
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run e2e
+      # npm only vouches for a package that names the repository it was built in.
+      - run: npm pkg set repository.type=git "repository.url=git+https://github.com/$GITHUB_REPOSITORY.git" repository.directory=packages/crewline
+        working-directory: packages/crewline
+      - run: mkdir packed && npm pack ./packages/crewline --pack-destination packed
+      - run: npm run try-package -- packed/*.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: package, path: packed/*.tgz, if-no-files-found: error }
+
+  npm:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "26", registry-url: "https://registry.npmjs.org", package-manager-cache: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: package, path: packed }
+      - run: npm publish ./packed/*.tgz --access public --provenance --tag "$CHANNEL"
+        env: { CHANNEL: "${{ needs.build.outputs.channel }}" }
+
+  image:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ github.token }}" }
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/crewline
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+
+  notes:
+    needs: [build, npm, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: package, path: packed }
+      # A draft, so a person reads the notes before anyone else does.
+      - run: gh release create "$GITHUB_REF_NAME" packed/*.tgz --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes $([ "$CHANNEL" = next ] && echo --prerelease)
+        env: { GH_TOKEN: "${{ github.token }}", CHANNEL: "${{ needs.build.outputs.channel }}" }
