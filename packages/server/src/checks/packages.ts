@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
-import { copyFile, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { dirname, join, normalize } from 'node:path';
+import { chmod, copyFile, mkdir, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { dirname, join, normalize, sep } from 'node:path';
 import { findProgram } from '../launch/program.ts';
 import { copyFolder, fullPathLinks, makeLink, moveFolder, type Link } from './copy.ts';
 
@@ -16,7 +16,8 @@ import { copyFolder, fullPathLinks, makeLink, moveFolder, type Link } from './co
  *
  * A check gets a copy, never the original, and never links to it. One more copy is made in the background, so usually it only has to be moved into place.
  */
-export interface Recipe { key: string; files: string[]; dirs: string[] }
+/** `bins` are the commands that the project's own packages offer. */
+export interface Recipe { key: string; files: string[]; dirs: string[]; bins: string[] }
 
 const PLAIN_CI = /^npm (?:ci|clean-install)(?: --(?:no-audit|no-fund|ignore-scripts|prefer-offline|no-progress|omit=(?:dev|optional|peer)|include=(?:dev|optional|peer)|legacy-peer-deps))*$/;
 const RUN_BY_INSTALL = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
@@ -37,7 +38,7 @@ export async function recipeFor(checkout: string, command: string, env: Record<s
     if (entries.some(([, p]) => !p.link && p.resolved?.startsWith('file:'))) return null;
     const dirs = entries.map(([path]) => path).filter((path) => !/(?:^|\/)node_modules\//.test(path)).sort();
     if (!dirs.every((d) => d === '' || inside(d))) return null;
-    const files = ['package-lock.json'];
+    const files = ['package-lock.json'], bins: string[] = [];
     if (existsSync(join(checkout, '.npmrc'))) {
       if (!(await readFile(join(checkout, '.npmrc'), 'utf8')).split(/\r?\n/).every((l) => SAFE_NPMRC.test(l))) return null;
       files.push('.npmrc');
@@ -49,12 +50,12 @@ export async function recipeFor(checkout: string, command: string, env: Record<s
       for (const bin of typeof p.bin === 'string' ? [p.bin] : Object.values(p.bin ?? {})) {
         const path = join(dir, bin);
         if (!inside(path)) return null;
-        if (existsSync(join(checkout, path))) files.push(path);
+        if (existsSync(join(checkout, path))) { files.push(path); bins.push(path); }
       }
     }
     const hash = createHash('sha256').update(JSON.stringify(['v1', command.trim().replace(/\s+/g, ' '), process.platform, process.arch, tool('node', env), tool('npm', env)]));
     for (const file of files) { const data = await readFile(join(checkout, file)); hash.update(`${file}\0${data.length}\0`).update(data); }
-    return { key: hash.digest('hex').slice(0, 40), files, dirs };
+    return { key: hash.digest('hex').slice(0, 40), files, dirs, bins };
   } catch { return null; }
 }
 /** Another version of Node can need other builds of the same packages. */
@@ -70,6 +71,17 @@ function orStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T | 'stopp
     signal.addEventListener('abort', stop, { once: true });
     work.then(done, fail).finally(() => signal.removeEventListener('abort', stop));
   });
+}
+
+/** An install marks the project's own commands as programs. They are in the checkout and not among the packages, so that has to be done again here. */
+async function makeRunnable(checkout: string, bins: string[]): Promise<void> {
+  if (process.platform === 'win32' || !bins.length) return;
+  const root = await realpath(checkout);
+  for (const bin of bins) {
+    // A link in the repository could lead out of it, and nothing there is ours to change.
+    const file = await realpath(join(checkout, bin)), { mode } = await stat(file);
+    if (file.startsWith(root + sep) && (mode & 0o111) !== 0o111) await chmod(file, (mode & 0o777) | 0o111);
+  }
 }
 
 interface Kept { modules: string[]; links: Link[] }
@@ -113,6 +125,7 @@ export class PackageCache {
         if (spare) await moveFolder(join(spare, dir, 'node_modules'), to); else await copyFolder(join(home, 'master', dir, 'node_modules'), to);
       }
       for (const link of kept.links) await makeLink(checkout, link);
+      await makeRunnable(checkout, recipe.bins);
       if (spare) await rm(spare, { recursive: true, force: true }).catch(() => {});
       const now = new Date();
       await utimes(join(home, 'kept.json'), now, now).catch(() => {});

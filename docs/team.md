@@ -4,7 +4,7 @@ One Crewline can serve several people. They share its projects, crew and engines
 
 Read [Security](security.md) first. Agents run commands on this server, so use a computer that holds nothing else of value.
 
-Team mode, invites, backup and restore have been tried on Windows 11. The container and the proxy examples have not run on a real server yet, and neither has any of this on Linux. If you run it there, please tell us how it went.
+Team mode, invites, backup and restore have been tried on Windows 11. The container starts, updates and restores a backup on Linux in our automatic tests. HTTPS and the proxy examples have not been tried on a real server yet. If you run it there, please tell us how it went.
 
 ## Start it
 

@@ -25,6 +25,6 @@ Crewline was written again from the beginning. It starts empty, beside version 1
 ### Known limits
 
 - Claude has done one small job with a real account. Codex and OpenCode have only been tested against stand-ins.
-- It has only been run on Windows 11, not on Linux or macOS.
-- It is not on npm, and the container and `deploy.sh` have not run on a real server yet.
+- It has only been used on Windows 11. On Linux it has run in automatic tests.
+- It is not on npm, and `deploy.sh` has run on Linux only in automatic tests, without HTTPS.
 - Nothing can be brought over from version 1.

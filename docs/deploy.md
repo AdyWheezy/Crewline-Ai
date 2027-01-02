@@ -8,7 +8,7 @@ Choose the one that fits. All three update from GitHub, and all three go back by
 | [A server with Docker](#a-server-with-docker) | A team, or work that goes on while your computer is off. **Start here for a server** | Docker, and a domain if others should reach it |
 | [A server without Docker](#a-server-without-docker) | Linux servers where you don't want Docker | Node, Git and systemd |
 
-**What has been tried.** The first has been used on Windows 11, and its updates have been rehearsed there, with a good version and a broken one. The other two have not run on a real server yet: the script was tested with a stand-in for Docker. If you use them, please tell us how it went.
+**What has been tried.** The first has been used on Windows 11, and its updates have been rehearsed there, with a good version and a broken one. The Docker one is tried on Linux with every change to Crewline: setting it up, an update that works, one that doesn't start, and putting a backup back. That is without a domain, so HTTPS has not been tried. The one without Docker has not been tried at all. If you use either, please tell us how it went.
 
 Crewline starts programs that write and run code. Before you put it on a server, read [Security](security.md), and use a server that holds nothing else of value.
 

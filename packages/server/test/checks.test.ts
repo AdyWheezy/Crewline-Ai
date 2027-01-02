@@ -40,6 +40,13 @@ const run = async (command: string, o: { timeoutSec?: number; setup?: Project['s
 };
 const setup = (command: string, more: Partial<NonNullable<Project['setup']>> = {}): Project['setup'] => ({ command, approvedBy: 'mem_1', timeoutSec: 60, ...more });
 
+/** The system can still list a program for a moment after it was ended, until somebody takes note of it. */
+async function gone(file: string): Promise<void> {
+  const pid = Number(readFileSync(file, 'utf8')), end = Date.now() + 2000;
+  while (alive(pid) && Date.now() < end) await new Promise((done) => setTimeout(done, 10));
+  assert.equal(alive(pid), false, file);
+}
+
 test('a command passes or fails by its exit code, in the checkout', async () => {
   const good = await run('cat hello.txt && echo " there"');
   assert.deepEqual([good.status, good.exitCode, good.tail], ['pass', 0, 'hi there']);
@@ -79,14 +86,14 @@ test('a check that takes too long is ended, with everything it started', async (
   assert.equal(r.status, 'timeout');
   assert.match(r.tail, /longer than 1 second,/);
   assert.ok(r.ms >= 900 && r.ms < 25_000, `${r.ms} ms`);
-  assert.equal(alive(Number(readFileSync(file, 'utf8'))), false);
+  await gone(file);
 });
 
 test('what a check starts in the background does not outlive it', async () => {
   const file = join(root, 'left').replaceAll('\\', '/'), stay = (name: string) => `node -e "require('fs').writeFileSync('${file}${name}',String(process.pid));setInterval(()=>{},1e3)"`;
   const r = await run(`${stay('1')} & (${stay('2')} > /dev/null 2>&1 &) ; while [ ! -s '${file}1' ] || [ ! -s '${file}2' ]; do sleep 0.1; done; echo done`);
   assert.deepEqual([r.status, r.tail], ['pass', 'done']);
-  for (const name of ['1', '2']) assert.equal(alive(Number(readFileSync(file + name, 'utf8'))), false, name);
+  for (const name of ['1', '2']) await gone(file + name);
 });
 
 test('a stopped check ends at once and is nobody\'s failure', async () => {

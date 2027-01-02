@@ -106,7 +106,7 @@ cd crewline
 sh deploy.sh
 ```
 
-It asks for the domain and the engines you want, sets up HTTPS, and prints the link that makes you the owner. It has been tested with a stand-in for Docker, but not on a real server yet. [Deploying](docs/deploy.md) goes through every step, also for a server without Docker.
+It asks for the domain and the engines you want, sets up HTTPS, and prints the link that makes you the owner. Every change to Crewline tries it with real Docker on Linux, but without a domain. HTTPS has not been tried on a real server yet. [Deploying](docs/deploy.md) goes through every step, also for a server without Docker.
 
 ## Keep it up to date
 
