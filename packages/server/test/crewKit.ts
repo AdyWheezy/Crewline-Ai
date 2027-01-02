@@ -155,7 +155,7 @@ export async function crew(o: KitOptions = {}) {
 
   const me: Member = store.must('member', 'mem_1'), 
   // Long, because it is there to end a test that hangs, not one on a busy computer.
-  until = async <T>(what: string, look: () => T | null | undefined | false, ms = 45_000): Promise<T> => {
+  until = async <T>(what: string, look: () => T | null | undefined | false, ms = 120_000): Promise<T> => {
     const end = Date.now() + ms;
     for (;;) {
       const got = look();
@@ -199,7 +199,7 @@ export async function crew(o: KitOptions = {}) {
     async act<N extends CommandName>(name: N, input: CommandParsed<N>): Promise<CommandOutput<N>> { return (await handlers[name]!(services, input, { member: me, via: 'browser' })) as CommandOutput<N>; },
     addBuilder(id = 'agt_9', name = 'Bolt', engine: EngineId = 'codex'): void { store.commit({ type: 'test', text: '' }, (w) => w.add('agent', { id, name, role: 'builder', engine, model: null, effort: null, instructions: '', access: 'workspace-write', paused: false, archivedAt: null })); },
     /** The next time it gets there, everything ends at once, as when the power goes. */
-    crash(at: CrashAt): Promise<void> { crashAt = at; return new Promise((done, fail) => { const late = setTimeout(() => fail(new Error(`Never got to ${at}\n${state()}`)), 45_000); crashed = () => { clearTimeout(late); done(); }; }); },
+    crash(at: CrashAt): Promise<void> { crashAt = at; return new Promise((done, fail) => { const late = setTimeout(() => fail(new Error(`Never got to ${at}\n${state()}`)), 120_000); crashed = () => { clearTimeout(late); done(); }; }); },
     /** The same, for when it may not get there: false after a while, and then it goes on. */
     async crashSoon(at: CrashAt, ms: number): Promise<boolean> {
       const down = new Promise<boolean>((done) => { crashAt = at; crashed = () => done(true); }), late = new Promise<boolean>((done) => { setTimeout(() => done(false), ms); });

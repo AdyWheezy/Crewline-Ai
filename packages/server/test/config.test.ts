@@ -41,10 +41,12 @@ test('a busy port moves on to the next one, unless somebody chose it', async () 
   const busy = createServer((s) => s.destroy()).listen(0, '127.0.0.1');
   await new Promise((done) => busy.once('listening', done));
   const { port } = busy.address() as AddressInfo;
-  const free = await freePort({ host: '127.0.0.1', port });
-  assert.ok(free > port && free <= port + 30);
-  await assert.rejects(freePort({ host: '127.0.0.1', port, portChosen: true }), /already in use/);
-  await new Promise((done) => busy.close(done));
+  // Closed also when a check fails, or the tests would never end.
+  try {
+    const free = await freePort({ host: '127.0.0.1', port });
+    assert.ok(free > port && free <= port + 30);
+    await assert.rejects(freePort({ host: '127.0.0.1', port, portChosen: true }), /already in use/);
+  } finally { await new Promise((done) => busy.close(done)); }
   assert.equal(await freePort({ host: '127.0.0.1', port, portChosen: true }), port);
 });
 
@@ -52,8 +54,7 @@ test('somebody listening on every address also counts as busy', async () => {
   const busy = createServer((s) => s.destroy()).listen(0, '::');
   await new Promise((done) => busy.once('listening', done));
   const { port } = busy.address() as AddressInfo;
-  assert.notEqual(await freePort({ host: '127.0.0.1', port }), port);
-  await new Promise((done) => busy.close(done));
+  try { assert.notEqual(await freePort({ host: '127.0.0.1', port }), port); } finally { await new Promise((done) => busy.close(done)); }
 });
 
 test('the data folder is made, and closed to others', () => {

@@ -87,8 +87,8 @@ async function isFree(host: string, port: number): Promise<boolean> {
     });
     server.listen({ host, port, exclusive: true }, () => server.close(() => done(true)));
   });
-  // Windows lets a program listen on 127.0.0.1 while another has the same port on every address, so ask whether anyone answers.
-  return bound && !(process.platform === 'win32' && await answers(port));
+  // Windows and macOS let a program listen on 127.0.0.1 while another has the same port on every address, so ask whether anyone answers.
+  return bound && !(process.platform !== 'linux' && await answers(port));
 }
 function answers(port: number): Promise<boolean> {
   return new Promise((done) => {

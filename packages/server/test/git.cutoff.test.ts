@@ -141,6 +141,8 @@ describe('a lock that isn\'t ours', { concurrency: 4 }, () => {
 
   test('not certainly ours: it is left for a while, because a git that is still there may hold it', async () => {
     const r = await ready('unsure', few, { 'a.txt': 'two\n' }), file = join(r.at, '.git/HEAD.lock');
+    // Git had this lock a moment ago too. Windows gives a file that is made again so soon the age of the one before it.
+    closeSync(openSync(file, 'wx')); rmSync(file); await sleep(2500);
     writeFileSync(note(r.p), JSON.stringify({ at: Date.now(), token: 'crewline x\n', path: r.at, top: r.at, gitDir: join(r.at, '.git'), commonDir: join(r.at, '.git'), ref: 'refs/heads/main', sha: r.sha, expected: r.base, files: false, holder: null }));
     closeSync(openSync(file, 'wx'));
     await k.git.settle(r.p);

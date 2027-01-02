@@ -52,9 +52,10 @@ export const forget = (m: Mirrors, project: Pick<Project, 'id'>): Promise<void> 
 
 interface Seen { id: string; born: number; size: number }
 /** A file's identity. One that was removed and made again is a different one, also under the same name. */
+// Windows gives a file the birth time of one with the same name that was removed seconds before, so the later of its two times counts.
 async function look(path: string): Promise<Seen | null> {
   const s = await lstat(path, { bigint: true }).catch(() => null);
-  return s && { id: `${s.dev} ${s.ino} ${s.birthtimeNs} ${s.mtimeNs}`, born: Number(s.birthtimeMs || s.mtimeMs), size: Number(s.size) };
+  return s && { id: `${s.dev} ${s.ino} ${s.birthtimeNs} ${s.mtimeNs}`, born: Number(s.birthtimeMs > s.mtimeMs ? s.birthtimeMs : s.mtimeMs), size: Number(s.size) };
 }
 const isOn = async (gitDir: string, ref: string): Promise<boolean> => (await readFile(join(gitDir, 'HEAD'), 'utf8').catch(() => '')).trim() === `ref: ${ref}`;
 /** The files git makes to lock a branch, for both ways it can store them. */
