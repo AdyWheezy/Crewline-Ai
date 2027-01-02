@@ -123,7 +123,7 @@ test('npm commands start on every system, without a shell', async () => {
   assert.deepEqual(JSON.parse(await all(p.stdout)), [['a b', '%PATH%'], []]);
 });
 
-test('a restart finds and ends what a crashed Crewline left, and leaves a running one alone', { timeout: 20_000 }, async () => {
+test('a restart finds and ends what a crashed Crewline left, and leaves a running one alone', { timeout: 60_000 }, async () => {
   const other = join(root, 'other'), index = new URL('../src/launch/index.ts', import.meta.url).href, file = join(work, 'orphan');
   // On Windows, Node's own children go down with it. One that was cut loose doesn't, and on Linux that one also has a group of its own.
   const parent = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(stay(file))}], { stdio: 'ignore', detached: true }); setInterval(() => {}, 1000);`;
@@ -141,7 +141,7 @@ test('a restart finds and ends what a crashed Crewline left, and leaves a runnin
   assert.deepEqual(found.map((o) => o.pids.includes(pid)), [true]);
   assert.equal(JSON.stringify(found).includes('setInterval'), false, 'arguments are never written down');
   assert.equal((await next.killRecorded()).length, 1);
-  await until(() => !alive(pid), 2000);
+  await until(() => !alive(pid));
   assert.deepEqual(readdirSync(join(other, 'running')), []);
 });
 

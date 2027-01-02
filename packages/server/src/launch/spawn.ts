@@ -87,9 +87,11 @@ export function start(o: SpawnOptions): Child {
 /** Ends whatever is left of something Crewline started. Safe to call when there is nothing. */
 export async function sweep(started: Started, also: readonly number[] = []): Promise<number> {
   let ended = 0;
+  // macOS can't say whose they were once their parent is gone, so look before ending anything.
+  const before = process.platform === 'darwin' && !started.endedAt ? await familyOf(started) : [];
   if (POSIX && signalGroup(started.pid, 'SIGKILL')) ended++;
   for (let round = 0; round < 5; round++) {
-    const left = [...new Set([...(process.platform === 'linux' ? marked(started.mark) : round === 0 ? await familyOf(started) : []), ...(round === 0 ? also : [])])];
+    const left = [...new Set([...(process.platform === 'linux' ? marked(started.mark) : round === 0 ? await familyOf(started) : []), ...(round === 0 ? [...before, ...also] : [])])];
     if (!left.length) break;
     ended += left.length;
     if (POSIX) for (const pid of left) try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }

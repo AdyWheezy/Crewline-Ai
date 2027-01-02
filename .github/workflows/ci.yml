@@ -32,7 +32,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      - run: npm test
+      # Fewer files at once than on a desk computer. These machines are small, and some tests watch the clock.
+      - run: node --test --test-concurrency=3 "packages/*/test/**/*.test.ts"
 
   package:
     name: Build the package

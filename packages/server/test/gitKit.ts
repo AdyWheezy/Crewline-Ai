@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -13,7 +13,8 @@ import { createGit, type LocalGit } from '../src/git/index.ts';
 /** A temp folder with a space and an accent in its name, because real ones have them. */
 export interface Kit { dir: string; git: LocalGit; data: string; logs: string[]; blank?: Promise<void>; close(): void }
 export function kit(github: GitHubLookup = () => null): Kit {
-  const dir = mkdtempSync(join(tmpdir(), 'crewline git é ')), data = join(dir, 'data'), logs: string[] = [];
+  // Windows may give the folder for temporary files by its short name, and git answers with the long one.
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'crewline git é '))), data = join(dir, 'data'), logs: string[] = [];
   writeFileSync(join(dir, 'person.gitconfig'), '[user]\n\tname = Someone\n\temail = someone@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n');
   // The server reads the person's own settings too, and they must be the same ones.
   Object.assign(process.env, { GIT_CONFIG_GLOBAL: join(dir, 'person.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' });
@@ -26,9 +27,9 @@ export async function tipOf(k: Kit, at: string, branch: string): Promise<string>
   for (const dir of [join(at, '.git'), at]) { const f = join(dir, 'refs', 'heads', branch); if (existsSync(f)) return readFileSync(f, 'utf8').trim(); }
   return sh(k, at, 'rev-parse', branch);
 }
-/** Plain git, as a person or an agent would run it in their own folder. */
+/** Plain git, as a person or an agent would run it in their own folder. Not started from there, or Windows would take a git.exe that lies in it. */
 export async function sh(k: Kit, at: string, ...args: string[]): Promise<string> {
-  return (await promisify(execFile)('git', args, { cwd: at, encoding: 'utf8', windowsHide: true, maxBuffer: 1e8 })).stdout.trimEnd();
+  return (await promisify(execFile)('git', ['-C', at, ...args], { cwd: k.dir, encoding: 'utf8', windowsHide: true, maxBuffer: 1e8 })).stdout.trimEnd();
 }
 export function put(at: string, files: Record<string, string | Buffer>): void {
   for (const [name, text] of Object.entries(files)) { mkdirSync(dirname(join(at, name)), { recursive: true }); writeFileSync(join(at, name), text); }

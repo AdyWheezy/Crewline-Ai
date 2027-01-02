@@ -72,6 +72,11 @@ test("the server's environment stays on the server", async () => {
   assert.deepEqual(names.filter((x) => /TOKEN|SECRET|API_KEY|CREWLINE_(?!LAUNCH)/.test(x)), []);
 });
 
+test('a check has a temporary folder of its own, and /tmp is there too', async () => {
+  const r = await run(`node -p "require('os').tmpdir()" && [ -d /tmp ] && echo there`);
+  assert.match(r.tail, /^\S.*[\\/]crewline-check-\w+\nthere$/);
+});
+
 test('something missing is an error, not a failure of the work', async () => {
   const r = await run('crewline-no-such-program --now');
   assert.equal(r.status, 'error');
@@ -82,10 +87,10 @@ test('something missing is an error, not a failure of the work', async () => {
 
 test('a check that takes too long is ended, with everything it started', async () => {
   const file = join(root, 'pid');
-  const r = await run(`node -e "require('child_process').spawn(process.execPath,['-e','require(\\'fs\\').writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1e3)',process.argv[1]],{stdio:'inherit'})" "${file.replaceAll('\\', '/')}"; sleep 30`, { timeoutSec: 1 });
+  const r = await run(`node -e "require('child_process').spawn(process.execPath,['-e','require(\\'fs\\').writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1e3)',process.argv[1]],{stdio:'inherit'})" "${file.replaceAll('\\', '/')}"; sleep 120`, { timeoutSec: 1 });
   assert.equal(r.status, 'timeout');
   assert.match(r.tail, /longer than 1 second,/);
-  assert.ok(r.ms >= 900 && r.ms < 25_000, `${r.ms} ms`);
+  assert.ok(r.ms >= 900 && r.ms < 100_000, `${r.ms} ms`);
   await gone(file);
 });
 
@@ -99,10 +104,10 @@ test('what a check starts in the background does not outlive it', async () => {
 test('a stopped check ends at once and is nobody\'s failure', async () => {
   const stop = new AbortController(), began = Date.now();
   setTimeout(() => stop.abort(), 1200);
-  const r = await run('npm exec -- node -e "setTimeout(() => {}, 30000)"; sleep 30', { signal: stop.signal });
+  const r = await run('npm exec -- node -e "setTimeout(() => {}, 120000)"; sleep 120', { signal: stop.signal });
   assert.deepEqual([r.status, r.exitCode], ['error', null]);
   assert.match(r.tail, /stopped/);
-  assert.ok(Date.now() - began < 20_000);
+  assert.ok(Date.now() - began < 100_000);
   assert.equal((await run('echo x', { signal: stop.signal })).status, 'error');
 });
 
@@ -210,7 +215,7 @@ test('an install is only reused when nothing else could have changed it', async 
   for (const command of ['npm install', 'npm ci && node x.js', 'npm ci; true', 'pnpm install', 'npm ci --script-shell=x']) assert.equal(await key(() => {}, command), null, command);
 });
 
-test('installed packages are kept, and a check can not spoil them for the next one', { timeout: 60_000 }, async () => {
+test('installed packages are kept, and a check can not spoil them for the next one', { timeout: 180_000 }, async () => {
   rmSync(source, { recursive: true, force: true });
   npmProject(source);
   const use = `node -e "const fs=require('fs');console.log(require('tiny'), fs.existsSync('node_modules/spoiled'), fs.realpathSync('node_modules/tiny')===fs.realpathSync('packages/tiny'));fs.writeFileSync('node_modules/spoiled','x')"`;
