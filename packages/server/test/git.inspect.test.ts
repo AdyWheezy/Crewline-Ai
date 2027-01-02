@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, utimesSync } from 'node:fs';
 import { after, describe, test } from 'node:test';
 import { agentConfig, suggest } from '../src/git/suggest.ts';
 import { commit, join, kit, local, put, repo, sh, work } from './gitKit.ts';
@@ -51,6 +51,15 @@ describe('looking at a folder', { concurrency: true }, () => {
     assert.deepEqual(await look(linked), [true, 'main', true]);
     await sh(k, k.dir, 'clone', '-q', '--bare', at, join(k.dir, 'b.git'));
     assert.deepEqual(await look(join(k.dir, 'b.git')), [true, 'main', false]);
+  });
+
+  test('a change made in the very second of the last commit is noticed too', async () => {
+    const at = await repo(k, 'quick', { 'a.txt': 'a\n' });
+    // The same size and time before and after. Then only what is in the file can tell, and git has to know that it must look.
+    const file = join(at, 'a.txt'), moment = Math.floor(Date.now() / 1000) + 1, write = (text: string): void => { writeFileSync(file, text); utimesSync(file, moment, moment); };
+    write('a\n'); await sh(k, at, 'add', 'a.txt'); write('b\n');
+    await new Promise((done) => setTimeout(done, 2200));
+    assert.equal((await k.git.inspect(at)).dirty, true);
   });
 
   test('a shallow copy and other hash formats work from end to end', async () => {

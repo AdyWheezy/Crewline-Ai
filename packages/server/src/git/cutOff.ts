@@ -98,16 +98,17 @@ export async function takeIndex(n: Note): Promise<boolean> {
 }
 const haveIndex = async (n: Note): Promise<boolean> => (await readFile(indexLock(n), 'utf8').catch(() => '')) === n.token;
 
+/** Copies an index. Git trusts a file's time only when it is older than the index, so the copy must not look newer, or a change made in the same second is missed. */
+export async function copyOfIndex(from: string, to: string): Promise<void> {
+  const was = await stat(from);
+  await copyFile(from, to);
+  if ((await stat(to)).mtimeMs > was.mtimeMs) await utimes(to, was.atimeMs / 1000, was.mtimeMs / 1000 - 1e-6);
+}
 /** A copy of their index to work in. Theirs is replaced in one step when everything went well, so it is never half done. */
 export async function copyIndex(n: Note): Promise<{ file: string; putBack(): Promise<void> }> {
   const index = join(n.gitDir, 'index'), { index: file, writing } = scratch(n);
   for (const f of [file, writing]) await rm(f, { force: true });
-  const was = await stat(index).catch(() => null);
-  if (was) {
-    await copyFile(index, file);
-    // Git trusts a file's time only when it is older than the index, so the copy must not look newer.
-    if ((await stat(file)).mtimeMs > was.mtimeMs) await utimes(file, was.atimeMs / 1000, was.mtimeMs / 1000 - 1e-6);
-  }
+  if (existsSync(index)) await copyOfIndex(index, file);
   return { file, putBack: () => move(file, index) };
 }
 

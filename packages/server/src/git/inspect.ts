@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readdir, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { FolderList, ProjectSuggestion } from '@crewline/protocol';
 import { Refused } from '../ports.ts';
 import { parseAddress, reach } from './access.ts';
+import { copyOfIndex } from './cutOff.ts';
 import { habits, localPath, locate, setting, view, type Folder } from './folder.ts';
 import { removeFolder, trouble, type Mirrors } from './mirror.ts';
 import { isSha, split0 } from './names.ts';
@@ -59,7 +60,7 @@ async function isDirty(m: Mirrors, folder: Folder, temp: string): Promise<boolea
   const gitDir = join(temp, 'eye.git'), index = join(temp, 'index');
   try {
     const head = (await m.git.raw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { gitDir: folder.gitDir })).out.trim();
-    await copyFile(join(folder.gitDir, 'index'), index);
+    await copyOfIndex(join(folder.gitDir, 'index'), index);
     await m.git.run(['init', '--bare', '--quiet', '--template=', `--object-format=${head.length === 64 ? 'sha256' : 'sha1'}`, gitDir]);
     const h = await habits(m.git, folder), at = view(gitDir, folder, h, index);
     await m.git.raw(['update-index', '-q', '--refresh', '--ignore-submodules'], at);
