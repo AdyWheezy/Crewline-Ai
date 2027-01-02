@@ -25,7 +25,7 @@ export async function open(config: Partial<Config> = {}, fakes: Fakes = {}, opti
     engines: { list: () => [] as AgentProvider[], get: () => null, probe: async () => {}, probeAll: async () => {}, env: () => ({}), reload: () => { calls.push('reload'); } },
     vault: { put: (id: string, s: string) => { secrets.set(id, s); }, get: (id: string) => secrets.get(id) ?? null, remove: (id: string) => { secrets.delete(id); }, redact: (t: string) => t },
     supervisor: { start: async () => {}, stop: async () => {}, wake: () => { calls.push('wake'); }, stopRun: async (id: string) => { calls.push(`stop ${id}`); }, say: async (j: string, t: string | null, m: string) => { calls.push(`say ${j} ${t} ${m}`); }, agentCall: async () => ({ text: '' }) },
-    files: { save: async () => { throw new Error('no files'); }, read: async () => null }, log: (_: string, m: string, e?: object) => { calls.push(`log ${m} ${JSON.stringify(e ?? {})}`); },
+    files: { save: async () => { throw new Error('no files'); }, read: async () => null }, updates: missing('updates'), log: (_: string, m: string, e?: object) => { calls.push(`log ${m} ${JSON.stringify(e ?? {})}`); },
   } as unknown as Services;
   for (const [k, v] of Object.entries(fakes)) Object.assign((services as unknown as Record<string, object>)[k]!, v);
   await front.listen(services, async () => Response.json({ agent: true }));

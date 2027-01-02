@@ -30,7 +30,7 @@ Your words reach every agent that needs them, once. What you say during planning
 
 A plain "thanks" changes nothing, and "go on" only starts what was stopped.
 
-Jobs that need you are at the top of Now: a plan, a question, a permission, a merge or a problem.
+What needs you is asked in the project's chat and listed under Needs you: a plan, a question, a permission, a merge or a problem.
 
 ### Permissions
 

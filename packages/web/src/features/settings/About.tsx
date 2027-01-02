@@ -7,6 +7,7 @@ import { Section } from '../../ui/Page.tsx';
 import { Problem, Skeleton } from '../../ui/Quiet.tsx';
 import { StateMark } from '../../ui/StateMark.tsx';
 import { Item, Items } from './parts.tsx';
+import { Update } from './Update.tsx';
 
 const MARK = { ok: 'pass', warning: 'waiting', problem: 'fail' } as const, WORD = { ok: 'fine', warning: 'worth a look', problem: 'needs fixing' };
 const report = (version: string, d: Doctor): string => [`Crewline ${version}`, ...d.items.map((i) => `${i.label}: ${WORD[i.state]}. ${i.detail}${i.fix ? ` ${i.fix}` : ''}`)].join('\n');
@@ -17,8 +18,9 @@ export function About() {
     <>
       <Items label="About">
         <Item label="Version">{version}{demo ? ', as a demo with made-up agents' : team ? ', shared by a team' : ', for one person'}</Item>
-        <Item label="Made in the open" about="Free to use, change and share under the MIT licence.">No account, no tracking, and nothing is sent anywhere except to the engines and services you choose.</Item>
+        <Item label="Made in the open" about="Free to use, change and share under the MIT licence.">No account and no tracking. Crewline talks only to the engines and services you choose, and to the place it came from, to see whether there is a newer version.</Item>
       </Items>
+      {admin && !demo && <Update />}
       {admin && <Section title="Is everything in place" className="mt-8" actions={<>{d && <CopyButton text={report(version, d)} label="Copy this report" />}<Button size="sm" busy={asked.isFetching} onClick={() => void asked.refetch()}>Check again</Button></>}>
         {asked.error ? <Problem onRetry={() => void asked.refetch()}>{asked.error.message}</Problem> : !d ? <Skeleton lines={5} /> : (
           <ul className="border-b">{d.items.toSorted((a, b) => rank(b) - rank(a)).map((i) => (

@@ -26,6 +26,7 @@ Crewline starts programs that write and run code.
 - **What agents send out.** Crewline doesn't limit their network, and your code goes to the model service you choose.
 - **Command lines.** Other accounts on this computer may see an agent's instructions there, but not its token. Your sign-in link is there briefly when Crewline opens the browser. `--no-open` avoids that.
 - **A folder others can open on Windows.** Give `--data` one that only you can open.
+- **Where updates come from.** Updating runs new code from the repository you cloned, so it is as safe as that repository. Crewline never updates by itself: the owner starts it, for exactly the version that was shown.
 
 ## Isolation levels
 

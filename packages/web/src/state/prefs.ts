@@ -6,16 +6,15 @@ export interface Prefs {
   /** Single-letter shortcuts. */
   keys: boolean;
   notify: boolean;
-  /** Which project is in view. Null is all of them. */
+  /** Which project the lists are about. Null is all of them. */
   projectId: string | null;
-  listHidden: boolean;
+  /** The project whose chat was open last. */
+  chat: string | null;
   /** When this browser last had the app on screen, for "since you were last here". */
   seenAt: string | null;
-  /** The list that was open last, so it stays beside a job. */
-  list: 'now' | 'jobs';
   planMode: 'auto' | 'always' | 'never';
 }
-const FIRST: Prefs = { theme: 'system', keys: true, notify: false, projectId: null, listHidden: false, seenAt: null, list: 'now', planMode: 'auto' };
+const FIRST: Prefs = { theme: 'dark', keys: true, notify: false, projectId: null, chat: null, seenAt: null, planMode: 'auto' };
 const KEY = 'crewline.prefs';
 const read = (): Prefs => { try { return { ...FIRST, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Prefs>) }; } catch { return FIRST; } };
 

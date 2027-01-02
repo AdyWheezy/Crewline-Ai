@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs';
 import { access, constants, statfs } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Doctor, Engine } from '@crewline/protocol';
-import type { Handlers, Services } from '../ports.ts';
+import { Refused, type Handlers, type Services } from '../ports.ts';
+import { UpdateProblem } from '../updates.ts';
 import { actor, given, settings } from './shared.ts';
 
 type Item = Doctor['items'][number];
@@ -52,6 +53,15 @@ export const isReady = (e: Engine): boolean => e.enabled && !!e.probe?.installed
 
 export const system: Handlers = {
   'system.doctor': (s) => examine(s),
+  'system.updates': (s) => s.updates.status(),
+  'system.checkUpdates': (s) => s.updates.check(),
+  'system.update'(s, { commit }, by) {
+    try {
+      const status = s.updates.begin(commit);
+      s.store.commit({ type: 'system.updated', text: `Started an update of Crewline to ${commit.slice(0, 7)}`, actor: actor(by) }, () => null);
+      return status;
+    } catch (err) { if (err instanceof UpdateProblem) throw new Refused(409, err.message); throw err; }
+  },
   'settings.save'(s, patch, by) {
     const was = settings(s.store);
     const now = s.store.commit({ type: 'settings.changed', text: 'Changed the settings', actor: actor(by) }, (w) => w.set('settings', was, given(patch)));

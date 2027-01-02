@@ -28,10 +28,11 @@ export const queries = new QueryClient({
  * For what isn't in the store: logs, diffs, search, usage. `forever` is for answers that can't change, like the diff of a frozen candidate.
  * Pass null as the input to wait.
  */
-export function useAsk<N extends CommandName>(name: N, input: CommandInput<N> | null, opts: { forever?: boolean; keep?: boolean } = {}): UseQueryResult<CommandOutput<N>, ApiError> {
+export function useAsk<N extends CommandName>(name: N, input: CommandInput<N> | null, opts: { forever?: boolean; keep?: boolean; /** Asks again after this many milliseconds, for what changes without telling. */ every?: (last: CommandOutput<N> | undefined) => number | false } = {}): UseQueryResult<CommandOutput<N>, ApiError> {
   return useQuery<CommandOutput<N>, ApiError>({
     queryKey: [name, input], queryFn: ({ signal }) => call(name, input!, signal), enabled: input !== null,
     ...(opts.forever ? { staleTime: Infinity } : {}), ...(opts.keep ? { placeholderData: keepPreviousData as never } : {}),
+    ...(opts.every ? { refetchInterval: (q) => opts.every!(q.state.data) } : {}),
   });
 }
 

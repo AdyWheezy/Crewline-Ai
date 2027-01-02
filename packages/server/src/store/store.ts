@@ -178,6 +178,14 @@ export class Store {
       ...of('check_result', `taskId in (${tasks})`), ...of('review', `taskId in (${tasks})`), ...of('landing', `taskId in (${tasks})`), ...of('decision', 'jobId = ?'), ...of('message', 'jobId = ?')];
   }
 
+  /** What was said in a project, newest first, with the jobs it was said in and what was decided there. */
+  feedRows(projectId: string, before: string | undefined, limit: number): { changes: Change[]; more: boolean } {
+    const said = this.list('message', `jobId in (select id from job where projectId = ?)${before ? ' and id < ?' : ''} order by id desc limit ?`, projectId, ...(before ? [before] : []), limit + 1);
+    const shown = said.slice(0, limit), jobs = JSON.stringify([...new Set(shown.map((m) => m.jobId))]), among = '(select value from json_each(?))';
+    const of = <K extends TableName>(table: K, where: string): Change[] => this.list(table, where, jobs).map((row) => ({ table, row }) as Change);
+    return { changes: [...of('job', `id in ${among}`), ...of('task', `jobId in ${among}`), ...of('decision', `jobId in ${among} and status = 'answered'`), ...shown.map((row) => ({ table: 'message', row }) as Change)], more: said.length > limit };
+  }
+
   // ---- what agents did: high volume, outside the log
 
   saveStep(s: Step): void {

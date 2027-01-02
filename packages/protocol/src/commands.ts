@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Change } from './events.ts';
-import type { Agent, AgentRole, Attempt, Candidate, Connection, Engine, Invite, Job, LogEntry, Member, Project, ProjectSuggestion, Role, SearchHit, Settings, Step, UsageReport, Doctor, FileDiff, FolderList, Task } from './results.ts';
+import type { Agent, AgentRole, Attempt, Candidate, Connection, Engine, Invite, Job, LogEntry, Member, Project, ProjectSuggestion, Role, SearchHit, Settings, Step, UsageReport, UpdateStatus, Doctor, FileDiff, FolderList, Task } from './results.ts';
 
 /**
  * Every action and every question, defined once. POST /api/<name> is made from this list, and so are the
@@ -70,6 +70,7 @@ export const COMMANDS = {
   'history.list': def<{ entries: LogEntry[]; more: boolean }>()('ask', 'viewer', 'What happened, newest first', z.object({ projectId: id.optional(), jobId: id.optional(), before: z.number().int().optional(), limit: z.number().int().min(1).max(200).default(100) })),
   'jobs.list': def<{ jobs: Job[]; tasks: Task[]; more: boolean }>()('ask', 'viewer', 'Jobs that are too old for the snapshot', z.object({ projectId: id.optional(), state: z.enum(['done', 'dropped']).optional(), before: z.iso.datetime().optional(), limit: z.number().int().min(1).max(200).default(50) })),
   'job.load': def<{ changes: Change[] }>()('ask', 'viewer', 'Everything about one job, as rows to put in place', z.object({ id })),
+  'project.feed': def<{ changes: Change[]; more: boolean }>()('ask', 'viewer', 'What was said in a project, newest first, as rows to put in place', z.object({ projectId: id, before: id.optional(), limit: z.number().int().min(1).max(300).default(150) })),
   'search': def<{ hits: SearchHit[] }>()('ask', 'viewer', 'Find anything, message text included', z.object({ q: line(200), projectId: id.optional() })),
   'usage.report': def<UsageReport>()('ask', 'viewer', 'What the crew used', z.object({ days: z.number().int().min(1).max(365).default(7), projectId: id.optional() })),
 
@@ -82,8 +83,11 @@ export const COMMANDS = {
   'connection.save': def<Connection>()('do', 'owner', 'Store a key. It is encrypted, and never shown again', z.object({ kind: z.enum(['github', 'anthropic', 'openai', 'google', 'openai-compatible']), label: line(60).optional(), secret: z.string().trim().min(1).max(4000), baseUrl: z.url().max(300).optional() })),
   'connection.test': def<Connection>()('do', 'owner', 'Check that a key works, without running a model', z.object({ id })),
   'connection.remove': def<null>()('do', 'owner', 'Forget a key', z.object({ id })),
-  'settings.save': def<Settings>()('do', 'admin', 'Change settings', z.object({ maxRunning: z.number().int().min(1).max(32), maxPerProject: z.number().int().min(1).max(16), quietMinutes: z.number().int().min(2).max(240), dailyBudgetUsd: z.number().positive().nullable(), instructions: text(8000), keepStepsDays: z.number().int().min(1).max(3650) }).partial()),
+  'settings.save': def<Settings>()('do', 'admin', 'Change settings', z.object({ maxRunning: z.number().int().min(1).max(32), maxPerProject: z.number().int().min(1).max(16), quietMinutes: z.number().int().min(2).max(240), dailyBudgetUsd: z.number().positive().nullable(), instructions: text(8000), keepStepsDays: z.number().int().min(1).max(3650), checkUpdates: z.boolean() }).partial()),
   'system.doctor': def<Doctor>()('ask', 'admin', 'Is everything this needs in place', none),
+  'system.updates': def<UpdateStatus>()('ask', 'admin', 'Whether there is a newer Crewline, as far as it knows', none),
+  'system.checkUpdates': def<UpdateStatus>()('do', 'admin', 'Look now whether there is a newer Crewline', none),
+  'system.update': def<UpdateStatus>()('do', 'owner', 'Change to the newer Crewline that was shown. It replaces the program on the server', z.object({ commit: z.string().regex(/^[0-9a-f]{40,64}$/) })),
 
   // people
   'me.update': def<Member>()('do', 'viewer', 'Change your own name', z.object({ name: line(60) })),

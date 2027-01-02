@@ -2,6 +2,7 @@
  * The seams between the parts of the server. Each part is written against these, and tested with the others faked.
  * Nothing here knows about HTTP or about any one vendor.
  */
+import type { Updates } from './updates.ts';
 import type { AgentProvider, Candidate, CheckDef, CheckResult, Edition, EngineId, FileChange, FileDiff, Job, Launcher, McpServerSpec, Member, Project, ProjectSuggestion, FolderList, Run, Step, Task } from '@crewline/protocol';
 import type { CommandName, CommandOutput, CommandParsed } from '@crewline/protocol/commands';
 import type { Store } from './store/store.ts';
@@ -155,7 +156,7 @@ export interface Files {
 
 export interface Services {
   config: Config; store: Store; git: GitService; pulls: PullRequests; checks: CheckRunner; engines: Engines; vault: Vault;
-  supervisor: Supervisor; door: AgentDoor; sink: StepSink; files: Files;
+  supervisor: Supervisor; door: AgentDoor; sink: StepSink; files: Files; updates: Updates;
   log(level: 'info' | 'warn' | 'error', message: string, extra?: Record<string, unknown>): void;
 }
 

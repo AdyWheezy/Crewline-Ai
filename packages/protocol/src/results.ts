@@ -28,4 +28,25 @@ export interface UsageReport {
   landed: number; sentBack: number; costPerLandedUsd: number | null; unreportedRuns: number;
 }
 export interface Doctor { ok: boolean; items: { id: string; label: string; state: 'ok' | 'warning' | 'problem'; detail: string; fix: string | null }[] }
+/** Whether there is a newer Crewline where this one came from, and how the change to it is going. */
+export interface UpdateStatus {
+  /** `source` was cloned with git and can update itself. The others say how it is done from outside. */
+  kind: 'source' | 'container' | 'package';
+  version: string; commit: string | null; branch: string | null;
+  /** The address it came from, without a name or password. */
+  from: string | null;
+  state: 'idle' | 'checking' | 'building' | 'restarting'; step: string | null;
+  checkedAt: string | null;
+  /** How many changes this one is behind. Null when that isn't known: look at `newest` then. */
+  behind: number | null;
+  newest: { commit: string; title: string | null; at: string | null } | null;
+  changes: { commit: string; title: string; at: string }[];
+  /** Why it can't look, or can't update by itself. `detail` is what the program said. */
+  problem: string | null; detail: string | null;
+  /** The button works. */
+  can: boolean;
+  /** What to type instead. */
+  command: string | null;
+  last: { from: string; to: string; at: string; ok: boolean } | null;
+}
 export type { Flag };

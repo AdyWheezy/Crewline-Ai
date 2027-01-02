@@ -26,7 +26,7 @@ export function linesOf(steps: readonly Step[], level: Level, flipped: ReadonlyS
 }
 /** An agent talking to Crewline itself. What came of it, a question or handed in work, is on the page already. Only a failure is news. */
 const OURS = new Set(['get_brief', 'set_checklist', 'ask', 'submit', 'submit_plan', 'submit_review', 'report_blocked']);
-const routine = (s: Step): boolean => s.kind === 'tool' && s.status !== 'failed' && s.status !== 'denied' && (s.title.startsWith('crewline: ') || OURS.has(s.name ?? ''));
+export const routine = (s: Step): boolean => s.kind === 'tool' && s.status !== 'failed' && s.status !== 'denied' && (s.title.startsWith('crewline: ') || OURS.has(s.name ?? ''));
 const small = (s: Step): boolean => s.kind === 'tool' || s.kind === 'reasoning' || s.kind === 'plan';
 
 /** "Read 3 files, searched twice and ran 2 commands. One failed." */

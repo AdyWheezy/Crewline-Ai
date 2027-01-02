@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-# Crewline in a container. Agents run inside it too, so they reach this container and nothing else of your computer.
+# Crewline in a container. sh deploy.sh builds and starts it for you: see docs/deploy.md.
+# Agents run inside it too, so they reach this container and nothing else of your computer.
 #
 #   docker build -t crewline --build-arg ENGINES="claude codex" .
 #   docker run -d --name crewline -p 127.0.0.1:4747:4747 -v crewline:/data crewline
@@ -14,7 +15,12 @@ ARG NODE_IMAGE=node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS build
 WORKDIR /src
 COPY . .
-RUN npm ci --no-audit --no-fund && npm run build
+RUN npm ci --no-audit --no-fund
+# There is no git history in here, so the build is told which version it is. Crewline uses it to say when there is a newer one.
+ARG BUILT_COMMIT=""
+ARG BUILT_BRANCH=""
+ARG BUILT_FROM=""
+RUN npm run build
 
 FROM ${NODE_IMAGE}
 # Debian trixie, because its git is new enough: Crewline needs 2.45. tini clears up after programs that agents leave behind.

@@ -18,11 +18,13 @@ Crewline was written again from the beginning. It starts empty, beside version 1
 - A demo that needs no account.
 - Team mode, with roles and invite links.
 - `crewline doctor` and `crewline backup`.
+- Updates from GitHub, under Settings, About or with `crewline update`. If a new version doesn't start, Crewline goes back to the one before it.
+- `sh deploy.sh` puts Crewline on a server with Docker and HTTPS, and keeps it up to date.
 - One Node program with its data in one folder. No database server.
 
 ### Known limits
 
 - Claude has done one small job with a real account. Codex and OpenCode have only been tested against stand-ins.
 - It has only been run on Windows 11, not on Linux or macOS.
-- It is not on npm, and the container image has not been built yet.
+- It is not on npm, and the container and `deploy.sh` have not run on a real server yet.
 - Nothing can be brought over from version 1.

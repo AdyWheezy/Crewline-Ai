@@ -11,6 +11,10 @@ const seg = (s?: string | null): string => (s ? `/${encodeURIComponent(s)}` : ''
 export interface JobsQuery { project?: string | null; state?: string | null; q?: string | null; who?: string | null }
 export const to = {
   now: () => '/',
+  /** A project's chat. With no project, the one that was open last. */
+  chat: (projectId?: string | null) => (projectId ? `/p/${projectId}` : '/'),
+  needs: () => '/needs',
+  map: () => '/map',
   jobs: (q: JobsQuery = {}) => `/jobs${query({ ...q })}`,
   /** `task`, `file` and `run` say what is open inside the tab. */
   job: (id: string, tab?: JobTab | null, q: { task?: string | null; file?: string | null; run?: string | null } = {}) => `/job/${id}${seg(tab)}${query(q)}`,
@@ -23,6 +27,9 @@ export const to = {
 
 /** The same addresses as patterns for the router. The names are the props each page is given. */
 export const PATTERN = {
+  chat: '/p/:id',
+  needs: '/needs',
+  map: '/map',
   jobs: '/jobs',
   job: '/job/:id/:tab?',
   crew: '/crew/:id?',
@@ -41,9 +48,9 @@ export interface ProjectPageProps { id: string; section?: string }
 export interface StartPageProps { step?: string }
 
 export const asJobTab = (tab: string | undefined): JobTab | null => (JOB_TABS as readonly string[]).includes(tab ?? '') ? (tab as JobTab) : null;
-/** The place in the top bar that an address belongs to. */
-export function placeOf(path: string): 'now' | 'jobs' | 'crew' | 'history' | null {
-  if (path === '/' || path.startsWith('/job/')) return 'now';
-  for (const p of ['jobs', 'crew', 'history'] as const) if (path === `/${p}` || path.startsWith(`/${p}/`)) return p;
+/** The place in the sidebar that an address belongs to. */
+export function placeOf(path: string): 'now' | 'needs' | 'map' | 'jobs' | 'crew' | 'history' | null {
+  if (path === '/' || path.startsWith('/job/') || path.startsWith('/p/')) return 'now';
+  for (const p of ['needs', 'map', 'jobs', 'crew', 'history'] as const) if (path === `/${p}` || path.startsWith(`/${p}/`)) return p;
   return null;
 }

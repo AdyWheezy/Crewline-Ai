@@ -13,8 +13,8 @@
   ],
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "demo": "node packages/server/src/main.ts demo",
-    "start": "node packages/server/src/main.ts",
+    "demo": "node packages/crewline/bin/crewline.cjs demo",
+    "start": "node packages/crewline/bin/crewline.cjs",
     "test": "node --test --test-concurrency=6 \"packages/*/test/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/web/tsconfig.json --noEmit",
     "lint": "oxlint",

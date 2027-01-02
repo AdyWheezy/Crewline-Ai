@@ -262,6 +262,8 @@ export interface Settings extends Row {
   instructions: string;
   /** How many days the steps of finished runs are kept. 30 when it isn't set. */
   keepStepsDays?: number;
+  /** Looks once a day whether there is a newer Crewline. Yes when it isn't set. */
+  checkUpdates?: boolean;
 }
 
 // ---------------------------------------------------------------- tables

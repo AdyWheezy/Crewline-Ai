@@ -12,7 +12,7 @@ import { cx } from '../../lib/cx.ts';
 import { setAside } from './DecisionRow.tsx';
 
 /** Everything needed to settle a simple decision, right where it is listed: why, the exact command, and the answers. */
-export function DecideInline({ id, onClose }: { id: string; onClose?: () => void }) {
+export function DecideInline({ id, onClose, plain }: { id: string; onClose?: () => void; /** Inside a card of its own, which gives it its edges. */ plain?: boolean }) {
   const d = useApp((s) => s.data.decision[id]), agent = useApp((s) => (d?.runId ? s.data.run[d.runId]?.agentName : undefined));
   const [text, setText] = useState(''), [wants, setWants] = useState<string | null>(null);
   const whyNot = useWhyNot(), root = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), boxId = useId();
@@ -31,7 +31,7 @@ export function DecideInline({ id, onClose }: { id: string; onClose?: () => void
   };
   const send = (): void => { if (text.trim() && wants !== '') answer(wants ?? 'text'); };
   return (
-    <div ref={root} className="flex flex-col gap-3 px-5 pb-4 max-sm:px-4 sm:pl-[calc(--spacing(5)+140px+--spacing(3.5))]" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); } }}>
+    <div ref={root} className={cx('flex flex-col gap-3', plain ? 'px-3.5 pb-3' : 'px-5 pb-4 max-sm:px-4 sm:pl-[calc(--spacing(5)+140px+--spacing(3.5))]')} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); } }}>
       {detail && d.jobId && <p className="max-w-[66ch] whitespace-pre-line text-ink-2">{detail}</p>}
       {command && <CodeBlock wrap text={command} title={d.payload?.cwd ? <span className="font-sans text-small">{agent ?? 'It'} runs this in <code>{d.payload.cwd}</code></span> : undefined} />}
       <div className="flex flex-wrap gap-2">

@@ -45,7 +45,7 @@ test.describe('in a team', () => {
     await viewer.getByRole('textbox', { name: 'Email' }).fill('sam@example.com');
     await viewer.getByLabel('Password').fill('a long enough password');
     await viewer.getByRole('button', { name: 'Join' }).click();
-    await expect(viewer.getByRole('link', { name: 'Jobs' })).toBeVisible();
+    await expect(viewer.getByRole('link', { name: 'All jobs' })).toBeVisible();
 
     await page.getByRole('button', { name: ASK }).click();
     await page.getByRole('button', { name: 'Ask', exact: true }).click();

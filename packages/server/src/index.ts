@@ -18,6 +18,7 @@ import { Front } from './http/listen.ts';
 import { createLog, type Log } from './log.ts';
 import type { Config, Services } from './ports.ts';
 import { Store } from './store/store.ts';
+import { Updates, type Ready } from './updates.ts';
 
 export interface RunningServer {
   /** The address people open. */
@@ -35,7 +36,7 @@ export interface RunningServer {
 const KEEP_DAYS = 14, DAILY = 24 * 60 * 60_000;
 
 /** Puts all the parts together and starts them. Anything not given comes from the environment and the defaults. */
-export async function createServer(overrides: Partial<Config> = {}, options: { log?: Log; otherPort?: () => Promise<number> } = {}): Promise<RunningServer> {
+export async function createServer(overrides: Partial<Config> = {}, options: { log?: Log; otherPort?: () => Promise<number>; /** Ends this one and starts the version that is ready. */ restart?: (ready: Ready) => void } = {}): Promise<RunningServer> {
   const config: Config = loadConfig({ overrides });
   prepareDataDir(config);
   const instance = takeInstance(config.dataDir), undo: (() => unknown)[] = [() => instance.release()];
@@ -67,6 +68,8 @@ export async function createServer(overrides: Partial<Config> = {}, options: { l
     const front = new Front(store, config);
     const partial = { config, store, vault, git, checks, log, files: new DiskFiles(config.dataDir), sink: front.hub,
       pulls: createPulls({ github, remoteOf: (p) => git.remoteOf(p), log }), engines: new EngineList({ store, vault, processes, config }) } as unknown as Services;
+    const updates = partial.updates = new Updates({ config, log, restart: options.restart });
+    undo.push(() => updates.close());
     // These two need each other, so each gets the same object and finds the other in it once both are there.
     const services = partial, door = createDoor(services, { url: () => `${front.local}/agent/mcp` });
     services.door = door;
@@ -102,6 +105,12 @@ export async function createServer(overrides: Partial<Config> = {}, options: { l
     const daily = setInterval(tidy, DAILY), first = setTimeout(tidy, 60_000);
     daily.unref(); first.unref();
     undo.push(() => { clearInterval(daily); clearTimeout(first); });
+
+    // One question to where Crewline came from, and nothing about this one goes along with it.
+    const look = (): void => { if (!config.demo && settings(store).checkUpdates !== false) void updates.check(); };
+    const lookDaily = setInterval(look, DAILY), lookFirst = setTimeout(look, 30_000);
+    lookDaily.unref(); lookFirst.unref();
+    undo.push(() => { clearInterval(lookDaily); clearTimeout(lookFirst); });
 
     return { url: front.url, local: front.local, services, signInLink, ready, close };
   } catch (err) { await close(); throw err; }

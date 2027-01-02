@@ -30,6 +30,7 @@ const DOES: Record<Flag, { give?: string; env?: [string, string]; config?: Parti
   reset: { line: { reset: true } },
   'no-open': { line: { open: false } },
   json: { line: { json: true } },
+  check: { line: { check: true } },
   help: { line: { command: 'help' } },
   version: { line: { command: 'version' } },
 };
@@ -56,8 +57,8 @@ for (const [name, { give, env, config, line }] of Object.entries(DOES)) test(`--
 
 test('options can be anywhere, and more than one origin can be given', () => {
   const got = readLine(['demo', '--speed', '4', '--no-open', '--reset']);
-  assert.deepEqual(got, { command: 'demo', words: [], argv: ['demo', '--demo-speed', '4'], open: false, json: false, reset: true });
-  assert.deepEqual(readLine(['backup', 'a b.db', '--data', 'demo']), { command: 'backup', words: ['a b.db'], argv: ['--data', 'demo'], open: true, json: false, reset: false });
+  assert.deepEqual(got, { command: 'demo', words: [], argv: ['demo', '--demo-speed', '4'], open: false, json: false, reset: true, check: false });
+  assert.deepEqual(readLine(['backup', 'a b.db', '--data', 'demo']), { command: 'backup', words: ['a b.db'], argv: ['--data', 'demo'], open: true, json: false, reset: false, check: false });
   assert.deepEqual(loadConfig({ argv: readLine(['--origin', 'https://a.example', '--origin', 'https://b.example']).argv, env: {} }).origins, ['https://a.example', 'https://b.example']);
   assert.equal(loadConfig({ argv: readLine(['--data=-odd']).argv, env: {} }).dataDir, resolve('-odd'));
   assert.deepEqual([readLine(['-h']).command, readLine(['-v']).command, readLine(['strat', '--help']).command], ['help', 'version', 'help']);
@@ -81,7 +82,7 @@ test('a mistake is named, and the answer says what would be right', () => {
 
 test('npm start takes the same words as the command', () => {
   const { scripts } = JSON.parse(read('package.json')) as { scripts: Record<string, string> };
-  const npm = (script: string, ...more: string[]) => readLine([...scripts[script]!.split('main.ts')[1]!.trim().split(' ').filter(Boolean), ...more]);
+  const npm = (script: string, ...more: string[]) => readLine([...scripts[script]!.split('crewline.cjs')[1]!.trim().split(' ').filter(Boolean), ...more]);
   assert.equal(npm('start').command, 'start');
   assert.equal(npm('start', 'doctor', '--json').command, 'doctor');
   assert.deepEqual([npm('demo', '--reset').command, npm('demo', '--reset').reset], ['demo', true]);
@@ -99,6 +100,7 @@ test('commands are printed the way this Crewline was started', () => {
   assert.equal(programName(bin(local), {}, at), 'npx crewline-ai', 'installed in one project, or by npx');
   assert.equal(programName(join(local, 'node_modules', '.bin', 'crewline'), {}, at), 'npx crewline-ai');
   assert.equal(programName(main, { npm_lifecycle_event: 'start' }, source), 'npm start --');
+  assert.equal(programName(join(source, 'packages', 'crewline', 'bin', 'crewline.cjs'), { npm_lifecycle_event: 'start' }, source), 'npm start --');
   assert.equal(programName(main, {}, source), 'node packages/server/src/main.ts');
   assert.equal(programName(join(source, 'packages', 'crewline', 'bin', 'crewline.cjs'), {}, source), 'node packages/crewline/bin/crewline.cjs');
 

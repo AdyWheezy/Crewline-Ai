@@ -223,6 +223,22 @@ test('history leaves out what nobody needs to read, and pages', async () => {
   } finally { await s.close(); }
 });
 
+test('a project gives back what was said in it, a page at a time', async () => {
+  const { s, cookie, project, job, member } = await setup();
+  try {
+    const elsewhere = addProject(s.store, { name: 'Other', key: 'OTH' }), there = addJob(s.store, elsewhere.id, member.id);
+    const say = (jobId: string, text: string) => s.store.commit({ type: 'job.message', text: '' }, (w) => w.add('message', { jobId, taskId: null, from: { kind: 'person', id: member.id, name: 'Owner' }, text, attachments: [], delivery: null }));
+    const first = say(job.id, 'one'); say(there.id, 'not here'); say(job.id, 'two'); say(job.id, 'three');
+    const words = (r: { changes: any[] }) => r.changes.filter((c) => c.table === 'message').map((c) => c.row.text);
+    const page = await s.call('project.feed', { projectId: project.id, limit: 2 }, cookie);
+    assert.deepEqual([words(page), page.more], [['three', 'two'], true]);
+    assert.ok(page.changes.some((c: any) => c.table === 'job' && c.row.id === job.id) && page.changes.some((c: any) => c.table === 'task'), 'with the job and its tasks, which may be too old for the snapshot');
+    const rest = await s.call('project.feed', { projectId: project.id, limit: 2, before: (page.changes.at(-1) as any).row.id }, cookie);
+    assert.deepEqual([words(rest), rest.more, (rest.changes.at(-1) as any).row.id], [['one'], false, first.id]);
+    await refused(s.call('project.feed', { projectId: 'prj_NOTHERE' }, cookie), 404, /./);
+  } finally { await s.close(); }
+});
+
 test('the demo keeps to itself', async () => {
   const s = await open({ demo: true });
   try {

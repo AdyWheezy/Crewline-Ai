@@ -1,5 +1,6 @@
 // Makes the published package in packages/crewline: the interface, the server in a few plain files, the demo's sample project
 // and the licences of everything inside. The package has no dependencies of its own, so installing it is one small download.
+import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { join, resolve } from 'node:path';
@@ -51,6 +52,7 @@ try {
   const outside = new Set(output.flatMap((o) => (o.type === 'chunk' ? [...o.imports, ...o.dynamicImports] : [])).filter((id) => !output.some((o) => o.fileName === id) && !inNode(id)));
   if (outside.size) throw new Error(`The server still needs ${[...outside].join(', ')} from outside.`);
   writeFileSync(join(next, 'package.json'), '{ "type": "module" }\n');
+  writeFileSync(join(next, 'built.json'), `${JSON.stringify(madeFrom())}\n`);
 
   // Beside the server's files, because that is where the code looks: in the source they are beside it too.
   cpSync(join(server, 'engine', 'bridge.mjs'), join(next, 'bridge.mjs'));
@@ -69,6 +71,15 @@ try {
 const files = readdirSync(dist).filter((f) => f.endsWith('.js'));
 console.log(`Built packages/crewline ${versions()[0].version}: ${files.join(', ')}, and the interface.`);
 
+/** Which commit this is, so that it can later tell whether there is a newer one. A build without git, as for the container, is told. */
+function madeFrom() {
+  const git = (...args) => { try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim() || null; } catch { return null; } };
+  const { BUILT_COMMIT, BUILT_BRANCH, BUILT_FROM } = process.env, here = !BUILT_COMMIT && git('rev-parse', '--show-toplevel') && resolve(git('rev-parse', '--show-toplevel')) === root;
+  const branch = here ? git('symbolic-ref', '--short', '-q', 'HEAD') : null, url = BUILT_FROM || (here ? git('remote', 'get-url', (branch && git('config', '--get', `branch.${branch}.remote`)) || 'origin') : null);
+  // The package can be given to others, so no name or password stays in the address, and no folder of this computer.
+  const ssh = /^(?:ssh:\/\/)?git@([^:/]+)[:/](.+)$/.exec(url ?? ''), from = ssh ? `https://${ssh[1]}/${ssh[2]}` : url?.replace(/^(https?:\/\/)[^/@]*@/, '$1') ?? null;
+  return { commit: BUILT_COMMIT || (here ? git('rev-parse', 'HEAD') : null), branch: BUILT_BRANCH || branch, from: /^https?:/.test(from ?? '') ? from : null };
+}
 function swap(from, to) {
   rmSync(to, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   renameSync(from, to);

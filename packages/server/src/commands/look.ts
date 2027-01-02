@@ -37,5 +37,7 @@ export const look: Handlers = {
     return { jobs: shown, tasks, more: jobs.length > limit };
   },
 
+  'project.feed'({ store }, { projectId, before, limit }) { store.must('project', projectId); return store.feedRows(projectId, before, limit); },
+
   'job.load'({ store }, { id }) { store.must('job', id); return { changes: store.jobRows(id) }; },
 };

@@ -14,7 +14,9 @@ Without the installed command, write `npm start -- doctor` in Crewline's folder.
 
 **It says Crewline is already running.** That is the address of the one that runs, with a new sign-in link. To run a second one, give it its own `--data` folder.
 
-**The page is missing after an update from source.** Run `npm ci` and `npm run build` again, then restart.
+**The page is missing after an update from source.** Run `npm ci` and `npm run build` again, then restart. An update from Settings, About does both for you.
+
+**An update didn't start, and Crewline went back.** Nothing was lost. What the new version said is in the terminal, or in the log of the service. Settings, About says so too, and you can try again when something newer is there. See [Updating](deploy.md#update).
 
 **It says the data was written by a newer version.** Update Crewline, or restore a backup from before the update.
 
@@ -40,7 +42,7 @@ Without the installed command, write `npm start -- doctor` in Crewline's folder.
 
 ## Jobs
 
-**A job waits and no agent starts.** Look under Crew. Either no engine is ready, all agents are busy, an engine reached its limit, or the daily budget is used up. Now and Crew show what is in the way.
+**A job waits and no agent starts.** Look under Crew. Either no engine is ready, all agents are busy, an engine reached its limit, or the daily budget is used up. The chat and Crew show what is in the way.
 
 **A check passes for me, but not in Crewline.** It runs in a clean copy of the commit, so files that aren't committed are missing. That includes `node_modules`, built files and `.env`. Put what the project needs in the setup command. Commands run with `sh`, and on Windows with the one that comes with Git, if it is there.
 

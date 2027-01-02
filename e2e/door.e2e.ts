@@ -68,7 +68,7 @@ test('a stolen cookie alone gets nowhere, and the page that owns it goes on', as
   // The right page keeps its sign-in through a reload, in a second tab, and when the server comes back.
   await page.reload();
   await expect(askBox(page)).toBeVisible();
-  const [tab] = await Promise.all([page.context().waitForEvent('page'), page.getByRole('link', { name: 'Jobs' }).click({ modifiers: ['ControlOrMeta'] })]);
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), page.getByRole('link', { name: 'All jobs' }).click({ modifiers: ['ControlOrMeta'] })]);
   await expect(tab.getByRole('heading', { level: 1, name: 'Jobs' })).toBeVisible();
   await crewline.kill();
   await crewline.again();

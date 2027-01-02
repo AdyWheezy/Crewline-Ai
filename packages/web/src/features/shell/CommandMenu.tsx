@@ -70,7 +70,8 @@ function useItems(q: string): Item[] {
   const actions = useMemo((): Item[] => [
     ...(member ? [{ id: 'ask', group: 'Do', text: 'Ask for something', also: 'new job create', keys: 'C', run: () => { if (!focusAsk()) { go(to.now()); setTimeout(focusAsk, 60); } } }] : []),
     ...(member && job && job.state !== 'done' && job.state !== 'dropped' ? [{ id: 'pause', group: 'Do', text: job.paused ? `Carry on with “${job.title}”` : `Pause “${job.title}”`, also: 'stop resume', run: () => void act('job.pause', { id: job.id, paused: !job.paused }) }] : []),
-    { id: 'now', group: 'Go to', text: 'Now', also: 'home needs you', keys: 'G N', run: () => go(to.now()) }, { id: 'jobs', group: 'Go to', text: 'Jobs', keys: 'G J', run: () => go(to.jobs()) },
+    { id: 'now', group: 'Go to', text: 'Chat', also: 'home messages project', keys: 'G G', run: () => go(to.now()) }, { id: 'needs', group: 'Go to', text: 'Needs you', also: 'inbox decide waiting', keys: 'G N', run: () => go(to.needs()) },
+    { id: 'map', group: 'Go to', text: 'Live map', also: 'agents working lines terminals who', keys: 'G M', run: () => go(to.map()) }, { id: 'jobs', group: 'Go to', text: 'All jobs', also: 'tasks work list', keys: 'G J', run: () => go(to.jobs()) },
     { id: 'crew', group: 'Go to', text: 'Crew', also: 'agents engines', keys: 'G C', run: () => go(to.crew()) }, { id: 'history', group: 'Go to', text: 'History', also: 'merged usage cost', keys: 'G H', run: () => go(to.history()) },
     { id: 'usage', group: 'Go to', text: 'Usage', also: 'cost tokens spending', run: () => go(to.history('usage')) }, { id: 'settings', group: 'Go to', text: 'Settings', also: 'preferences notifications connections keys people', run: () => go(to.settings()) },
     ...(admin ? [{ id: 'add', group: 'Do', text: 'Add a project', also: 'repository link', run: () => go(to.start('project')) }] : []),
@@ -86,7 +87,7 @@ function useItems(q: string): Item[] {
     if (!q.trim()) return [...jobs.filter((j) => j.state !== 'done' && j.state !== 'dropped').slice(0, 5).map((j) => ({ ...asJob(j), group: 'Open jobs' })), ...actions.filter((a) => a.group === 'Do' && !a.id.startsWith('theme') && a.id !== 'out'), ...actions.filter((a) => a.group === 'Go to')];
     const hits = best(q, jobs, (j) => `${j.title} ${jobKey(data, j)}`, 8).map(asJob), shown = new Set(hits.map((h) => h.id));
     const places: Item[] = [
-      ...projects(data).map((p) => ({ id: p.id, group: 'Projects', text: p.name, hint: p.key, run: () => { setPrefs({ projectId: p.id }); go(to.now()); } })),
+      ...projects(data).map((p) => ({ id: p.id, group: 'Projects', text: p.name, hint: p.key, run: () => go(to.chat(p.id)) })),
       ...crew(data).map((a) => ({ id: a.id, group: 'Crew', text: a.name, hint: engineName(data, a.engine), run: () => go(to.crew(a.id)) })),
     ];
     const said = (found.data?.hits ?? []).filter((h) => (h.kind === 'job' || h.kind === 'task' || h.kind === 'message') && h.jobId && !shown.has(h.jobId)).slice(0, 8)

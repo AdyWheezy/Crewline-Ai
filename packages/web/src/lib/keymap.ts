@@ -2,7 +2,7 @@
 export const KEYMAP: { title: string; keys: [keys: string[], does: string][] }[] = [
   { title: 'Anywhere', keys: [
     [['mod+K'], 'Search or do anything'], [['C'], 'Ask for something'], [['N'], 'Next thing that needs you'],
-    [['G', 'N'], 'Now'], [['G', 'J'], 'Jobs'], [['G', 'C'], 'Crew'], [['G', 'H'], 'History'], [['['], 'Hide or show the list'], [['?'], 'Show these keys'],
+    [['G', 'G'], 'Chat'], [['G', 'N'], 'Needs you'], [['G', 'M'], 'Live map'], [['G', 'J'], 'All jobs'], [['G', 'C'], 'Crew'], [['G', 'H'], 'History'], [['Esc'], 'Close the job beside the chat'], [['?'], 'Show these keys'],
   ] },
   { title: 'In a list', keys: [[['J'], 'Down'], [['K'], 'Up'], [['Enter'], 'Open'], [['H'], 'Set aside until it changes'], [['Esc'], 'Back']] },
   { title: 'In a job', keys: [

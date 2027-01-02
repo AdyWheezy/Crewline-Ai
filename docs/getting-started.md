@@ -13,13 +13,13 @@ Crewline has been run on Windows 11. It is written to work on Linux and macOS to
 Crewline is not on npm yet. The package called `crewline` there is another project, so don't install that one. Copy the address of this repository, then:
 
 ```
-git clone <the address of this repository> crewline
+git clone --branch v2 <the address of this repository> crewline
 cd crewline
 npm ci
 npm run build
 ```
 
-`npm run demo` starts the demo, and `npm start` starts Crewline.
+`--branch v2` is needed until version 2 is on the main branch. `npm run demo` starts the demo, and `npm start` starts Crewline.
 
 To get a `crewline` command that works in any folder, run this in the same place:
 
@@ -85,10 +85,6 @@ Press Ctrl+C in the terminal. Agents get a moment to stop, and their work is sav
 
 ## Update it
 
-Make a [backup](team.md#backup), then stop Crewline and run this in its folder:
+Crewline looks once a day whether there is a newer version on GitHub, and says so in the sidebar. Go to Settings, About, and choose "Update". It saves your data first, and goes back by itself if the new version doesn't start.
 
-```
-git pull
-npm ci
-npm run build
-```
+[Updating](deploy.md#update) explains it, and how to do it from a terminal. To run Crewline on a server, see [Deploying](deploy.md).

@@ -1,0 +1,30 @@
+# For a Linux server without Docker. docs/deploy.md says what to do first.
+# Copy it to /etc/systemd/system/crewline.service, change the address, then: sudo systemctl enable --now crewline
+[Unit]
+Description=Crewline
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=crewline
+WorkingDirectory=/srv/crewline/app
+Environment=CREWLINE_DATA_DIR=/srv/crewline/data
+# Change this to the address people open. For only yourself, remove these three lines and use an ssh tunnel.
+Environment=CREWLINE_ORIGINS=https://crewline.example.com
+Environment=CREWLINE_EDITION=team
+Environment=CREWLINE_TRUST_PROXY=true
+# Where the agents' own programs are, when they are installed for this account.
+Environment=PATH=/srv/crewline/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node packages/crewline/bin/crewline.cjs start --no-open
+Restart=on-failure
+RestartSec=5
+# Agents get time to save their work.
+TimeoutStopSec=45
+# Crewline changes only its own folders. Updates are written there too.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/srv/crewline
+
+[Install]
+WantedBy=multi-user.target

@@ -11,7 +11,7 @@ export function programName(file = process.argv[1] ?? '', env: Record<string, st
   // An installation for one project, or one that npx keeps, isn't on the path. One for the whole computer is.
   if (package_ !== undefined) return existsSync(join(package_, 'package.json')) ? 'npx crewline-ai' : INSTALLED;
   if (!file || basename(file) === INSTALLED) return INSTALLED;
-  if (env.npm_lifecycle_event && /[\\/]packages[\\/]server[\\/]src[\\/]main\.ts$/.test(file) && existsSync(join(cwd, 'packages', 'server', 'src', 'main.ts'))) return 'npm start --';
+  if (env.npm_lifecycle_event && /[\\/]packages[\\/](?:server[\\/]src[\\/]main\.ts|crewline[\\/]bin[\\/]crewline\.cjs)$/.test(file) && existsSync(join(cwd, 'packages', 'server', 'src', 'main.ts'))) return 'npm start --';
   return `node ${quoted(relative(cwd, file).replaceAll('\\', '/'))}`;
 }
 

@@ -120,3 +120,35 @@ jobs:
           [ "$(docker exec crewline id -u)" != 0 ]
           docker stop --timeout 20 crewline
           [ "$(docker inspect --format '{{.State.ExitCode}}' crewline)" = 0 ]
+
+  deploy:
+    name: Set it up, update it and put a copy back
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: As on a server, from a clone that follows a branch
+        run: |
+          git config --global user.name CI && git config --global user.email ci@example.com
+          git switch -C published
+          git clone --quiet --branch published . ../server
+          cd ../server && sh deploy.sh --local
+          curl --fail --silent http://127.0.0.1:4747/health
+          sh deploy.sh backup
+      - name: A version that works
+        run: |
+          echo >> CHANGELOG.md && git commit --quiet -am "Newer"
+          cd ../server && sh deploy.sh update
+          [ "$(git rev-parse HEAD)" = "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" ]
+          docker compose exec -T crewline cat /opt/crewline/dist/built.json | grep "$(git rev-parse HEAD)"
+      - name: One that doesn't start, and everything as before
+        run: |
+          before=$(git rev-parse HEAD)
+          sed -i 's/^CMD .*/CMD ["no-such-command"]/' Dockerfile && git commit --quiet -am "Broken"
+          cd ../server
+          if sh deploy.sh update; then echo "It should have said no"; exit 1; fi
+          [ "$(git rev-parse HEAD)" = "$before" ]
+          curl --fail --silent http://127.0.0.1:4747/health
+          sh deploy.sh restore "backups/$(ls backups | head -n 1)"
+          curl --fail --silent http://127.0.0.1:4747/health

@@ -26,7 +26,7 @@ test('a whole job with the mouse', async ({ page, crewline }) => {
   await expect(page.getByRole('region', { name: 'What you asked for' }).getByText('Shown', { exact: true }).first()).toBeVisible();
 
   await page.getByRole('tab', { name: /^Changes/ }).click();
-  await expect(page.getByRole('main').locator('[data-diff-type], diffs-container').first()).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'The job' }).locator('[data-diff-type], diffs-container').first()).toBeVisible();
   await page.getByRole('tab', { name: /^Review/ }).click();
   await decide(page, 'Merge');
   await review(page);
@@ -100,9 +100,9 @@ async function review(page: Page): Promise<void> {
 }
 /** Presses Tab until the button with this name has the focus. */
 async function tabTo(page: Page, name: RegExp): Promise<void> {
-  const target = page.getByRole('button', { name });
+  const target = bar(page).getByRole('button', { name });
   await expect(target).toBeVisible();
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 250; i++) {
     if (await target.evaluate((el) => el.matches(':focus'))) return;
     await page.keyboard.press('Tab');
   }

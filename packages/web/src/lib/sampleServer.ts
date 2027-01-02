@@ -55,6 +55,8 @@ function usage(): UsageReport {
     pairs: [{ builder: 'Atlas', reviewer: 'Quill', reviews: 14, findings: 9, confirmed: 4, waived: 2 }], landed: 12, sentBack: 5, costPerLandedUsd: 0.78, unreportedRuns: 18 };
 }
 
+const updates = { kind: 'source' as const, version: '2.0.0', commit: 'a'.repeat(40), branch: 'main', from: 'https://github.com/example/crewline.git', state: 'idle' as const, step: null, checkedAt: new Date().toISOString(), behind: 1, newest: { commit: 'b'.repeat(40), title: 'Open big changes faster', at: new Date().toISOString() },
+  changes: [{ commit: 'b'.repeat(40), title: 'Open big changes faster', at: new Date().toISOString() }], problem: null, detail: null, can: true, command: 'crewline update', last: null };
 const ON: { [N in CommandName]?: (input: In<N>) => unknown } = {
   'decision.answer': answer,
   'decision.snooze': ({ id, until }) => { set('decision', get('decision', id), { snoozedUntil: until ?? '9999-12-31T00:00:00.000Z' }); return null; },
@@ -67,7 +69,7 @@ const ON: { [N in CommandName]?: (input: In<N>) => unknown } = {
   },
   'job.rename': ({ id, title }) => set('job', get('job', id), { title }), 'job.pause': ({ id, paused }) => set('job', get('job', id), { paused }), 'job.drop': ({ id }) => set('job', get('job', id), { state: 'dropped' }),
   'job.say': (i) => { const at = new Date().toISOString(); set('message', { id: newId('message'), version: 0, createdAt: at, updatedAt: at, jobId: i.jobId, taskId: i.taskId ?? null, from: { kind: 'person', id: 'mem_robin', name: 'Robin Vale' }, text: i.text, attachments: [], delivery: 'delivered' }, {}); return null; },
-  'job.load': () => ({ changes: [] }), 'jobs.list': () => ({ jobs: [], tasks: [], more: false }),
+  'job.load': () => ({ changes: [] }), 'project.feed': () => ({ changes: [], more: false }), 'jobs.list': () => ({ jobs: [], tasks: [], more: false }),
   'agent.pause': ({ id, paused }) => set('agent', get('agent', id), { paused }),
   'agent.save': (i) => { const at = new Date().toISOString(); return set('agent', i.id ? get('agent', i.id) : { id: newId('agent'), version: 0, createdAt: at, updatedAt: at, access: 'workspace-write', paused: false, archivedAt: null } as unknown as Tables['agent'], i as Partial<Tables['agent']>); },
   'settings.save': (i) => set('settings', rows('settings')[0]!, i), 'me.update': ({ name }) => set('member', get('member', 'mem_robin'), { name }),
@@ -80,6 +82,7 @@ const ON: { [N in CommandName]?: (input: In<N>) => unknown } = {
   search: ({ q }) => ({ hits: rows('message').filter((m) => m.text.toLowerCase().includes(q.toLowerCase())).map((m) => ({ kind: 'message' as const, id: m.id, jobId: m.jobId, projectId: get('job', m.jobId).projectId, title: get('job', m.jobId).title, snippet: m.text, at: m.createdAt })) }),
   'folders.list': ({ path }) => ({ path: path ?? '/home/robin', parent: path ? '/home' : null, folders: [{ name: 'storefront', path: '/home/robin/storefront', isRepo: true }, { name: 'notes', path: '/home/robin/notes', isRepo: false }] }),
   'project.inspect': () => ({ ok: true, problem: null, name: 'storefront', kind: 'local' as const, defaultBranch: 'main', setup: 'npm ci', checks: [{ name: 'Tests', command: 'npm test', why: 'Found in package.json' }, { name: 'Types', command: 'npm run typecheck', why: 'Found in package.json' }], agentConfig: ['AGENTS.md'], dirty: false }),
+  'system.updates': () => updates, 'system.checkUpdates': () => updates,
   'system.doctor': () => ({ ok: true, items: [{ id: 'isolation', label: 'What agents can reach', state: 'warning' as const, detail: 'Agents run as you, and can reach everything your account can.', fix: 'Fine for your own code while you watch. For unattended work, run Crewline in a container.' }, { id: 'git', label: 'Git', state: 'ok' as const, detail: 'Version 2.51', fix: null }, { id: 'disk', label: 'Disk space', state: 'warning' as const, detail: '4 GB left', fix: 'Free some space, or move the data folder.' }] }),
   ...adminAnswers({ rows, get, set }),
 };

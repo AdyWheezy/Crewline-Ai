@@ -13,6 +13,7 @@ A flag wins over a variable, and a variable wins over the default.
 | `crewline link [email]` | Makes a sign-in link, which works once. Crewline must be running |
 | `crewline doctor` | Checks Node, Git, the data folder and your engines. `--json` prints it for programs |
 | `crewline backup <file>` | Saves the database while Crewline is running |
+| `crewline update` | Changes to the newest version on GitHub, while Crewline is stopped. `--check` only looks. See [Updating](deploy.md#update) |
 | `crewline version` | Shows the version |
 | `crewline help` | Shows the commands and flags |
 
@@ -36,6 +37,7 @@ Without the installed command, write `npm start --` in place of `crewline`, in C
 | `--reset` | | | Starts the demo with fresh data. Only for the demo |
 | `--no-open` | | | Doesn't open the browser |
 | `--json` | | | For `doctor` |
+| `--check` | | | For `update`: only says whether there is something newer |
 | `--help`, `--version` | | | The same as those commands. `-h` and `-v` for short |
 | | `CREWLINE_WEB_DIR` | Found by itself | The folder with the built interface |
 
@@ -63,12 +65,14 @@ API keys in your environment are not passed on. Save them under Settings, Keys.
 | `secret.key` | Opens the keys you saved |
 | `git` | Crewline's copies of your projects, and unfinished work |
 | `files` | Attached files |
+| `backups` | The database from before each of the last five updates |
 
 To remove Crewline, delete this folder and the one you installed from. Your repositories are not in either.
 
 ## In the interface
 
 - **Settings, How the crew works:** how many agents work at once, when an agent counts as quiet, the daily budget, how long the steps of finished runs are kept, and instructions for every agent.
+- **Settings, About:** whether everything is in place, updates, and whether Crewline looks for them once a day.
 - **Settings, Keys:** GitHub, Anthropic, OpenAI, Google and model servers.
 - **A project's settings:** checks, the setup command, [when it checks with you](jobs.md#check-with-me-on), protected paths, how work is merged, and what agents should know.
 

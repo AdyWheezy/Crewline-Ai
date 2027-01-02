@@ -7,3 +7,5 @@ dist/
 test-results/
 playwright-report/
 *.tgz
+packages/crewline/.dist-*/
+/backups/
